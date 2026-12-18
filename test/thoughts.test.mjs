@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { readThoughts, agentTranscript, recordEntries, RESPONSE_MAX, TEXT_MAX } from '../lib/thoughts.mjs';
+import { readThoughts, agentTranscript, recordEntries, clean, RESPONSE_MAX, TEXT_MAX } from '../lib/thoughts.mjs';
 import { createLabServer } from '../server.mjs';
 
 const T0 = Date.parse('2026-12-19T10:00:00Z');
@@ -325,4 +325,34 @@ test('server: tail mode serves thoughts for the tailed project (sessions not in 
   assert.deepEqual(JSON.parse(a.body).entries.map((e) => e.text), ['sub says']);
   assert.equal((await fakeCall(lab, { url: '/api/agent/nosuch/main/thoughts' })).status, 404);
   } finally { await lab.close(); }
+});
+
+test('clean(): env-style KEY / SALT / SIG names, CLI credentials, vendor keys and opaque values are masked', () => {
+  // fake values built at runtime
+  const b64 = Buffer.from('not a real secret 123456').toString('base64');
+  const mixed = 'abcDEF123' + 'ghiJKL456' + 'mnoPQR789';
+  const cases = [
+    [`DELETE_SIG_KEY=${b64} is set`, b64],
+    [`HKDF_SALT=${b64}`, b64],
+    [`SUPABASE_SERVICE_ROLE_KEY: ${mixed}`, mixed],
+    ['TEST_ENC_KEY="short1"', 'short1'],
+    ['LINE_HANDOFF_KEY=abc', '=abc'],
+    ['curl -u admin:Hunter' + '2pass https://x', 'Hunter2pass'],
+    ['curl --user=admin:Pw' + '12345 https://x', 'Pw12345'],
+    ['sshpass -p S3cret' + 'Pw ssh pc03', 'S3cretPw'],
+    ['mysql -uroot -pS3' + 'cret db', 'S3cret'],
+    ['psql --password=abc' + '12 x', 'abc12'],
+    ['skey_' + 'test_5xab12cd34ef56gh78ij', '5xab12cd34ef56gh78ij'],
+    [`value=${mixed}`, mixed],
+  ];
+  for (const [input, secret] of cases) {
+    const out = clean(input);
+    assert.ok(!out.includes(secret), `${input} → ${out}`);
+    assert.match(out, /\*\*\*/);
+  }
+  // ordinary commands and text stay readable
+  for (const s of ['mkdir -p src/lib && npm test', 'git log -p -3', 'ssh -p 22 pc03', 'cat .env | grep SIG', 'the primary key: id column',
+    'url=https://example.com/a/b', 'ts=2026-12-19T10:00:00Z', 'echo version=v1.2.3-beta', 'DELETE_SIG_KEY is set']) {
+    assert.equal(clean(s), s);
+  }
 });
