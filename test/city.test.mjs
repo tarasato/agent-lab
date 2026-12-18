@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, cityMembers, buildCity, spotAt, findPath, pathLength, lineClear, walkable,
+  DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, cityMembers, buildCity, spotAt, findPath, pathLength, lineClear, walkable, laneWaypoints, pathClear,
   camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, personBox, boundsOf,
   HOUSES_PER_ROW, CELL, ASPECT,
 } from '../lib/city.mjs';
@@ -134,6 +134,30 @@ test('findPath: walks around buildings (every leg stays on walkable cells) and i
   assert.ok(pathLength(a, path) <= manhattan + 4 * CELL, 'close to the shortest walk');
   assert.deepEqual(findPath(g, a, a), []);
   assert.deepEqual(findPath(g, a, { x: a.x + 3, y: a.y }), [{ x: a.x + 3, y: a.y }], 'same cell: straight there');
+});
+
+test('lane offsets never put a waypoint on a building or house, and every leg stays walkable', () => {
+  const quarters = cityQuarters(ses(Array.from({ length: 30 }, (_, i) => ({ id: 'w' + i, startedAt: i, phase: ['Build', 'Review', 'Fix'][i % 3], batch: 'wf' }))));
+  for (const city of [buildCity([]), buildCity(quarters)]) {
+    const g = city.grid;
+    const ends = [...city.buildings.map((b) => b.door), ...Object.values(city.houses).slice(0, 12).map((h) => h.door), city.portal];
+    let shifted = 0;
+    for (const a of ends) for (const b of ends) {
+      if (a === b) continue;
+      const path = findPath(g, a, b);
+      for (const lane of [-4, -2, 2, 4]) {
+        const l = laneWaypoints(g, a, path, lane);
+        assert.equal(l.length, path.length);
+        assert.deepEqual(l[l.length - 1], path[path.length - 1], 'the destination is exact');
+        for (const p of l) assert.ok(cellFree(city, p), 'waypoint on walkable ground');
+        assert.ok(pathClear(g, a, l), 'no leg cuts a corner');
+        shifted += l.filter((p, i) => p !== path[i]).length;
+      }
+    }
+    assert.ok(shifted > 0, 'agents still keep their own side of the road');
+  }
+  const p = [{ x: 1, y: 1 }];
+  assert.deepEqual(laneWaypoints(buildCity([]).grid, { x: 0, y: 0 }, p, 4), p);
 });
 
 test('camera: fit, clamp, zoom around the cursor, pinch, lerp and screen ↔ world', () => {
