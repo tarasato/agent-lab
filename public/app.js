@@ -241,7 +241,10 @@ function drawBtopView() {
   if (key === btopKey && nowP - btopAt < 1000) return;
   btopKey = key; btopAt = nowP;
   vctx.clearRect(0, 0, view.width, view.height);
-  drawBtop(vctx, { x: 0, y: 0, w: view.width, h: view.height }, sysHist, { dpr, linkOf, groups: frameGroups });
+  // the holo-compass sits top left: btop starts below it, so its first panel title stays visible
+  const top = Math.min(Math.round(view.height * 0.3), world.compassBottom() + Math.round(4 * dpr));
+  vctx.fillStyle = '#04060c'; vctx.fillRect(0, 0, view.width, top); // btop's own background
+  drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups });
   world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
 
