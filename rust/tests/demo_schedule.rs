@@ -46,11 +46,11 @@ fn ticks_and_first_events() {
     assert_eq!(ticks[0], 300.0);
     assert_eq!(ticks[1], 2000.0);
     assert_eq!(*ticks.last().unwrap(), 58_000.0);
-    // first emit is the session step at 0
-    assert_eq!(s[0].0, 0.0);
+    // first emit is the session step at 0.0 s, which Node's setTimeout fires after 1 ms
+    assert_eq!(s[0].0, 1.0);
     assert_eq!(
         stringify(&s[0].1),
-        format!(r#"[{{"ts":{},"sid":"demo-session-1","aid":"main","type":"session","cwd":"demo-app"}}]"#, T0)
+        format!(r#"[{{"ts":{},"sid":"demo-session-1","aid":"main","type":"session","cwd":"demo-app"}}]"#, T0 + 1.0)
     );
     // the 300 ms tick, key order as Node builds it
     let el = 0.3;
@@ -108,7 +108,7 @@ fn round_two_sid_and_loop_summary() {
         stringify(&r2[0].1),
         format!(
             r#"[{{"ts":{},"sid":"demo-session-2","aid":"main","type":"session","cwd":"demo-app","summary":"loop"}}]"#,
-            T0 + 64_000.0
+            T0 + 64_001.0
         )
     );
     for (_, evs) in &r2 {

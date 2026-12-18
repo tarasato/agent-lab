@@ -1,5 +1,5 @@
 //! L1 parity for demo (owner: demo): runs lib/demo.mjs `startDemo` under fake timers in Node
-//! (setTimeout ordered by (deadline, creation), Date.now() = virtual time) for two rounds and
+//! (setTimeout ordered by (deadline, creation), a delay below 1 ms waits 1 ms as in Node, Date.now() = virtual time) for two rounds and
 //! compares every emitted batch with `schedule()` byte for byte. Skips when `node` is missing.
 #![cfg(feature = "parity")]
 
@@ -15,7 +15,7 @@ const DRIVER: &str = r#"
 import { pathToFileURL } from 'node:url';
 const T0 = Number(process.env.DEMO_T0), limit = Number(process.env.DEMO_LIMIT);
 let now = T0, seq = 0; const timers = [];
-globalThis.setTimeout = (fn, d) => { const t = { at: now + d, seq: seq++, fn }; timers.push(t); return t; };
+globalThis.setTimeout = (fn, d) => { if (!(d >= 1)) d = 1; const t = { at: now + d, seq: seq++, fn }; timers.push(t); return t; };
 globalThis.clearTimeout = (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); };
 Date.now = () => now;
 const { startDemo } = await import(pathToFileURL(process.env.DEMO_ROOT + '/lib/demo.mjs'));
