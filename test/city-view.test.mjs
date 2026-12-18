@@ -56,18 +56,20 @@ function harness({ w = 1280, h = 720 } = {}) {
   const view = fakeEl('canvas'); view.width = w; view.height = h;
   const wrap = fakeEl('div'); wrap.append(view);
   const intervals = [];
+  const tips = [];
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
   const city = createCity({
     view, T: I18N.en, labCtx: fakeCtx(), now: () => clock, idleAfter: 60000,
     looks: () => ({ coat: '#336699', skin: '#ffddaa', hair: '#222222', phase: 0, hairStyle: 'short', goggles: null }),
     getSession: () => session, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
+    showTip: (text, x, y) => tips.push({ text, x, y }),
   });
   globalThis.setInterval = realSetInterval;
   const [bar, card] = wrap.children.slice(1);
   city.setActive(true);
   return {
-    city, view, card, bar,
+    city, view, card, bar, tips,
     set session(s) { session = s; }, get session() { return session; },
     tick(ms = 16, n = 1) { for (let i = 0; i < n; i++) { clock += ms; city.frame(ms / 1000); } },
     advance(ms) { clock += ms; },
@@ -189,4 +191,58 @@ test('city view: a new member does not re-route agents whose house stayed put', 
   const rerouted = [...before].filter(([k, t]) => actors.get(k) && actors.get(k).routedAt !== t).map(([k]) => k);
   assert.deepEqual(rerouted, [], 'nobody re-routed');
   assert.ok(h.city.debug.city.houses.w20);
+});
+
+test('city view: a touch long-press shows the tooltip and does not select; a pinch zooms', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1, { label: 'impl:A1' })]);
+  h.tick(16, 120);
+  const { cam, actors } = h.city.debug;
+  const a = actors.get('s1/a1');
+  const k = h.view.width / cam.w;
+  const sx = (a.x - cam.x) * k, sy = (a.y - 10 - cam.y) * k;
+  const timers = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+  try {
+    const ev = (type, x, y, id = 1) => h.view.fire(type, { type, pointerId: id, pointerType: 'touch', clientX: x, clientY: y });
+    ev('pointerdown', sx, sy);
+    assert.equal(timers.length, 1, 'a touch starts the long-press timer');
+    timers.shift()(); // held long enough
+    assert.equal(h.tips.length, 1, 'tooltip shown');
+    assert.match(h.tips[0].text, /impl:A1/);
+    ev('pointerup', sx, sy);
+    assert.equal(h.city.debug.selected, null, 'the finger lifting after a long-press is not a tap');
+    // a plain tap still selects
+    ev('pointerdown', sx, sy); ev('pointerup', sx, sy);
+    assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
+    // pinch out: two fingers spreading apart zoom in
+    const w0 = h.city.debug.cam.w;
+    ev('pointerdown', 300, 300, 1); ev('pointerdown', 400, 300, 2);
+    ev('pointermove', 250, 300, 1); ev('pointermove', 450, 300, 2);
+    ev('pointerup', 250, 300, 1); ev('pointerup', 450, 300, 2);
+    assert.ok(h.city.debug.cam.w < w0, `pinch zoomed in (${w0.toFixed(0)} → ${h.city.debug.cam.w.toFixed(0)})`);
+    assert.equal(h.tips.length, 1, 'no tooltip from the pinch');
+  } finally { globalThis.setTimeout = realSetTimeout; }
+});
+
+test('city view: a portrait phone stage (taller than wide) is filled, not letterboxed to 16:9', () => {
+  const h = harness({ w: 376 * 3, h: 641 * 3 });
+  h.session = mkSession('s1', [agent('a1', 1), agent('a2', 2, { station: 'microscope' })]);
+  h.tick(16, 300);
+  const autoW = h.city.debug.cam.w;
+  h.city.onKey({ key: '0' }); // overview: the whole city width fits, the view is as tall as the canvas
+  const { cam, city } = h.city.debug;
+  assert.ok(cam.w >= city.w * 0.99, 'whole width in view');
+  assert.ok(autoW < cam.w * 0.9, `the auto camera comes closer than the overview in portrait (${autoW.toFixed(0)} vs ${cam.w.toFixed(0)})`);
+  // a tap still lands on the agent it is drawn at (world ↔ screen use the canvas' own shape)
+  h.city.focusAgent('a1'); h.tick(16, 200);
+  const d = h.city.debug, a = d.actors.get('s1/a1');
+  const k = h.view.width / d.cam.w;
+  const sx = (a.x - d.cam.x) * k, sy = (a.y - 10 - d.cam.y) * k;
+  assert.ok(sy > 0 && sy < h.view.height, `followed agent is on screen (y ${sy.toFixed(0)} of ${h.view.height})`);
+  h.city.onKey({ key: 'Escape' });
+  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: sx, clientY: sy });
+  ev('pointerdown'); ev('pointerup');
+  assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
 });

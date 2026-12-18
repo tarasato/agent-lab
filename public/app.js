@@ -95,6 +95,7 @@ const city = createCity({
   getSession: () => { const id = focusId(); return id ? state.sessions[id] : null; },
   getNames: () => namesFor(focusId()),
   effectiveStation: (ag) => effectiveStation(ag),
+  showTip: (text, x, y) => showTip(text, x, y), // long-press on the city canvas (touch)
 });
 
 function applyLayout(t) {
@@ -137,9 +138,9 @@ function resize() {
   const stage = view.parentElement.parentElement;
   const main = document.getElementById('main');
   if (phoneMQ.matches) {
-    // phone: the panel is a bottom sheet; the lab (or the btop view) takes the space above it
+    // phone: the panel is a bottom sheet; the lab (or the btop view / the city) takes the space above it
     const handle = document.getElementById('sheet-handle');
-    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn });
+    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn, fill: theme === 'city' });
     main.style.setProperty('--stage-h', lay.stageH + 'px');
     main.style.setProperty('--sheet-h', lay.sheetH + 'px');
     setCanvasSize(Math.max(120, lay.canvasW - 2), Math.max(68, lay.canvasH - 2));
@@ -1265,6 +1266,7 @@ function setTheme(t, remember = true) {
   actors.clear(); doorQueue = []; // the lab crew walks back in when we return
   if (theme === 'city') city.reset();
   city.setActive(theme === 'city');
+  resize(); // phone: the city fills the stage above the sheet, the lab keeps 16:9
   renderPanel(true);
 }
 

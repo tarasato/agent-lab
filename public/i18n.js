@@ -34,7 +34,7 @@ export const I18N = {
       title: 'City legend', head: 'Archmage', overview: 'Overview', follow: 'Follow', unfollow: 'Stop following', close: 'Close',
       here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
       hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
-      hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building',
+      hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building · hold for a tooltip',
       note: 'City theme: the same events as the lab, drawn as a floating city · only short summaries are shown, never message content or secrets',
       legend: {
         observatory: ['Observatory', 'Web search / fetch · the dome opens and the telescope beams at the sky'],

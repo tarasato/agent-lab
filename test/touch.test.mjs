@@ -54,6 +54,9 @@ test('phoneLayout: btop takes every pixel above the sheet (tall in portrait)', (
   const bo = phoneLayout({ w: 390, h: 700, peek: 52, open: true, btop: true });
   assert.equal(bo.sheetH, 280);
   assert.ok(bo.canvasH > bo.canvasW * 0.9, 'still portrait, so btop stacks its panes');
+  // the City theme fills the stage the same way (its camera takes any shape)
+  assert.deepEqual(phoneLayout({ w: 390, h: 700, peek: 52, open: true, fill: true }), bo);
+  assert.deepEqual(phoneLayout({ w: 390, h: 700, peek: 52, open: false, fill: true }), b);
   const tiny = phoneLayout({ w: 0, h: 0 });
   assert.ok(tiny.canvasW >= 120 && tiny.canvasH >= 67);
 });
@@ -90,11 +93,27 @@ test('touch helpers are served to the browser and the CSS breakpoint matches PHO
 test('every keyboard shortcut has an on-screen control', () => {
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button, Escape → guide close
-  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
+  // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button,
+  // T → Theme button (and the Lab / City switch in the Guide), Escape → guide close
+  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'theme-btn', 'theme-pick', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
   assert.match(app, /e\.key === 'b' \|\| e\.key === 'B'/);
   assert.match(app, /e\.key === 'Escape'/);
+  assert.match(app, /e\.key === 't' \|\| e\.key === 'T'/);
+  assert.match(app, /\$\('theme-btn'\)\.addEventListener\('click'/);
   const keys = [...app.matchAll(/e\.key === '([^']+)'/g)].map((m) => m[1].toLowerCase());
-  assert.deepEqual([...new Set(keys)].sort(), ['b', 'escape', 'l'], 'a new shortcut needs a button too (then add it here)');
+  assert.deepEqual([...new Set(keys)].sort(), ['b', 'escape', 'l', 't'], 'a new shortcut needs a button too (then add it here)');
+});
+
+test('every City shortcut has an on-screen control (toolbar or info card)', () => {
+  const city = fs.readFileSync(new URL('../public/city.js', import.meta.url), 'utf8');
+  const keys = new Set([...city.matchAll(/e\.key === '([^']+)'/g)].map((m) => m[1].toLowerCase()));
+  // key → the data-act of the button that does the same
+  const controls = { f: 'follow', 0: 'overview', home: 'overview', '+': 'in', '=': 'in', '-': 'out', _: 'out', escape: 'close' };
+  assert.deepEqual([...keys].sort(), Object.keys(controls).sort(), 'a new City shortcut needs a button too (then add it here)');
+  for (const [k, act] of Object.entries(controls)) assert.ok(city.includes(`data-act="${act}"`), `${k} → ${act}`);
+  // pan / zoom by touch (drag, pinch) and mouse (drag, wheel); long-press = the touch tooltip
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) assert.ok(city.includes(`view.addEventListener('${ev}'`), ev);
+  assert.match(city, /camPinch/);
+  assert.match(city, /LONG_PRESS_MS/);
 });

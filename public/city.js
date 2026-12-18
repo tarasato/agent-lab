@@ -6,6 +6,7 @@ import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
+import { LONG_PRESS_MS } from '/lib/touch.mjs';
 import * as C from '/lib/city.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
@@ -22,6 +23,7 @@ const FOLLOW_W = 300;
 
 export function createCity(env) {
   const { view, T, getSession, getNames, looks, effectiveStation, now, idleAfter } = env;
+  const showTip = env.showTip || (() => {}); // long-press (touch) = what a mouse sees on hover
   const vctx = view.getContext('2d');
   const buf = document.createElement('canvas');
   const bctx = buf.getContext('2d');
@@ -254,8 +256,10 @@ export function createCity(env) {
 
   // ---------------------------------------------------------- camera
   const dpr = () => window.devicePixelRatio || 1;
+  // the view's own shape: 16:9 on the desktop, whatever the phone stage leaves above the sheet
+  const aspect = () => (view.width > 0 && view.height > 0 ? view.width / view.height : C.ASPECT);
   let topFrac = 0; // uiTop(), measured once per frame
-  const maxW = () => Math.max(city.w, (city.h * C.ASPECT) / (1 - topFrac)) * 1.05;
+  const maxW = () => Math.max(city.w, (city.h * aspect()) / (1 - topFrac)) * 1.05;
   /** Fraction of the view height under the herald board / toolbar (kept clear of the action). */
   function uiTop() {
     if (!active || !view.height) return 0;
@@ -266,7 +270,7 @@ export function createCity(env) {
     }
     return bottom ? Math.min(0.45, (bottom + 4 * dpr()) / view.height) : 0;
   }
-  const clamp = (c) => C.camClamp(c, city, { minW: MIN_W, maxW: maxW(), top: topFrac });
+  const clamp = (c) => C.camClamp(c, city, { aspect: aspect(), minW: MIN_W, maxW: maxW(), top: topFrac });
 
   function autoTarget() {
     const pts = [];
@@ -275,6 +279,7 @@ export function createCity(env) {
       pts.push({ x: a.x, y: a.y - 14 });
       if (a.dest) pts.push({ x: a.dest.x, y: a.dest.y - 14 });
     }
+    const nActors = pts.length;
     // a small team: frame the action (closer, the citadel stays in the picture);
     // a crowd: the whole core plus every quarter with someone still at work
     const L = city.land;
@@ -291,7 +296,18 @@ export function createCity(env) {
       pts.push({ x: c.x + c.w / 2, y: c.y }, { x: c.x + c.w / 2, y: c.y + c.h });
     }
     const bb = C.boundsOf(pts, crowd > 8 ? 24 : 56);
-    return clamp(C.camFit(bb, { pad: 0, minW: crowd > 8 ? 380 : 440, maxW: maxW(), top: topFrac }));
+    const fit = C.camFit(bb, { aspect: aspect(), pad: 0, minW: Math.min(crowd > 8 ? 380 : 440, maxW()), maxW: maxW(), top: topFrac });
+    const asp = aspect();
+    if (asp >= 1 || !nActors) return clamp(fit);
+    // portrait (phone above the sheet): the wide city would fill only a strip of the tall view.
+    // Meet half-way between showing it all (contain) and filling the height (cover), centred on
+    // the crowd; drag / pinch / Overview reach the rest.
+    const cover = Math.max(MIN_W, (bb.h * asp) / (1 - topFrac));
+    const w = Math.min(fit.w, Math.max(MIN_W, Math.sqrt(fit.w * Math.min(fit.w, cover))));
+    let cx = 0; for (let i = 0; i < nActors; i++) cx += pts[i].x;
+    const c = C.camCenter({ x: cx / nActors, y: bb.y + bb.h / 2 }, w, asp);
+    c.y -= (w / asp) * topFrac / 2; // the strip under the herald board stays clear, as in camFit
+    return clamp(c);
   }
 
   function updateCam(dt) {
@@ -299,7 +315,7 @@ export function createCity(env) {
     if (mode === 'follow') {
       const a = actors.get(followKey);
       if (!a) mode = 'auto';
-      else cam = clamp(C.camLerp(cam, C.camCenter({ x: a.x, y: a.y - 14 }, Math.min(cam.w, Math.max(MIN_W, cam.w))), dt, 6));
+      else cam = clamp(C.camLerp(cam, C.camCenter({ x: a.x, y: a.y - 14 }, Math.min(cam.w, Math.max(MIN_W, cam.w)), aspect()), dt, 6));
     }
     if (mode === 'auto') cam = clamp(C.camLerp(cam, autoTarget(), dt, 1.6));
     else cam = clamp(cam);
@@ -307,18 +323,18 @@ export function createCity(env) {
 
   function overview() {
     mode = 'auto'; followKey = null;
-    cam = clamp(C.camFit({ x: 0, y: 0, w: city.w, h: city.h }, { pad: 0, maxW: maxW(), top: topFrac }));
+    cam = clamp(C.camFit({ x: 0, y: 0, w: city.w, h: city.h }, { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
     renderCard();
   }
   function zoomBy(f, fx0 = 0.5, fy0 = 0.5) {
     if (!cam) return;
     if (mode === 'follow') { fx0 = 0.5; fy0 = 0.5; } else mode = 'manual';
-    cam = clamp(C.camZoomAt(cam, f, fx0, fy0));
+    cam = clamp(C.camZoomAt(cam, f, fx0, fy0, aspect()));
   }
   function toggleFollow() {
     if (!selected || selected.kind !== 'agent') return;
     if (mode === 'follow' && followKey === selected.id) { mode = 'manual'; followKey = null; }
-    else { mode = 'follow'; followKey = selected.id; if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W)); }
+    else { mode = 'follow'; followKey = selected.id; if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W, 0.5, 0.5, aspect())); }
     renderCard();
   }
 
@@ -367,8 +383,22 @@ export function createCity(env) {
     const p = local(e);
     pointers.set(e.pointerId, p);
     touchUI = e.pointerType !== 'mouse';
-    if (pointers.size === 1) drag = { start: p, cam0: cam && { ...cam }, moved: false, touch: e.pointerType !== 'mouse' };
-    if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { a0: a, b0: b, cam0: { ...cam } }; drag = null; }
+    if (pointers.size === 1) {
+      drag = { start: p, cam0: cam && { ...cam }, moved: false, touch: e.pointerType !== 'mouse', long: false, timer: null };
+      // touch has no hover: holding still on an agent / building shows its tooltip (and no tap follows)
+      if (drag.touch) {
+        const d = drag, cx = e.clientX, cy = e.clientY;
+        d.timer = setTimeout(() => {
+          if (drag !== d || d.moved || pointers.size !== 1 || !active) return;
+          const hit = pick(d.start, true);
+          const text = tipFor(hit);
+          if (!text) return;
+          d.long = true; hovered = hit;
+          showTip(text, cx, cy);
+        }, LONG_PRESS_MS);
+      }
+    }
+    if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { a0: a, b0: b, cam0: { ...cam } }; endDrag(); }
     hintUntil = 0;
   });
   view.addEventListener('pointermove', (e) => {
@@ -384,7 +414,7 @@ export function createCity(env) {
     }
     if (drag && pointers.size === 1 && drag.cam0) {
       const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
-      if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { drag.moved = true; mode = 'manual'; followKey = null; view.style.cursor = 'grabbing'; renderCard(); }
+      if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { clearTimeout(drag.timer); drag.moved = true; mode = 'manual'; followKey = null; view.style.cursor = 'grabbing'; renderCard(); }
       if (drag.moved) { const k = view.width / drag.cam0.w; cam = clamp({ x: drag.cam0.x - dx / k, y: drag.cam0.y - dy / k, w: drag.cam0.w }); }
       return;
     }
@@ -401,16 +431,35 @@ export function createCity(env) {
     const wasPinch = !!pinch;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
-    if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
+    if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
+    else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
       const m = miniHit(p);
       if (hudBox && p.x >= hudBox.x && p.y >= hudBox.y && p.x <= hudBox.x + hudBox.w && p.y <= hudBox.y + hudBox.h) {
         hudSmall = !hudSmall;
         try { localStorage.setItem('agentlab.cityHud', hudSmall ? 'small' : 'full'); } catch { /* private mode */ }
-      } else if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam.w)); renderCard(); }
+      } else if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam.w, aspect())); renderCard(); }
       else select(pick(p, drag.touch));
     }
-    if (pointers.size === 0) { drag = null; view.style.cursor = 'grab'; }
+    if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
   };
+  function endDrag() { if (drag) clearTimeout(drag.timer); drag = null; }
+  /** Tooltip text for a picked entity: the same facts the hover highlight / info card show. */
+  function tipFor(hit) {
+    if (!hit) return '';
+    const s = getSession(), names = getNames();
+    if (hit.kind === 'agent' || hit.kind === 'house') {
+      const aid = hit.kind === 'agent' ? (actors.get(hit.id) || {}).aid : hit.id;
+      const ag = s && aid && s.agents[aid]; if (!ag) return '';
+      const name = ag.kind === 'head' ? T.city.head : names[ag.id] || ag.label || T.researcher;
+      const st = effectiveStation(ag);
+      const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
+      const doing = ag.status !== 'done' && st !== 'coffee' ? ` · ${(T.station[st] || st)}${ag.summary ? ' · ' + ag.summary : ''}` : '';
+      return `${name} — ${T.status[statusKey] || statusKey}${doing}`;
+    }
+    if (hit.kind === 'building') { const [name, meaning] = T.city.legend[hit.id] || [hit.id, '']; return meaning ? `${name} — ${meaning}` : name; }
+    if (hit.kind === 'quarter') { const q = city.quarters.find((x) => x.key === hit.id); return q ? q.label : ''; }
+    return '';
+  }
   view.addEventListener('pointerup', up);
   view.addEventListener('pointercancel', up);
   view.addEventListener('pointerleave', () => { if (active) hovered = null; });
@@ -462,7 +511,7 @@ export function createCity(env) {
     const s = getSession();
     const W = view.width, H = view.height;
     const k = W / cam.w;
-    const ch = cam.w / C.ASPECT;
+    const ch = cam.w / aspect();
     if (!staticLayer) staticLayer = CA.buildCityStatic(city);
     // low-res buffer = the visible part of the world at 1 world px per buffer px
     const ix = Math.floor(cam.x), iy = Math.floor(cam.y);
@@ -475,7 +524,7 @@ export function createCity(env) {
     bctx.drawImage(staticLayer, -ix, -iy);
     bctx.setTransform(1, 0, 0, 1, -ix, -iy);
     CA.setCtx(bctx); A.setCtx(bctx);
-    const vis = (r, m = 24) => C.inView(cam, r, m);
+    const vis = (r, m = 24) => C.inView(cam, r, m, aspect());
 
     CA.drawRoadPulses(city, t);
     for (const b of city.buildings) if (vis(b, 60)) CA.drawBuildingFx(b, t, { n: frameInfo.n[b.id] || 0, res: results[b.id === 'colosseum' ? 'centrifuge' : b.id === 'teleport' ? 'tube' : ''] || null, now: nowMs, mail: b.id === 'gate' ? frameInfo.mail : null, summon: frameInfo.summon, recycle: frameInfo.recycle }, fx);
@@ -562,7 +611,7 @@ export function createCity(env) {
     for (const b of city.buildings) {
       const hot = (hovered && hovered.kind === 'building' && hovered.id === b.id) || (selected && selected.kind === 'building' && selected.id === b.id);
       if (!bigSigns && !hot) continue;
-      if (!C.inView(cam, b)) continue;
+      if (!C.inView(cam, b, 0, aspect())) continue;
       const name = (T.city.legend[b.id] || [b.id])[0];
       c.font = font(sfs, 800);
       const w = c.measureText(name).width + sfs;
@@ -578,7 +627,7 @@ export function createCity(env) {
     c.textAlign = 'left';
     c.font = font(pfs, 800);
     for (const q of city.quarters) {
-      if (!C.inView(cam, q)) continue;
+      if (!C.inView(cam, q, 0, aspect())) continue;
       const qt = q.label.toUpperCase() + (q.kind === 'workflow' ? ` · ${q.streets.length} ${T.city.streets}` : '');
       const qp = S(q.x + 6, q.y + C.QUARTER_HEAD / 2, k);
       const qw = c.measureText(qt).width + pfs;
@@ -589,7 +638,7 @@ export function createCity(env) {
       c.fillStyle = '#e0d6ff'; c.fillText(qt, qp.x + pfs / 2, qp.y);
     }
     for (const q of city.quarters) {
-      if (!C.inView(cam, q)) continue;
+      if (!C.inView(cam, q, 0, aspect())) continue;
       let first = true;
       for (const st of q.streets) {
         if (!st.label) continue;
@@ -638,7 +687,7 @@ export function createCity(env) {
     const names = getNames();
     const talk = s.talk && nowMs - s.talk.at < TALK_MS ? s.talk : null;
     const partnerId = talk ? (talk.from === 'main' ? talk.to : talk.from) : null;
-    const vis = [...actors.values()].filter((a) => a.mode !== 'gone' && C.inView(cam, { x: a.x - 10, y: a.y - 40, w: 20, h: 44 }));
+    const vis = [...actors.values()].filter((a) => a.mode !== 'gone' && C.inView(cam, { x: a.x - 10, y: a.y - 40, w: 20, h: 44 }, 0, aspect()));
     const crowd = vis.filter((a) => !a.head).length;
     // a small team always gets full name tags; a crowd gets shorter ones (or none when zoomed out)
     const pol = labelPolicy({ n: crowd, k, dpr: D, pitchPx: crowd <= 8 ? Math.max(C.SPOT_DX * k * 3, 90 * D) : C.SPOT_DX * k * 1.6 });
@@ -773,7 +822,7 @@ export function createCity(env) {
       c.fillRect(m.x + a.x * sx - r / 2, m.y + a.y * sx - r / 2, r, r);
     }
     c.strokeStyle = '#ffffff'; c.lineWidth = D;
-    c.strokeRect(m.x + Math.max(0, cam.x) * sx, m.y + Math.max(0, cam.y) * sx, Math.min(city.w, cam.w) * sx, Math.min(city.h, cam.w / C.ASPECT) * sx);
+    c.strokeRect(m.x + Math.max(0, cam.x) * sx, m.y + Math.max(0, cam.y) * sx, Math.min(city.w, cam.w) * sx, Math.min(city.h, cam.w / aspect()) * sx);
   }
 
   // ---------------------------------------------------------- info card (DOM)
@@ -856,7 +905,7 @@ export function createCity(env) {
       active = on;
       bar.hidden = !on; view.style.touchAction = on ? 'none' : '';
       view.style.cursor = on ? 'grab' : '';
-      if (on) { hintUntil = now() + 9000; renderCard(); } else { card.hidden = true; pointers.clear(); drag = pinch = null; hovered = null; }
+      if (on) { hintUntil = now() + 9000; renderCard(); } else { card.hidden = true; pointers.clear(); endDrag(); pinch = null; hovered = null; }
     },
     reset() { reset(); cam = null; mode = 'auto'; },
     onKey,
@@ -866,7 +915,7 @@ export function createCity(env) {
       const key = `${s.id}/${aid}`;
       if (!actors.has(key)) { selected = { kind: 'house', id: aid }; renderCard(); return; }
       selected = { kind: 'agent', id: key }; mode = 'follow'; followKey = key;
-      if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W));
+      if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W, 0.5, 0.5, aspect()));
       renderCard();
     },
     get debug() { return { city, actors, cam, mode, selected, followKey, hudBox }; },
