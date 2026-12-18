@@ -13,6 +13,7 @@ import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage }
 import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
+import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -137,6 +138,48 @@ export function createLabServer(opts) {
     if (root) { sidRoot.set(sid, root); if (sidRoot.size > 64) sidRoot.delete(sidRoot.keys().next().value); }
   }
 
+  // Thought log: the only route that serves message text. Loopback socket AND a loopback Host
+  // header (also in --lan mode, where hostAllowed() lets every host in), no CORS, no-store,
+  // 5 requests per second per socket. Text is read on demand and never stored or broadcast.
+  const THOUGHTS_RE = /^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/;
+  const SAFE_ID = /^[\w-]{1,64}$/;
+  const thoughtHits = new WeakMap(); // socket → recent request times
+  function localOnly(req) {
+    const ip = String(req.socket && req.socket.remoteAddress || '');
+    const loop = /^(?:127\.|::ffff:127\.)/.test(ip) || ip === '::1';
+    const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    return loop && (h === 'localhost' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h));
+  }
+  function thoughtsRoute(req, res, m, url) {
+    const send = (code, body) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end(JSON.stringify(body));
+    };
+    if (!localOnly(req)) return send(403, { local: false });
+    const sock = req.socket, now = Date.now();
+    const hits = (thoughtHits.get(sock) || []).filter((t) => now - t < 1000);
+    if (hits.length >= 5) { thoughtHits.set(sock, hits); return send(429, { error: 'slow down' }); }
+    hits.push(now); thoughtHits.set(sock, hits);
+    const [sid, aid] = [m[1], m[2]];
+    if (!SAFE_ID.test(sid) || !SAFE_ID.test(aid)) return send(404, { error: 'not found' });
+    const main = transcripts.get(sid);
+    const file = main && agentTranscript(path.dirname(main), sid, aid, { root: opts.projectsRoot, main });
+    if (!file) return send(404, { error: 'not found' });
+    const q = (k) => { const v = url.searchParams.get(k); return v === null || v === '' ? undefined : v; };
+    const before = q('before'), after = q('after'), limit = q('limit');
+    for (const v of [before, after, limit]) if (v !== undefined && !/^\d{1,15}$/.test(v)) return send(400, { error: 'bad cursor' });
+    const peerName = (to) => {
+      const t = String(to || '');
+      if (t.length < 8 || t === sid) return null;
+      const ses = state.sessions[sid];
+      if (ses && ses.agents && ses.agents[t]) return null;
+      const other = Object.values(state.sessions).find((s) => s.id !== sid && (s.id === t || s.id.startsWith(t)));
+      return other ? ((other.country && other.country.name) || other.id.slice(0, 8)) : null;
+    };
+    const r = readThoughts(file, { before: before && Number(before), after: after && Number(after), limit: limit && Number(limit), main: aid === 'main', peerName });
+    return send(200, r);
+  }
+
   function hostAllowed(req) {
     if (opts.lan) return true;
     const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
@@ -174,6 +217,9 @@ export function createLabServer(opts) {
     }
 
     if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
+
+    const tm = url.pathname.match(THOUGHTS_RE);
+    if (tm) return thoughtsRoute(req, res, tm, url);
 
     if (url.pathname === '/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
