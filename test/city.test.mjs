@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, buildCity, spotAt, findPath, pathLength, lineClear, walkable,
+  DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, cityMembers, buildCity, spotAt, findPath, pathLength, lineClear, walkable,
   camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, personBox, boundsOf,
   HOUSES_PER_ROW, CELL, ASPECT,
 } from '../lib/city.mjs';
@@ -59,6 +59,28 @@ test('citySignature only changes when a street needs another row of houses', () 
   const mk = (n) => [{ key: 'wf:a', streets: [{ key: 'a/Build', members: Array.from({ length: n }, (_, i) => 'a' + i) }] }];
   assert.equal(citySignature(mk(1)), citySignature(mk(HOUSES_PER_ROW)));
   assert.notEqual(citySignature(mk(HOUSES_PER_ROW)), citySignature(mk(HOUSES_PER_ROW + 1)));
+});
+
+test('the city is rebuilt when the member ids change, even when every street keeps its size', () => {
+  // the renderer keeps the last city while (citySignature, cityMembers) stay the same
+  let city = null, key = null;
+  const relayout = (s) => { const qs = cityQuarters(s); const k = citySignature(qs) + '#' + cityMembers(qs); if (k !== key) { key = k; city = buildCity(qs); } };
+  const housed = (s) => Object.values(s.agents).filter((a) => a.kind !== 'head' && a.status !== 'done').every((a) => city.houses[a.id]);
+  // (1) prune drops an old agent in the same event that adds a plain spawn: the commons stays at 2
+  const before = ses([{ id: 'a1', startedAt: 1 }, { id: 'a2', startedAt: 2 }]);
+  const after = ses([{ id: 'a2', startedAt: 2 }, { id: 'a3', startedAt: 3 }]);
+  assert.equal(citySignature(cityQuarters(before)), citySignature(cityQuarters(after)), 'same shape');
+  assert.notEqual(cityMembers(cityQuarters(before)), cityMembers(cityQuarters(after)));
+  relayout(before); assert.ok(housed(before));
+  relayout(after); assert.ok(housed(after), 'the new agent has a house');
+  assert.equal(city.houses.a1, undefined, 'the pruned agent has none');
+  // (2) switching to another session of the same shape
+  const other = ses([{ id: 'b1', startedAt: 1 }, { id: 'b2', startedAt: 2 }]);
+  relayout(other); assert.ok(housed(other));
+  // a workflow street of the same size but other agents
+  const wf = (ids) => ses(ids.map((id, i) => ({ id, startedAt: i, phase: 'Build', batch: 'wf' })));
+  relayout(wf(['w1', 'w2'])); relayout(wf(['w1', 'w3'])); assert.ok(housed(wf(['w1', 'w3'])));
+  assert.equal(cityMembers(cityQuarters(wf(['w1', 'w2']))), cityMembers(cityQuarters(wf(['w1', 'w2']))), 'stable for the same members');
 });
 
 test('buildCity: districts never overlap, doors / spots / houses are on walkable ground and reachable', () => {
