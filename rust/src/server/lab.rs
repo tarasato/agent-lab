@@ -4,14 +4,18 @@
 
 use super::sse::{ClientId, Clients, SseBody};
 use crate::clock::SharedClock;
-use crate::event::{Assets, Handoff, Hello};
+use crate::event::{frame, Assets, Handoff, Hello};
+use crate::js::{js_string, truthy};
 use crate::sources::Transcripts;
 use crate::state::State;
+use crate::transcript::TailerOpts;
 use crate::workflow::JournalCache;
 use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
-use std::path::PathBuf;
+use serde_json::{json, Map, Value};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 pub const MAX_SESSIONS: usize = 12;
 pub const SWEEP_MS: f64 = 10_000.0;
@@ -20,6 +24,8 @@ pub const HEARTBEAT_MS: f64 = 15_000.0;
 pub const SYS_MS: f64 = 1_000.0;
 pub const USAGE_THROTTLE_MS: f64 = 4_000.0;
 pub const SID_ROOT_MAX: usize = 64;
+/// `events.slice(0, 20)` on POST /hook.
+pub const HOOK_EVENTS_MAX: usize = 20;
 
 /// What createLabServer(opts) needs (built from cli::Opts by main).
 #[derive(Clone, Debug)]
@@ -39,6 +45,9 @@ pub struct LabOpts {
     /// false = no sampler (tests)
     pub sysmon: bool,
 }
+
+/// Run a closure inside the actor (tests, and anything that needs to read the lab in one step).
+pub type LabFn = Box<dyn FnOnce(&mut Lab) + Send>;
 
 /// Messages to the actor.
 pub enum Cmd {
@@ -60,13 +69,19 @@ pub enum Cmd {
     Restore(Box<Handoff>, oneshot::Sender<bool>),
     /// dev: browser files changed
     AssetsChanged,
+    /// dev: browser files changed, reply with `assetsChanged()`'s return value
+    AssetsChangedReply(oneshot::Sender<Option<Assets>>),
     /// timers
     Sweep,
     Sync,
     Heartbeat,
     SysTick,
+    /// tailer poll interval
+    TailPoll,
     /// start backfill / demo / tailer; replies with the tailed project (or an error message)
     StartSources(oneshot::Sender<Result<Option<String>, String>>),
+    /// run a closure on the lab
+    With(LabFn),
     /// close(): end streams, stop timers and sources
     Close(oneshot::Sender<()>),
 }
@@ -104,15 +119,33 @@ impl LabHandle {
         self.send(Cmd::Restore(Box::new(h), tx));
         rx.await.unwrap_or(false)
     }
+    /// `assetsChanged()`: None outside dev mode, else the current versions.
+    pub async fn assets_changed(&self) -> Option<Assets> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Cmd::AssetsChangedReply(tx));
+        rx.await.ok().flatten()
+    }
     pub async fn start_sources(&self) -> Result<Option<String>, String> {
         let (tx, rx) = oneshot::channel();
         self.send(Cmd::StartSources(tx));
         rx.await.unwrap_or(Ok(None))
     }
+    /// Run `f` inside the actor and return its result (None once the lab is closed).
+    pub async fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut Lab) -> R + Send + 'static) -> Option<R> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Cmd::With(Box::new(move |lab| {
+            let _ = tx.send(f(lab));
+        })));
+        rx.await.ok()
+    }
     pub async fn close(&self) {
         let (tx, rx) = oneshot::channel();
         self.send(Cmd::Close(tx));
         let _ = rx.await;
+    }
+    /// Resolves once the actor has stopped (after close()); the HTTP listener stops accepting then.
+    pub async fn closed(&self) {
+        self.tx.closed().await
     }
 }
 
@@ -140,6 +173,17 @@ pub struct Lab {
     pub demo: Option<crate::demo::StopHandle>,
     /// dev: called after every non-empty publish (schedules the throttled handoff)
     pub on_change: Option<Box<dyn FnMut() + Send>>,
+    /// `opts.sysEveryMs` (tests shorten it)
+    pub sys_every_ms: f64,
+    /// `opts.tailerOpts`
+    pub tailer_opts: TailerOpts,
+    /// `opts.backfill !== false`
+    pub backfill_on_start: bool,
+    me: Option<LabHandle>,
+    timers: Vec<JoinHandle<()>>,
+    sys_timer: Option<JoinHandle<()>>,
+    /// batches the tailer emitted during start / poll_all, published right after
+    tail_out: Arc<Mutex<Vec<Vec<Value>>>>,
 }
 
 /// 12 random hex chars (`crypto.randomBytes(6).toString('hex')`).
@@ -149,6 +193,44 @@ pub fn boot_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// `path.resolve(p)`: absolute against the cwd, `.` / `..` / repeated separators folded (lexical).
+pub fn js_resolve(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(p)
+    };
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `path.resolve(p).toLowerCase().startsWith(path.resolve(root).toLowerCase())` (a string prefix, as Node).
+pub fn under_root(p: &Path, root: &Path) -> bool {
+    let p = p.to_string_lossy().to_lowercase();
+    let r = js_resolve(root).to_string_lossy().to_lowercase();
+    p.starts_with(&r)
+}
+
+/// `path.basename(p)` (posix): last segment after trailing slashes are dropped.
+pub fn js_basename(p: &str) -> &str {
+    let t = p.trim_end_matches('/');
+    if t.is_empty() {
+        return "";
+    }
+    t.rsplit('/').next().unwrap_or("")
+}
+
 impl Lab {
     pub fn new(opts: LabOpts, clock: SharedClock) -> Self {
         let mut modes = vec![if opts.demo.is_some() { "demo" } else { "hooks" }.to_string()];
@@ -156,6 +238,13 @@ impl Lab {
             modes.push("tail".into());
         }
         let assets = if opts.dev { Some(crate::dev::asset_versions(&opts.root)) } else { None };
+        let sampler = opts.sysmon.then(|| {
+            crate::sysmon::Sampler::new(crate::sysmon::SamplerOpts {
+                proc_root: opts.proc_root.clone(),
+                sys_root: opts.sys_root.clone(),
+                ..Default::default()
+            })
+        });
         Self {
             opts,
             clock,
@@ -170,32 +259,68 @@ impl Lab {
             boot: boot_id(),
             assets,
             last_sys: None,
-            sampler: None,
+            sampler,
             tailer: None,
             tail_project: None,
             resume_tail: None,
             demo: None,
             on_change: None,
+            sys_every_ms: SYS_MS,
+            tailer_opts: TailerOpts::default(),
+            backfill_on_start: true,
+            me: None,
+            timers: Vec::new(),
+            sys_timer: None,
+            tail_out: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Spawn the actor (and its timers) on the current tokio runtime.
-    pub fn spawn(self) -> LabHandle {
+    /// The timers are armed before this returns (as createLabServer's setInterval calls), so a
+    /// virtual clock moved right after sees them.
+    pub fn spawn(mut self) -> LabHandle {
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = LabHandle { tx };
-        tokio::spawn(self.run(rx, handle.clone()));
+        self.me = Some(handle.clone());
+        // sweeper (always), syncer (not in demo), heartbeat
+        self.timers.extend(self.interval(SWEEP_MS, || Cmd::Sweep));
+        if self.opts.demo.is_none() {
+            let ms = if self.opts.sync_ms > 0.0 { self.opts.sync_ms } else { SYNC_MS };
+            self.timers.extend(self.interval(ms, || Cmd::Sync));
+        }
+        self.timers.extend(self.interval(HEARTBEAT_MS, || Cmd::Heartbeat));
+        tokio::spawn(self.run(rx));
         handle
     }
 
-    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>, me: LabHandle) {
-        let _ = me; // TODO(server): start the sweep / sync / heartbeat timers on self.clock, feeding `me`
+    /// `setInterval(() => me.send(cmd()), ms)` on the lab clock. The first sleep is registered
+    /// now (a virtual clock orders timers by creation), the next ones right after each fire.
+    fn interval(&self, ms: f64, cmd: fn() -> Cmd) -> Option<JoinHandle<()>> {
+        let me = self.me.clone()?;
+        let clock = self.clock.clone();
+        let first = clock.sleep(ms);
+        Some(tokio::spawn(async move {
+            first.await;
+            loop {
+                me.send(cmd());
+                clock.sleep(ms).await;
+            }
+        }))
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 Cmd::Publish(evs) => self.publish(evs),
                 Cmd::Hook(j) => self.on_hook(j),
                 Cmd::Statusline(j) => self.on_statusline(j),
                 Cmd::Subscribe(reply) => {
-                    let _ = reply.send(self.subscribe());
+                    if let Err((id, _body)) = reply.send(self.subscribe()) {
+                        // the request went away before it got its stream
+                        if self.clients.remove(id) {
+                            self.sys_watch();
+                        }
+                    }
                 }
                 Cmd::Unsubscribe(id) => {
                     if self.clients.remove(id) {
@@ -211,16 +336,25 @@ impl Lab {
                 Cmd::Restore(h, reply) => {
                     let _ = reply.send(self.restore(*h));
                 }
-                Cmd::AssetsChanged => self.assets_changed(),
-                Cmd::Sweep => self.sweep(),
-                Cmd::Sync => self.sync(),
-                Cmd::Heartbeat => {
-                    self.clients.broadcast(crate::event::frame::HEARTBEAT);
+                Cmd::AssetsChanged => {
+                    self.assets_changed();
                 }
+                Cmd::AssetsChangedReply(reply) => {
+                    let _ = reply.send(self.assets_changed());
+                }
+                Cmd::Sweep => {
+                    self.sweep();
+                }
+                Cmd::Sync => {
+                    self.sync();
+                }
+                Cmd::Heartbeat => self.broadcast(frame::HEARTBEAT),
                 Cmd::SysTick => self.sys_tick(),
+                Cmd::TailPoll => self.tail_poll(),
                 Cmd::StartSources(reply) => {
                     let _ = reply.send(self.start_sources());
                 }
+                Cmd::With(f) => f(&mut self),
                 Cmd::Close(reply) => {
                     self.close();
                     let _ = reply.send(());
@@ -246,15 +380,27 @@ impl Lab {
     pub fn subscribe(&mut self) -> (ClientId, SseBody) {
         let mut initial = Vec::new();
         if self.opts.dev {
-            initial.push(crate::event::frame::RETRY.to_string());
+            initial.push(frame::RETRY.to_string());
         }
-        initial.push(crate::event::frame::event("snapshot", &self.hello()));
+        initial.push(frame::event("snapshot", &self.hello()));
         if let Some(s) = &self.last_sys {
-            initial.push(crate::event::frame::event("sys", s));
+            initial.push(frame::event("sys", s));
         }
         let out = self.clients.add(initial);
         self.sys_watch();
         out
+    }
+
+    /// Write a frame to every client; a client found gone counts as a close (sysWatch).
+    fn broadcast(&mut self, data: &str) {
+        if !self.clients.broadcast(data).is_empty() {
+            self.sys_watch();
+        }
+    }
+
+    /// `sysActive()`: the 1 s sampler is running.
+    pub fn sys_active(&self) -> bool {
+        self.sys_timer.is_some()
     }
 
     /// `publish(events)`: sanitize → apply → pruneSessions → broadcast `ev` (never empty) → onChange.
@@ -271,51 +417,197 @@ impl Lab {
         if out.is_empty() {
             return;
         }
+        self.changed();
+        let data = frame::event("ev", &out);
+        self.broadcast(&data);
+    }
+
+    /// `opts.onChange()` (dev: cli-dev's hook arms the throttled handoff).
+    fn changed(&mut self) {
         if let Some(f) = self.on_change.as_mut() {
             f();
         }
-        let frame = crate::event::frame::event("ev", &out);
-        self.clients.broadcast(&frame);
     }
 
     /// `pruneSessions()`: keep the MAX_SESSIONS sessions with the highest lastAt (stable sort).
-    pub fn prune_sessions(&mut self) {}
+    pub fn prune_sessions(&mut self) {
+        if self.state.sessions.len() <= MAX_SESSIONS {
+            return;
+        }
+        let mut list: Vec<(String, f64)> = self.state.sessions.values().map(|s| (s.id.clone(), s.last_at.0)).collect();
+        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (id, _) in list.into_iter().skip(MAX_SESSIONS) {
+            self.state.sessions.remove(&id);
+        }
+    }
 
     /// POST /hook: publish `events.slice(0, 20)`, then hookUsage + learnRoot for `evs[0].sid`.
+    /// Divergence: a `null` body (Node throws) is a no-op here.
     pub fn on_hook(&mut self, j: Value) {
-        let _ = j;
+        let evs: Vec<Value> = j
+            .get("events")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().take(HOOK_EVENTS_MAX).cloned().collect())
+            .unwrap_or_default();
+        let sid = evs.first().and_then(|e| e.get("sid")).filter(|s| truthy(Some(s))).map(js_string);
+        self.publish(evs);
+        if let Some(sid) = sid {
+            self.hook_usage(&sid, j.get("transcriptPath"));
+            self.learn_root(&sid, j.get("ppid"));
+        }
     }
 
     /// POST /statusline: publish a statusline event when `session_id` is a string.
     pub fn on_statusline(&mut self, j: Value) {
-        let _ = j;
+        let Some(sid) = j.get("session_id").and_then(Value::as_str) else { return };
+        let ev = json!({
+            "ts": self.clock.now_ms(),
+            "sid": sid,
+            "aid": "main",
+            "type": "statusline",
+            "sl": crate::mapping::statusline_fields(&j),
+        });
+        self.publish(vec![ev]);
     }
 
     /// `hookUsage(sid, transcriptPath)`.
     pub fn hook_usage(&mut self, sid: &str, transcript_path: Option<&Value>) {
-        let _ = (sid, transcript_path);
+        if !truthy(transcript_path) {
+            return;
+        }
+        let tp = PathBuf::from(js_string(transcript_path.unwrap_or(&Value::Null)));
+        let now = self.clock.now_ms();
+        let p = js_resolve(&tp);
+        let inside = under_root(&p, &self.opts.projects_root);
+        if !self.transcripts.contains_key(sid) && inside {
+            self.transcripts.insert(sid.to_string(), p.clone());
+        }
+        if now - self.usage_throttle.get(sid).copied().unwrap_or(0.0) < USAGE_THROTTLE_MS {
+            return;
+        }
+        self.usage_throttle.insert(sid.to_string(), now);
+        if !inside {
+            return;
+        }
+        let Some(u) = crate::transcript::read_latest_usage(&p) else { return };
+        let mut ev = Map::new();
+        ev.insert("ts".into(), json!(now));
+        ev.insert("sid".into(), json!(sid));
+        ev.insert("aid".into(), json!("main"));
+        ev.insert("type".into(), json!("usage"));
+        ev.insert("tokens".into(), json!({ "ctx": u.ctx }));
+        if let Some(m) = u.model {
+            ev.insert("model".into(), json!(m));
+        }
+        if let Some(b) = u.branch {
+            ev.insert("branch".into(), json!(b));
+        }
+        self.publish(vec![Value::Object(ev)]);
     }
 
     /// `learnRoot(sid, ppid)` (Linux only).
     pub fn learn_root(&mut self, sid: &str, ppid: Option<&Value>) {
-        let _ = (sid, ppid);
+        if !self.sampler.as_ref().is_some_and(|s| s.linux) {
+            return;
+        }
+        let Some(pid) = ppid.and_then(Value::as_f64).filter(|p| p.is_finite() && p.fract() == 0.0) else { return };
+        if pid <= 1.0 {
+            return;
+        }
+        let proc_root = self.opts.proc_root.clone();
+        if let Some(known) = self.sid_root.get(sid) {
+            if proc_root.join(known.to_string()).exists() {
+                return; // a resumed session gets a new pid
+            }
+        }
+        let root = crate::sysmon::claude_ancestor(pid as i64, &proc_root);
+        if root != 0 {
+            self.sid_root.insert(sid.to_string(), root);
+            if self.sid_root.len() > SID_ROOT_MAX {
+                self.sid_root.shift_remove_index(0);
+            }
+        }
     }
 
     /// `sysWatch()`: start the 1 s sampler on the first client (reset lastSys + baseline), stop on the last.
-    pub fn sys_watch(&mut self) {}
+    pub fn sys_watch(&mut self) {
+        if self.sampler.is_none() {
+            return;
+        }
+        if !self.clients.is_empty() && self.sys_timer.is_none() {
+            // timer first: the baseline tick below may find every client gone and stop it again
+            self.sys_timer =
+                Some(self.interval(self.sys_every_ms, || Cmd::SysTick).unwrap_or_else(|| tokio::spawn(async {})));
+            self.last_sys = None;
+            self.sys_tick();
+        } else if self.clients.is_empty() {
+            if let Some(t) = self.sys_timer.take() {
+                t.abort();
+            }
+        }
+    }
 
     /// `sysTick()`.
-    pub fn sys_tick(&mut self) {}
+    pub fn sys_tick(&mut self) {
+        let now = self.clock.now_ms();
+        let agents = crate::sources::lab_agents(&self.state);
+        let Some(sampler) = self.sampler.as_mut() else { return };
+        let sid_root = &self.sid_root;
+        let d = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sampler.sample(now, &agents, sid_root)))
+            .ok()
+            .flatten();
+        let Some(d) = d else { return };
+        let data = frame::event("sys", &d);
+        self.last_sys = Some(d);
+        self.broadcast(&data);
+    }
 
-    /// `sweep(now)`.
-    pub fn sweep(&mut self) {}
+    /// `sweep(now)`: returns the number of agents stopped.
+    pub fn sweep(&mut self) -> usize {
+        let now = self.clock.now_ms();
+        let out =
+            crate::sources::sweep(&self.state, &self.transcripts, &mut self.journals, self.opts.agent_idle_ms, now);
+        let n = out.len();
+        if n > 0 {
+            self.publish(out);
+        }
+        n
+    }
 
-    /// `sync(now)`.
-    pub fn sync(&mut self) {}
+    /// `sync(now)` with the clock's now.
+    pub fn sync(&mut self) -> usize {
+        let now = self.clock.now_ms();
+        self.sync_at(now)
+    }
 
-    /// `backfill(now, skipProject)`.
-    pub fn backfill(&mut self, skip_project: Option<&str>) {
-        let _ = skip_project;
+    /// `sync(now)`: returns the number of events published.
+    pub fn sync_at(&mut self, now: f64) -> usize {
+        let out = crate::sources::sync(
+            &self.state,
+            &self.transcripts,
+            &mut self.synced,
+            &mut self.journals,
+            self.opts.agent_idle_ms,
+            now,
+        );
+        let n = out.len();
+        if n > 0 {
+            self.publish(out);
+        }
+        n
+    }
+
+    /// `backfill(now, skipProject)`: returns the number of sessions rebuilt.
+    pub fn backfill(&mut self, skip_project: Option<&str>) -> usize {
+        let now = self.clock.now_ms();
+        let evs =
+            crate::sources::backfill(&self.opts.projects_root, skip_project, &self.state, &mut self.transcripts, now);
+        let n = evs.len();
+        if n > 0 {
+            self.publish(evs);
+        }
+        self.sync_at(now);
+        n
     }
 
     /// `handoff()`.
@@ -333,24 +625,165 @@ impl Lab {
 
     /// `restore(h)`: refused in demo; in tail mode only with a valid tail.pos; transcripts re-checked.
     pub fn restore(&mut self, h: Handoff) -> bool {
-        let _ = h;
-        false
+        if self.opts.demo.is_some() {
+            return false;
+        }
+        let shape_ok =
+            h.state.get("sessions").is_some_and(Value::is_object) && h.state.get("feed").is_some_and(Value::is_array);
+        if !shape_ok {
+            return false;
+        }
+        let mut resume = None;
+        if self.opts.tail {
+            let Some(t) = h.tail.as_ref() else { return false };
+            let want = self.opts.project.as_deref().filter(|p| !p.is_empty());
+            let ok =
+                !t.project.is_empty() && js_basename(&t.project) == t.project && want.is_none_or(|p| p == t.project);
+            if !ok {
+                return false;
+            }
+            resume = Some(t.clone());
+        }
+        if !crate::state::restore(&mut self.state, &h.state) {
+            return false;
+        }
+        if resume.is_some() {
+            self.resume_tail = resume;
+        }
+        for (sid, p) in &h.transcripts {
+            let rp = js_resolve(Path::new(p));
+            if under_root(&rp, &self.opts.projects_root) {
+                self.transcripts.insert(sid.clone(), rp);
+            }
+        }
+        self.prune_sessions();
+        true
     }
 
-    /// `assetsChanged()` (dev only): broadcast `assets` when the hashes moved.
-    pub fn assets_changed(&mut self) {}
+    /// `assetsChanged()` (dev only): broadcast `assets` when the hashes moved. None outside dev.
+    pub fn assets_changed(&mut self) -> Option<Assets> {
+        if !self.opts.dev {
+            return None;
+        }
+        let next = crate::dev::asset_versions(&self.opts.root);
+        if self.assets.as_ref() == Some(&next) {
+            return Some(next);
+        }
+        self.assets = Some(next.clone());
+        let data = frame::event("assets", &next);
+        self.broadcast(&data);
+        Some(next)
+    }
+
+    /// Publish what the tailer emitted (backlog / live batches), in order.
+    fn drain_tail(&mut self) {
+        let batches = std::mem::take(&mut *self.tail_out.lock().unwrap_or_else(|e| e.into_inner()));
+        for b in batches {
+            self.publish(b);
+        }
+    }
+
+    fn tail_poll(&mut self) {
+        if let Some(t) = self.tailer.as_mut() {
+            t.poll_all();
+        }
+        self.drain_tail();
+    }
 
     /// `startSources()`: backfill (not demo) → demo → tailer (resume from the restored handoff).
     pub fn start_sources(&mut self) -> Result<Option<String>, String> {
-        Ok(None)
+        // tail mode: the tailed project (the restored one after a dev restart) is rebuilt by the tailer
+        let project = if self.opts.tail {
+            self.opts
+                .project
+                .clone()
+                .filter(|p| !p.is_empty())
+                .or_else(|| self.resume_tail.as_ref().map(|r| r.project.clone()))
+                .or_else(|| crate::transcript::latest_project(&self.opts.projects_root))
+        } else {
+            None
+        };
+        if self.opts.demo.is_none() && self.backfill_on_start {
+            self.backfill(project.as_deref());
+        }
+        if let (Some(scenario), Some(me)) = (self.opts.demo.clone(), self.me.clone()) {
+            self.demo = Some(crate::demo::start_demo(&scenario, self.clock.clone(), move |evs| me.publish(evs)));
+        }
+        if !self.opts.tail {
+            return Ok(None);
+        }
+        let Some(project) = project else {
+            return Err(format!(
+                "no Claude Code project transcripts found under {}",
+                self.opts.projects_root.to_string_lossy()
+            ));
+        };
+        let sink = self.tail_out.clone();
+        let emit: crate::transcript::Emit =
+            Box::new(move |evs| sink.lock().unwrap_or_else(|e| e.into_inner()).push(evs));
+        let mut t = crate::transcript::Tailer::new(
+            self.opts.projects_root.join(&project),
+            self.tailer_opts.clone(),
+            self.clock.clone(),
+            emit,
+        );
+        let resume = self.resume_tail.take().filter(|r| r.project == project);
+        t.start(resume.as_ref().map(|r| &r.pos));
+        self.tailer = Some(t);
+        self.tail_project = Some(project.clone());
+        self.drain_tail();
+        let poll = if self.tailer_opts.poll_ms > 0.0 { self.tailer_opts.poll_ms } else { 600.0 };
+        self.timers.extend(self.interval(poll, || Cmd::TailPoll));
+        Ok(Some(project))
     }
 
     /// `close()`.
     pub fn close(&mut self) {
+        for t in self.timers.drain(..) {
+            t.abort();
+        }
+        if let Some(t) = self.sys_timer.take() {
+            t.abort();
+        }
         if let Some(t) = self.tailer.as_mut() {
             t.stop();
         }
-        self.demo = None;
+        if let Some(mut d) = self.demo.take() {
+            d.stop();
+        }
         self.clients.close_all();
+        self.me = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basename_like_node() {
+        assert_eq!(js_basename("proj"), "proj");
+        assert_eq!(js_basename("../etc"), "etc");
+        assert_eq!(js_basename("proj/"), "proj");
+        assert_eq!(js_basename(".."), "..");
+        assert_eq!(js_basename(""), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_is_lexical() {
+        assert_eq!(js_resolve(Path::new("/a/./b/../c//d/")), PathBuf::from("/a/c/d"));
+        assert_eq!(js_resolve(Path::new("/../x")), PathBuf::from("/x"));
+        assert!(js_resolve(Path::new("rel")).is_absolute());
+        assert!(under_root(Path::new("/Home/U/.claude/projects/x.jsonl"), Path::new("/home/u/.claude/projects")));
+        assert!(!under_root(Path::new("/home/u/other.jsonl"), Path::new("/home/u/.claude/projects")));
+    }
+
+    #[test]
+    fn boot_ids_are_12_hex_and_differ() {
+        let (a, b) = (boot_id(), boot_id());
+        assert_eq!(a.len(), 12);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 }
