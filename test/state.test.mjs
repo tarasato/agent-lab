@@ -80,3 +80,47 @@ test('toolAt moves on every tool call, since only when the activity changes', ()
   assert.equal(a.since, 1000, 'same command again: the activity did not change');
   assert.equal(a.toolAt, 9000, 'but the tool call time did (the process linker needs it)');
 });
+
+test('repo event: sets a.repo and s.repos; home sets s.homeRepo; at most 8 repos (oldest first, home kept)', async () => {
+  const { REPOS_MAX, sessionRepos } = await import('../lib/state.mjs');
+  const s = createState();
+  const ap = (e) => applyEvent(s, { sid: 's1', aid: 'main', ...e });
+  ap({ type: 'session', ts: 1 });
+  assert.equal(s.sessions.s1.agents.main.repo, '');
+  assert.equal(s.sessions.s1.homeRepo, '');
+  ap({ type: 'repo', ts: 2, home: true, repo: { key: 'home0000000a', name: 'app', branch: 'main', kind: 'repo' } });
+  assert.equal(s.sessions.s1.homeRepo, 'home0000000a');
+  assert.equal(s.sessions.s1.agents.main.repo, '', 'home does not move the agent');
+  ap({ type: 'repo', ts: 3, aid: 'a1', repo: { key: 'sub00000000b', name: 'lib', branch: 'v7', kind: 'submodule' } });
+  assert.equal(s.sessions.s1.agents.a1.repo, 'sub00000000b');
+  assert.deepEqual(s.sessions.s1.repos.sub00000000b, { name: 'lib', branch: 'v7', kind: 'submodule', at: 3 });
+  assert.equal(s.feed.length, 1, 'repo events stay out of the feed');
+  for (let i = 0; i < 9; i++) ap({ type: 'repo', ts: 10 + i, aid: 'a2', repo: { key: 'k' + i, name: 'r' + i, branch: 'b', kind: 'repo' } });
+  const keys = Object.keys(s.sessions.s1.repos);
+  assert.equal(keys.length, REPOS_MAX);
+  assert.ok(keys.includes('home0000000a'));
+  assert.ok(!keys.includes('sub00000000b') && !keys.includes('k0') && !keys.includes('k1'));
+  assert.equal(s.sessions.s1.agents.a1.repo, '', 'an agent in a dropped repo is cleared');
+  const { list, more } = sessionRepos(s.sessions.s1, 4);
+  assert.deepEqual(list.map((r) => r.key), ['home0000000a', 'k8', 'k7', 'k6']);
+  assert.equal(more, 4);
+});
+
+test('statusLines: folder · branch rows for the session repos, home first, at most 4, then +n', async () => {
+  const { statusLines } = await import('../lib/statusline.mjs');
+  const text = (segs) => segs.map(([t]) => t).join('');
+  const s = createState();
+  const ap = (e) => applyEvent(s, { sid: 's1', aid: 'main', ...e });
+  ap({ type: 'session', ts: 1, cwd: 'app' });
+  let r = statusLines(s.sessions.s1, s.sessions.s1.agents.main, 2);
+  assert.equal(r.lines.length, 5);
+  assert.equal(r.repoRows, 0);
+  ap({ type: 'repo', ts: 2, aid: 'a1', repo: { key: 'w1', name: 'lab-world', branch: 'feat/world', kind: 'worktree' } });
+  ap({ type: 'repo', ts: 3, home: true, repo: { key: 'h1', name: 'app', branch: 'main', kind: 'repo' } });
+  r = statusLines(s.sessions.s1, s.sessions.s1.agents.main, 4);
+  assert.deepEqual(r.lines.slice(5).map(text), ['⌂ app · main', '  lab-world · feat/world']);
+  for (let i = 0; i < 4; i++) ap({ type: 'repo', ts: 10 + i, aid: 'a1', repo: { key: 'x' + i, name: 'r' + i, branch: '', kind: 'repo' } });
+  r = statusLines(s.sessions.s1, s.sessions.s1.agents.main, 20);
+  assert.equal(r.repoRows, 4);
+  assert.deepEqual(r.lines.slice(5).map(text), ['⌂ app · main', '  r3', '  r2', '  r1 +2']);
+});

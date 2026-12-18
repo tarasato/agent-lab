@@ -794,7 +794,7 @@ function drawOverlay(t, nowMs) {
     const G = '#7dff9a', D = '#3f8f57';
     const agentRow = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', D], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', D], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
     if (lab.queued) agentRow.push([' · ', D], [`${lab.queued} ${T.groups.queued}`, PAL.amber]);
-    const lines = [...slLines, agentRow];
+    const lines = [...slLines.slice(0, 5), agentRow]; // the lab monitor has room for the 5 status rows only
     const lh = M.h / lines.length;
     const mfs = Math.max(Math.round(8 * (window.devicePixelRatio || 1)), Math.floor(lh * k * 0.78));
     c.save();
