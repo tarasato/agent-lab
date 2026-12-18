@@ -516,8 +516,10 @@ function refreshGroups() {
 function frame(ts) {
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts; tSec += dt;
-  if (theme === 'city') city.frame(dt);
-  else {
+  if (theme === 'city') {
+    // btop covers either theme; the city keeps walking underneath (no hidden city render)
+    if (btopOn) { city.step(dt); refreshGroups(); drawBtopView(); } else city.frame(dt);
+  } else {
     syncActors();
     refreshGroups();
     stepActors(dt);
@@ -681,6 +683,7 @@ function rackInfo() {
 }
 function setBtop(on) {
   btopOn = on; btopKey = '';
+  city.setActive(theme === 'city' && !on); // the city toolbar / card / gestures step aside for btop
   $('btop-btn').classList.toggle('on', on);
   $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
   if (phoneMQ.matches) resize(); // portrait phone: btop takes the full height above the sheet
@@ -1265,7 +1268,7 @@ function setTheme(t, remember = true) {
   document.body.classList.toggle('theme-city', theme === 'city');
   actors.clear(); doorQueue = []; // the lab crew walks back in when we return
   if (theme === 'city') city.reset();
-  city.setActive(theme === 'city');
+  city.setActive(theme === 'city' && !btopOn);
   resize(); // phone: the city fills the stage above the sheet, the lab keeps 16:9
   renderPanel(true);
 }

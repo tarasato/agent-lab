@@ -226,6 +226,18 @@ test('city view: a touch long-press shows the tooltip and does not select; a pin
   } finally { globalThis.setTimeout = realSetTimeout; }
 });
 
+test('city view: step() keeps the crowd walking without drawing (btop covers the canvas)', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.city.setActive(false);
+  for (let i = 0; i < 60; i++) { h.advance(16); h.city.step(0.016); }
+  assert.ok(h.city.debug.actors.get('s1/a1'), 'the agent arrived while hidden');
+  assert.equal(h.card.hidden, true);
+  assert.equal(h.bar.hidden, true, 'toolbar hidden while btop is on');
+  h.city.setActive(true);
+  assert.equal(h.bar.hidden, false);
+});
+
 test('city view: a portrait phone stage (taller than wide) is filled, not letterboxed to 16:9', () => {
   const h = harness({ w: 376 * 3, h: 641 * 3 });
   h.session = mkSession('s1', [agent('a1', 1), agent('a2', 2, { station: 'microscope' })]);

@@ -901,6 +901,12 @@ export function createCity(env) {
       updateCam(dt);
       draw(nowMs, nowP);
     },
+    /** Keep the crowd moving without drawing (the btop view covers the canvas). */
+    step(dt) {
+      lastDt = dt; tSec += dt;
+      sync(now(), performance.now());
+      step(dt, performance.now());
+    },
     setActive(on) {
       active = on;
       bar.hidden = !on; view.style.touchAction = on ? 'none' : '';
