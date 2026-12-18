@@ -12,12 +12,13 @@ header p { margin: 0; color: var(--dim); font-size: 12px; }
 .pill { padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line); font-size: 12px; color: var(--dim); }
 .pill.ok { color: var(--lime); border-color: rgba(125,255,106,.4); }
 .pill.bad { color: var(--red); border-color: rgba(255,84,104,.4); }
+.pill.warn { color: var(--amber); border-color: rgba(255,194,71,.4); }
 .pill.mode { color: var(--cyan); border-color: rgba(62,240,255,.4); }
 select, button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 12px; max-width: 220px; }
 button { cursor: pointer; } button:hover { border-color: var(--cyan); }
 main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr); gap: 0; }
 .stage { padding: 14px; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.canvas-wrap { flex: none; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 0 40px rgba(62,240,255,.08); background: #05070d; }
+.canvas-wrap { position: relative; flex: none; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 0 40px rgba(62,240,255,.08); background: #05070d; }
 canvas { display: block; image-rendering: pixelated; }
 aside { border-left: 1px solid var(--line); background: var(--panel); padding: 12px; overflow: auto; min-height: 0; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--cyan); margin: 6px 0 8px; }
@@ -92,3 +93,6 @@ main.log-hidden aside { display: none; }
   .guide { padding: 8px; align-items: stretch; }
   .guide-box { max-height: none; }
 }
+/* server restart / lost connection: keep the last lab, dimmed, with a banner (never a blank lab) */
+.conn-banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); max-width: calc(100% - 20px); padding: 4px 12px; border-radius: 99px; background: rgba(8,11,24,.9); border: 1px solid rgba(255,194,71,.5); color: var(--amber); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s; }
