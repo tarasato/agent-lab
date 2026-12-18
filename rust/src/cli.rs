@@ -3,17 +3,17 @@
 
 use std::path::{Path, PathBuf};
 
-pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm"];
+pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm", "world"];
 pub const DEFAULT_PORT: u16 = 6767;
 pub const USAGE: &str =
-    "agent-lab [--port 6767] [--lan] [--demo[=default|swarm]] [--tail [project-folder]] [--projects-root dir] [--dev]";
+    "agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--dev]";
 
 /// Parsed options (parseArgs + hidden test flags).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opts {
     pub port: u16,
     pub lan: bool,
-    /// Some("default" | "swarm") with --demo
+    /// Some("default" | "swarm" | "world") with --demo
     pub demo: Option<String>,
     pub tail: bool,
     pub project: Option<String>,

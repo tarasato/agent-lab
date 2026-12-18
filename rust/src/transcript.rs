@@ -13,10 +13,12 @@ use crate::event::TailPos;
 use crate::js::{date_parse, js_string, mtime_ms, truthy};
 use crate::mapping::{is_agent_tool, line_delta, prompt_source, station_for, summarize, talk_info};
 use crate::meta::{read_agent_meta, safe_readdir, short_or_empty, workflow_dirs};
+use crate::repos::tool_paths;
 use crate::workflow::{
     agent_file_id, agent_start_value, birth_or_mtime, end_record, field, num_value, parse_line, read_from,
     read_tail_text, take_lines, transcript_ended, JournalCache, TRANSCRIPT_END_BYTES,
 };
+use crate::xsession::markers_from_record;
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -34,6 +36,19 @@ pub fn js_basename(p: &str) -> String {
     let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     let t = p.trim_end_matches(is_sep);
     t.rsplit(is_sep).next().unwrap_or("").to_string()
+}
+
+/// `path.isAbsolute(p)` (posix; on Windows also `\\x` and `C:\\x` / `C:/x`).
+fn is_absolute_path(p: &str) -> bool {
+    if p.starts_with('/') {
+        return true;
+    }
+    if cfg!(windows) {
+        let b = p.as_bytes();
+        return p.starts_with('\\')
+            || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\'));
+    }
+    false
 }
 
 /// JS `a + b` on the values `(u.x || 0)` can hold (numbers, strings, true, objects).
@@ -200,6 +215,12 @@ impl Parser {
                                 ev.insert(k, v);
                             }
                         }
+                        // absolute paths for repo detection: server memory only, dropped by sanitize
+                        let cwd = g("cwd").and_then(Value::as_str).unwrap_or("");
+                        let paths = tool_paths(&tool, input, cwd);
+                        if !paths.is_empty() {
+                            ev.insert("_paths".into(), paths.into());
+                        }
                         self.pending.insert(
                             id_key(field(b, "id")),
                             PendingTool { tool, station: station.into(), summary: summary.into() },
@@ -234,6 +255,10 @@ impl Parser {
             if is_main && !had_tool && field(m, "stop_reason").and_then(Value::as_str) == Some("end_turn") {
                 out.push(Value::Object(with("stop")));
             }
+            // messages to other sessions: unresolved markers (server memory only, resolved in publish())
+            if had_tool {
+                out.extend(markers_from_record(j, &self.sid, &self.aid, Some(ts), now));
+            }
             return out;
         }
 
@@ -259,6 +284,8 @@ impl Parser {
                 }
                 return out;
             }
+            // inbound peer messages / hand-backs (origin fields + tag attributes only): markers for publish()
+            out.extend(markers_from_record(j, &self.sid, &self.aid, Some(ts), now));
             if truthy(g("isMeta")) {
                 return out;
             }
@@ -280,6 +307,9 @@ impl Parser {
                 ev = with("prompt");
                 ev.insert("summary".into(), "".into());
                 ev.insert("source".into(), prompt_source(&text).into());
+                if let Some(cwd) = g("cwd").and_then(Value::as_str).filter(|c| is_absolute_path(c)) {
+                    ev.insert("_paths".into(), vec![cwd.to_string()].into());
+                }
             } else {
                 ev = with("think");
                 ev.insert("summary".into(), "".into());

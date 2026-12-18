@@ -9,17 +9,19 @@ use std::collections::HashMap;
 pub const SID: &str = "demo-session";
 pub const LOOP_GAP_SEC: f64 = 4.0;
 
-/// One script row: `[secondsFromStart, aid, type, extra]`.
+/// One script row: `[secondsFromStart, aid, type, extra]`, or `[sec, sid, aid, type, extra]` in
+/// the world scenario. `sid` is "" for the single-session scripts (the round's `demo-session-<n>`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub sec: f64,
+    pub sid: String,
     pub aid: String,
     pub kind: String,
     pub extra: Value,
 }
 
 fn step(sec: f64, aid: &str, kind: &str, extra: Value) -> Step {
-    Step { sec, aid: aid.to_string(), kind: kind.to_string(), extra }
+    Step { sec, sid: String::new(), aid: aid.to_string(), kind: kind.to_string(), extra }
 }
 
 /// Default SCRIPT (`DEMO_SCRIPT`), verbatim and in source order (not time-sorted: Node's timers sort it).
@@ -229,11 +231,129 @@ pub fn swarm_script() -> Vec<Step> {
     out
 }
 
+/// `WORLD_SIDS`: the three sessions (countries) of the world scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldSids {
+    pub a: &'static str,
+    pub b: &'static str,
+    pub c: &'static str,
+}
+
+pub const WORLD_SIDS: WorldSids = WorldSids { a: "world-aurora", b: "world-brimstone", c: "world-cinder" };
+
+/// How long ago the sleeping country was active (`SLEEP_AGO` of startWorldDemo), ms.
+pub const WORLD_SLEEP_AGO_MS: f64 = 15.0 * 60.0 * 1000.0;
+
+/// `worldScript()`: three sessions = three countries. 'Aurora' and 'Brimstone' are busy and send
+/// messages across the sea (SendMessage to the other session, a hand-back from a peer); 'Cinder'
+/// went quiet 15 minutes ago (asleep) and still receives a message. Deterministic, time-sorted
+/// (stable); `old: true` rows are stamped 15 minutes in the past.
+pub fn world_script() -> Vec<Step> {
+    let WorldSids { a: sa, b: sb, c: sc } = WORLD_SIDS;
+    let mut out: Vec<Step> = Vec::new();
+    fn add(out: &mut Vec<Step>, sec: f64, sid: &str, aid: &str, kind: &str, extra: Value) {
+        out.push(Step {
+            sec: js_round(sec * 100.0) / 100.0,
+            sid: sid.to_string(),
+            aid: aid.to_string(),
+            kind: kind.to_string(),
+            extra,
+        });
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn tool(out: &mut Vec<Step>, sec: f64, sid: &str, aid: &str, name: &str, summary: &str, dur: f64, ok: bool) {
+        add(out, sec, sid, aid, "tool_start", json!({ "tool": name, "summary": summary }));
+        add(out, sec + dur, sid, aid, "tool_end", json!({ "tool": name, "ok": ok }));
+    }
+    let repo =
+        |key: &str, name: &str, branch: &str| json!({ "key": key, "name": name, "branch": branch, "kind": "repo" });
+    // the sleeping country: active long ago, then quiet
+    add(&mut out, 0.0, sc, "main", "session", json!({ "cwd": "cinder-docs", "old": true }));
+    add(&mut out, 0.0, sc, "main", "country", json!({ "name": "Cinder", "key": "demo-cinder", "old": true }));
+    add(
+        &mut out,
+        0.0,
+        sc,
+        "main",
+        "repo",
+        json!({ "repo": repo("democ0", "cinder-docs", "main"), "home": true, "old": true }),
+    );
+    tool(&mut out, 0.1, sc, "main", "Read", "GUIDE.md", 0.2, true);
+    add(&mut out, 0.4, sc, "main", "stop", json!({ "old": true }));
+    for r in &mut out {
+        r.extra["old"] = json!(true);
+    }
+    // two busy countries
+    for (sid, name, key, folder) in
+        [(sa, "Aurora", "demo-aurora", "aurora-app"), (sb, "Brimstone", "demo-brimstone", "brimstone-api")]
+    {
+        add(&mut out, 0.0, sid, "main", "session", json!({ "cwd": folder }));
+        add(&mut out, 0.1, sid, "main", "country", json!({ "name": name, "key": key }));
+        let rkey: String = key.replacen("demo-", "demo", 1).chars().take(12).collect();
+        add(&mut out, 0.2, sid, "main", "repo", json!({ "repo": repo(&rkey, folder, "feat/world"), "home": true }));
+        add(&mut out, 1.0, sid, "main", "prompt", json!({ "source": if sid == sa { "telegram" } else { "terminal" } }));
+    }
+    tool(&mut out, 2.0, sa, "main", "Read", "PLAN.md", 1.5, true);
+    add(
+        &mut out,
+        3.5,
+        sa,
+        "main",
+        "tool_start",
+        json!({ "tool": "Agent", "summary": "Build the map", "spawnLabel": "Build the map" }),
+    );
+    add(&mut out, 4.0, sa, "wa1", "agent_start", json!({ "agentType": "Explore", "label": "Build the map" }));
+    add(&mut out, 4.2, sa, "main", "tool_end", json!({ "tool": "Agent", "ok": true }));
+    add(&mut out, 4.1, sa, "wa1", "repo", json!({ "repo": repo("demoshared01", "shared-ui", "main") })); // works in another repo: its own district
+    tool(&mut out, 5.0, sa, "wa1", "Grep", "/harbour/", 2.0, true);
+    tool(&mut out, 2.5, sb, "main", "Bash", "npm test", 3.0, true);
+    add(
+        &mut out,
+        4.0,
+        sb,
+        "main",
+        "tool_start",
+        json!({ "tool": "Agent", "summary": "Review the API", "spawnLabel": "Review the API" }),
+    );
+    add(&mut out, 4.5, sb, "wb1", "agent_start", json!({ "agentType": "general-purpose", "label": "Review the API" }));
+    add(&mut out, 4.7, sb, "main", "tool_end", json!({ "tool": "Agent", "ok": true }));
+    add(&mut out, 4.6, sb, "wb1", "repo", json!({ "repo": repo("demoapidocs1", "api-docs", "feat/review") }));
+    tool(&mut out, 5.5, sb, "wb1", "Read", "routes.ts", 2.0, true);
+    // Aurora's head writes to Brimstone across the sea
+    add(
+        &mut out,
+        8.0,
+        sa,
+        "main",
+        "tool_start",
+        json!({ "tool": "SendMessage", "summary": "Brimstone", "talkTo": sb, "talkKind": "task" }),
+    );
+    add(&mut out, 8.1, sa, "main", "xmsg", json!({ "k": "x1", "toSid": sb, "toAid": "main", "kind": "xsession" }));
+    add(&mut out, 8.6, sa, "main", "tool_end", json!({ "tool": "SendMessage", "ok": true }));
+    tool(&mut out, 9.5, sb, "main", "Edit", "api.ts", 2.5, true);
+    // Brimstone's reviewer hands back to Aurora
+    tool(&mut out, 10.0, sb, "wb1", "Write", "review.md", 2.0, true);
+    add(&mut out, 12.5, sb, "wb1", "xmsg", json!({ "k": "x2", "toSid": sa, "toAid": "main", "kind": "handback" }));
+    add(&mut out, 13.0, sb, "wb1", "agent_stop", json!({}));
+    // inside Aurora: the explorer reports to its head (same country: a walk, not a crossing)
+    add(&mut out, 14.0, sa, "wa1", "xmsg", json!({ "k": "x3", "toSid": sa, "toAid": "main", "kind": "handback" }));
+    add(&mut out, 14.5, sa, "wa1", "agent_stop", json!({}));
+    // Brimstone writes to the sleeping Cinder (it stays asleep)
+    add(&mut out, 16.0, sb, "main", "xmsg", json!({ "k": "x4", "toSid": sc, "toAid": "main", "kind": "xsession" }));
+    tool(&mut out, 17.0, sa, "main", "Bash", "git push", 1.5, true);
+    tool(&mut out, 19.0, sb, "main", "Bash", "npm test", 2.0, true);
+    add(&mut out, 22.0, sa, "main", "stop", json!({}));
+    add(&mut out, 23.0, sb, "main", "stop", json!({}));
+    // Array.prototype.sort is stable; x[0] - y[0]
+    out.sort_by(|a, b| a.sec.partial_cmp(&b.sec).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
 fn script_for(scenario: &str) -> Vec<Step> {
-    if scenario == "swarm" {
-        swarm_script()
-    } else {
-        default_script()
+    match scenario {
+        "swarm" => swarm_script(),
+        "world" => world_script(),
+        _ => default_script(),
     }
 }
 
@@ -308,13 +428,73 @@ enum Timer<'a> {
     Step(&'a Step),
 }
 
+/// `startWorldDemo`'s round: no ticks; every row carries its own sid; `old` rows play in round 1
+/// only and are stamped `WORLD_SLEEP_AGO_MS` in the past; xmsg keys get `-r<round>`.
+fn world_schedule(round: u32, t0: f64) -> Vec<(f64, Vec<Value>)> {
+    let script = world_script();
+    let mut timers: Vec<(f64, &Step)> = script
+        .iter()
+        .filter(|s| !(round > 1 && s.extra.get("old").is_some_and(|v| crate::js::truthy(Some(v)))))
+        .map(|s| ((s.sec * 1000.0).max(1.0), s)) // a delay below 1 ms waits 1 ms
+        .collect();
+    timers.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut last_summary: HashMap<String, String> = HashMap::new();
+    timers
+        .into_iter()
+        .map(|(off, s)| {
+            let now = t0 + off;
+            let old = s.extra.get("old").is_some_and(|v| crate::js::truthy(Some(v)));
+            let mut ev = Map::new();
+            ev.insert("ts".into(), n(if old { now - WORLD_SLEEP_AGO_MS + s.sec * 1000.0 } else { now }));
+            ev.insert("sid".into(), Value::from(s.sid.as_str()));
+            ev.insert("aid".into(), Value::from(s.aid.as_str()));
+            ev.insert("type".into(), Value::from(s.kind.as_str()));
+            if let Some(extra) = s.extra.as_object() {
+                for (key, v) in extra {
+                    if key != "old" {
+                        ev.insert(key.clone(), v.clone());
+                    }
+                }
+            }
+            let key = format!("{}/{}", s.sid, s.aid);
+            let summary = s.extra.get("summary").and_then(Value::as_str);
+            if s.kind == "tool_start" {
+                match summary {
+                    Some(x) => last_summary.insert(key.clone(), x.to_string()),
+                    None => last_summary.remove(&key),
+                };
+            }
+            let tool = s.extra.get("tool").and_then(Value::as_str).unwrap_or("");
+            if !tool.is_empty() {
+                let sum = match summary {
+                    Some(x) if !x.is_empty() => x,
+                    _ => last_summary.get(&key).map(String::as_str).unwrap_or(""),
+                };
+                ev.insert("station".into(), Value::from(station_of(tool, sum)));
+            }
+            if s.kind == "tool_end" {
+                ev.insert("summary".into(), Value::from(last_summary.get(&key).cloned().unwrap_or_default()));
+            }
+            if s.kind == "xmsg" {
+                let k = s.extra.get("k").map(crate::js::js_string).unwrap_or_else(|| "undefined".into());
+                ev.insert("k".into(), Value::from(format!("{k}-r{round}")));
+            }
+            (off, vec![Value::Object(ev)])
+        })
+        .collect()
+}
+
 /// Every emit of one round, in timer order: `(offset_ms from round start, raw events)`.
 /// Includes the usage + statusline ticks (300 ms, then every 2 s up to lastSec); events carry
 /// `ts = t0 + offset`, sid `demo-session-<round>`, summary 'loop' on the main `session` from round 2.
 /// The next round starts at `(lastSec + LOOP_GAP_SEC) * 1000` (see [`round_ms`]).
 /// Timers with the same offset fire in creation order (ticks first, then script order), as in Node;
 /// a delay below 1 ms waits 1 ms (Node's setTimeout coercion), so the 0.0 s rows fire at +1 ms.
+/// The "world" scenario follows `startWorldDemo` instead (no ticks, per-row sids, see [`world_script`]).
 pub fn schedule(scenario: &str, round: u32, t0: f64) -> Vec<(f64, Vec<Value>)> {
+    if scenario == "world" {
+        return world_schedule(round, t0);
+    }
     let script = script_for(scenario);
     let last = last_sec(&script);
     let sid = format!("{SID}-{round}");
