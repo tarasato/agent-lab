@@ -61,7 +61,7 @@ export function drawRoom(t, info) {
 
   drawDoor(t, info.doorOpen || 0);
   drawShelves(t, 40, 14); drawShelves(t, 258, 14);
-  drawMonitor(t, info);
+  drawMonitor();
   drawWindow(t, 100, 10);
   drawPoster(320, 14);
 }
@@ -99,29 +99,16 @@ function drawWindow(t, x, y) {
   r(x + 9, y + 2, 2, 16, PAL.trim); r(x + 2, y + 9, 16, 2, PAL.trim);
 }
 
-// Big wall monitor: CRT-style screen. The status-line text is drawn crisp by the app on top
-// of MONITOR.text; this draws the glass, scanlines, a heartbeat strip and per-agent bars.
-export const MONITOR = { x: 138, y: 5, w: 108, h: 44, text: { x: 141, y: 7, w: 102, h: 33 } };
-function drawMonitor(t, info) {
+// Big wall monitor: CRT-style glass with scanlines. The app draws the status-line rows and the
+// agent count crisp on top of MONITOR.text.
+export const MONITOR = { x: 138, y: 5, w: 108, h: 44, text: { x: 141, y: 6, w: 102, h: 42 } };
+function drawMonitor() {
   const { x, y, w, h } = MONITOR;
   r(x - 2, y - 2, w + 4, h + 4, PAL.metalD); r(x - 1, y - 1, w + 2, h + 2, '#1a2236');
   r(x, y, w, h, '#03140c');
   for (let yy = y; yy < y + h; yy += 2) r(x, yy, w, 1, 'rgba(0,0,0,0.25)'); // scanlines
   glow(x + w / 2, y + h / 2, 70, PAL.lime, 0.06);
-  // heartbeat strip at the bottom
-  const base = y + h - 5;
-  r(x, base - 5, w, 1, '#0b3a20');
-  const act = info.activity || 0;
-  for (let i = 0; i < w - 40; i++) {
-    const p = (i + t * 30) % 40;
-    const amp = act > 0 ? (p > 18 && p < 22 ? (p - 20) * -1.5 : 0) : 0;
-    px(x + 2 + i, Math.round(base + amp), i > w - 50 ? '#d8ffe0' : PAL.lime);
-  }
-  const bars = info.bars || [];
-  for (let i = 0; i < Math.min(bars.length, 9); i++) {
-    const bh = Math.max(1, Math.round(bars[i].level * 4 * (0.7 + 0.3 * Math.sin(t * 6 + i))));
-    r(x + w - 36 + i * 4, y + h - 1 - bh, 3, bh, bars[i].color);
-  }
+  r(x + 2, y + h - 9, w - 4, 1, '#0b3a20'); // divider above the agent count
 }
 
 // ---------------------------------------------------------------- furniture

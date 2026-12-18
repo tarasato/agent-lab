@@ -13,6 +13,7 @@ export const I18N = {
       rocket: 'ปล่อยจรวด', tube: 'ส่งท่อเอกสาร', summon: 'เรียกผู้ช่วย', talk: 'คุยงาน', console: 'คิดอยู่', coffee: 'จิบกาแฟ', waiting: 'ขออนุญาต', recycle: 'เก็บกวาดบริบท',
     },
     mail: { read: 'ข้อความใหม่', ding: 'ติ๊ง!' },
+    monitor: { agents: 'Agent:', working: 'ทำงาน', idle: 'ว่าง', total: 'ทั้งหมด' },
     talk: { task: 'ส่งงานใหม่', taskAck: 'รับทราบ!', report: 'ส่งรายงาน', reportAck: 'ขอบคุณ', chat: 'ส่งข้อความ' },
     ev: {
       session: 'เปิดแล็บ', prompt: 'ได้รับคำสั่งใหม่', agent_start: 'เข้าแล็บ', agent_stop: 'ส่งรายงานแล้วออกจากแล็บ', stop: 'จบรอบ พักกาแฟ',
@@ -37,6 +38,7 @@ export const I18N = {
       waiting: ['ยกมือ + "!" สีเหลือง', 'รอผู้ใช้อนุมัติ (permission)'],
       recycle: ['ถังรีไซเคิล + ไม้กวาด', 'ย่อบริบท (compaction)'],
       walk: ['เดินเข้า / ออกทางประตู', 'sub-agent เริ่ม / จบงาน'],
+      monitor: ['จอใหญ่กลางห้อง', 'ข้อมูลเดียวกับ status line ของ Claude Code (≈ = ค่าประมาณ · — = ไม่มีข้อมูล) · แถวล่างสุดนับเอเจนต์ในเซสชัน: ทำงาน / ว่าง / ทั้งหมด (หัวหน้า + sub-agent ที่ยังไม่จบ)'],
       tag: ['ป้ายชื่อ + ตัวหนังสือเล็กใต้โต๊ะ', 'คำอธิบายงานของ sub-agent และประเภท (เช่น general-purpose) · ชื่อซ้ำจะมี #2'],
     },
     lang: 'EN',
@@ -55,6 +57,7 @@ export const I18N = {
       rocket: 'Launching', tube: 'Tube mail', summon: 'Summoning', talk: 'Talking', console: 'Thinking', coffee: 'Coffee', waiting: 'Asking', recycle: 'Compacting',
     },
     mail: { read: 'New message', ding: 'Ding!' },
+    monitor: { agents: 'Agents:', working: 'working', idle: 'idle', total: 'total' },
     talk: { task: 'New task', taskAck: 'On it!', report: 'Report', reportAck: 'Thanks', chat: 'Message' },
     ev: {
       session: 'Lab opened', prompt: 'New instruction', agent_start: 'joined the lab', agent_stop: 'reported and left', stop: 'Turn done, coffee',
@@ -79,6 +82,7 @@ export const I18N = {
       waiting: ['Raised hand + yellow "!"', 'Waiting for your approval (permission)'],
       recycle: ['Recycling bin + broom', 'Context compaction'],
       walk: ['Walking in / out the door', 'A sub-agent starts / finishes'],
+      monitor: ['Big wall monitor', 'Same fields as your Claude Code status line (≈ = estimate · — = not available) · bottom row counts agents in the session: working / idle / total (head + unfinished sub-agents)'],
       tag: ['Name tag + small text under the bench', 'Sub-agent task description and type (e.g. general-purpose) · duplicates get #2'],
     },
     lang: 'ไทย',

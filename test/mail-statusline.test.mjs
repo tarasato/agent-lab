@@ -110,3 +110,17 @@ test('statusline-tee passes the status line through and posts the JSON to the la
   assert.equal(sl.cost, 1.234);
   await lab.close();
 });
+
+test('wall monitor agent count: working / idle / total, finished excluded', async () => {
+  const { agentCounts } = await import('../lib/statusline.mjs');
+  const s = createState();
+  const now = 1_000_000;
+  applyEvent(s, { sid: 'z', aid: 'main', type: 'tool_start', tool: 'Read', station: 'microscope', ts: now });
+  applyEvent(s, { sid: 'z', aid: 'a1', type: 'agent_start', ts: now });
+  applyEvent(s, { sid: 'z', aid: 'a2', type: 'agent_start', ts: now - 200000 });
+  applyEvent(s, { sid: 'z', aid: 'a3', type: 'agent_start', ts: now });
+  applyEvent(s, { sid: 'z', aid: 'a3', type: 'agent_stop', ts: now });
+  assert.deepEqual(agentCounts(s.sessions.z, now), { working: 2, idle: 1, total: 3 });
+  applyEvent(s, { sid: 'z', aid: 'main', type: 'stop', ts: now });
+  assert.deepEqual(agentCounts(s.sessions.z, now), { working: 1, idle: 2, total: 3 });
+});
