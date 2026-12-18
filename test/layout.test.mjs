@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TIERS, MAX_TIER, SHRINK_AFTER_MS, buildLayout, capacity, tierFor, nextTier, laneOf, buildNav, route,
-  queueSpot, freeSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, benchBox, sofaBox,
+  queueSpot, freeSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, placeLabel, benchBox, sofaBox,
 } from '../lib/layout.mjs';
 
 // ---- the classic room (copied from public/app.js before the lab could grow)
@@ -206,4 +206,27 @@ test('assignSlot: a burst that becomes a group late joins the bay of its first m
   const i = assignSlot(L0, new Map([[0, 'c:a1'], [1, 'c:a1']]), 'c:a1', new Map([['c:a1', L0.slots[0].bay]]));
   assert.equal(L0.slots[i].bay, 0);
   assert.equal(i, 4);
+});
+
+test('placeLabel: free spot as is, a crowded one moves up a line or is skipped; kept ones always show', () => {
+  const placed = [];
+  const tag = (x) => ({ x, y: 100, w: 40, h: 12 });
+  assert.equal(placeLabel(placed, tag(0), { lifts: 2, step: 13 }), 0);
+  assert.equal(placeLabel(placed, tag(100), { lifts: 2, step: 13 }), 0, 'far apart: untouched (the classic room)');
+  assert.equal(placeLabel(placed, tag(20), { lifts: 2, step: 13 }), -13, 'neighbour on the same sofa: one line up');
+  assert.equal(placeLabel(placed, tag(10), { lifts: 2, step: 13 }), -26);
+  assert.equal(placeLabel(placed, tag(5), { lifts: 2, step: 13 }), null, 'no room left: skipped');
+  assert.equal(placeLabel(placed, tag(5), { lifts: 0, keep: true }), 0, 'warnings are drawn anyway');
+  assert.equal(placed.length, 5);
+  // a meeting queue 13 world px apart at 1.6 px per world px: no two drawn tags overlap
+  const out = [];
+  for (let n = 0; n < 6; n++) {
+    const r = { x: 300 - n * 13 * 1.6 - 22, y: 200, w: 44, h: 12 };
+    const dy = placeLabel(out, r, { lifts: 2, step: 13 });
+    if (dy !== null) assert.ok(dy <= 0);
+  }
+  for (let i = 0; i < out.length; i++) for (let j = i + 1; j < out.length; j++) {
+    const a = out[i], b = out[j];
+    assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'drawn labels never overlap');
+  }
 });

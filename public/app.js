@@ -1,7 +1,7 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
-import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy } from '/lib/layout.mjs';
+import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
@@ -682,21 +682,37 @@ function drawOverlay(t, nowMs) {
   // fewer / shorter labels when the lab is crowded or zoomed out (the classic room: everything)
   let crowd = 0; for (const a of actors.values()) if (!a.head && a.mode !== 'gone') crowd++;
   const pol = labelPolicy({ n: crowd, k, dpr });
+  // name tags and bubbles never pile up: placed in priority order (head, warnings, meetings /
+  // talks, then front to back); a crowded one moves up a line or is skipped. Warnings always show.
+  const entries = [];
   for (const a of actors.values()) {
     const ag = a.agent; if (!ag) continue;
-    const sit = isSitting(a) ? 4 : 0;
-    const x = a.x * k; const topY = (a.y - 29 - sit) * k;
     const failed = !!(ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
     const urgent = a.head || failed || (a.shown === 'waiting' && !a.meeting);
+    const partnerTalk = talkNow && !a.head && ag.id === talkPartner ? talkNow : null;
+    const prio = a.head ? 4 : urgent ? 3 : a.meeting || partnerTalk ? 2 : a.walking || a.mode === 'enter' || a.mode === 'leave' ? 0 : 1;
+    entries.push({ a, ag, failed, urgent, partnerTalk, prio });
+  }
+  entries.sort((p, q) => q.prio - p.prio || (p.a.meeting && q.a.meeting ? p.a.meeting.start - q.a.meeting.start : 0) || q.a.y - p.a.y || p.a.x - q.a.x);
+  const placed = [];
+  const lift = fs * 1.3;
+  for (const { a, ag, failed, urgent, partnerTalk } of entries) {
+    const sit = isSitting(a) ? 4 : 0;
+    const x = a.x * k; let topY = (a.y - 29 - sit) * k;
     c.globalAlpha = a.alpha ?? 1;
-    // name tag
-    if (pol.tag !== 'none' || urgent) {
+    // name tag (not while still fading in at the door)
+    const fading = a.mode === 'enter' && (a.alpha ?? 1) < 1;
+    if ((pol.tag !== 'none' || urgent) && (!fading || urgent)) {
       const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
       c.font = font(fs, 700);
       const nm = clip(c, name, pol.tag === 'full' || a.head ? Math.max(k * 46, fs * 7) : Math.max(fs * 3, pol.clipPx - fs * 0.8));
       const nw = c.measureText(nm).width + fs * 0.8;
-      roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
-      c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
+      const dy = placeLabel(placed, { x: x - nw / 2, y: topY - fs * 0.6, w: nw, h: fs * 1.2 }, { lifts: 2, step: lift, keep: urgent });
+      if (dy !== null) {
+        topY += dy;
+        roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
+        c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
+      }
     }
     if (pol.type && !a.head && ag.agentType && !a.walking && a.seat === undefined && !a.meeting) {
       c.font = font(Math.round(fs * 0.78), 500);
@@ -704,20 +720,23 @@ function drawOverlay(t, nowMs) {
       c.fillText(clip(c, ag.agentType, Math.max(k * 40, fs * 7)), x, (a.y + 15) * k);
     }
     // speech bubble
-    const partnerTalk = talkNow && !a.head && ag.id === talkPartner ? talkNow : null;
     const text = speech(a, t, nowMs, a.head ? talkNow : partnerTalk);
     const important = urgent || a.meeting || partnerTalk || (a.head && a.talkWith);
     if (text && (pol.bubbles === 'all' || important)) {
       c.font = font(fs, 600);
       const tx = clip(c, text, Math.max(k * 70, fs * 10));
       const tw = c.measureText(tx).width + fs;
-      const by = topY - fs * 1.75;
-      const warn = a.shown === 'waiting' && !a.meeting || failed;
-      const talking = a.meeting || (a.head && (a.talkWith || [...actors.values()].some((o) => o.meeting))) || partnerTalk;
-      const fill = warn ? 'rgba(255,194,71,0.95)' : talking ? 'rgba(201,255,236,0.95)' : 'rgba(240,244,255,0.93)';
-      roundRect(c, x - tw / 2, by - fs * 0.7, tw, fs * 1.4, fs * 0.45, fill, null);
-      c.beginPath(); c.moveTo(x - fs * 0.3, by + fs * 0.69); c.lineTo(x + fs * 0.3, by + fs * 0.69); c.lineTo(x, by + fs * 1.05); c.fill();
-      c.fillStyle = warn ? '#2a1600' : '#141a30'; c.fillText(tx, x, by);
+      let by = topY - fs * 1.75;
+      const dy = placeLabel(placed, { x: x - tw / 2, y: by - fs * 0.7, w: tw, h: fs * 1.75 }, { lifts: urgent ? 1 : 0, step: lift, keep: urgent });
+      if (dy !== null) {
+        by += dy;
+        const warn = a.shown === 'waiting' && !a.meeting || failed;
+        const talking = a.meeting || (a.head && (a.talkWith || [...actors.values()].some((o) => o.meeting))) || partnerTalk;
+        const fill = warn ? 'rgba(255,194,71,0.95)' : talking ? 'rgba(201,255,236,0.95)' : 'rgba(240,244,255,0.93)';
+        roundRect(c, x - tw / 2, by - fs * 0.7, tw, fs * 1.4, fs * 0.45, fill, null);
+        c.beginPath(); c.moveTo(x - fs * 0.3, by + fs * 0.69); c.lineTo(x + fs * 0.3, by + fs * 0.69); c.lineTo(x, by + fs * 1.05); c.fill();
+        c.fillStyle = warn ? '#2a1600' : '#141a30'; c.fillText(tx, x, by);
+      }
     }
     c.globalAlpha = 1;
   }
