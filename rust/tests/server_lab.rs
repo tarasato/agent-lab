@@ -196,6 +196,12 @@ async fn hook_usage_reads_the_transcript_inside_the_projects_root_throttled() {
     assert_eq!(post("s1", json!(dotted)).await, 204);
     let (_, evs) = parse_frame(&c.frame().await);
     assert_eq!(evs[0]["type"], "tool_start");
+    // a transcript path learnt for the first time: the session's country comes first
+    let (_, evs) = parse_frame(&c.frame().await);
+    assert_eq!(
+        (evs[0]["type"].as_str(), evs[0]["name"].as_str(), evs[0]["key"].as_str()),
+        (Some("country"), Some("demo"), Some(agent_lab::xsession::country_key("-home-u-demo").as_str()))
+    );
     let (_, evs) = parse_frame(&c.frame().await);
     let u = &evs[0];
     assert_eq!(u["type"], "usage");

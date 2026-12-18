@@ -160,7 +160,7 @@ async fn api_state_is_the_hello_json() {
     let j = r.json();
     let keys: Vec<&str> = j.as_object().unwrap().keys().map(|k| k.as_str()).collect();
     assert_eq!(keys, ["state", "serverNow", "modes", "boot", "dev", "assets"]);
-    assert_eq!(j["state"], json!({ "sessions": {}, "feed": [], "seq": 0 }));
+    assert_eq!(j["state"], json!({ "sessions": {}, "feed": [], "seq": 0, "links": [] }));
     assert_eq!(j["serverNow"], json!(T0 as i64));
     assert_eq!(j["modes"], json!(["hooks"]));
     assert_eq!(j["boot"], json!(s.boot));
