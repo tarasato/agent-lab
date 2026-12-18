@@ -27,11 +27,37 @@ test('no status line: standby gauges, jar and reactor; context + duration estima
   assert.equal(ambience(null, NOW).hum.pulses, 0);
 });
 
-test('stale status line (> 2 min) is ignored', () => {
-  const s = ses({ sl: { ctxPct: 90, effort: 'max', cost: 9 } });
-  s.sl.at = NOW - 3 * 60_000;
+test('stale status line (> 2 min, e.g. a pause): last values stay, marked not exact', () => {
+  const s = ses({ sl: { ctxPct: 90, effort: 'max', cost: 9, five: { pct: 91 }, seven: { pct: 30 } } });
+  s.sl.at = NOW - 10 * 60_000;
   const e = ambience(s, NOW);
-  assert.equal(e.exact, false); assert.equal(e.reactor.level, null); assert.equal(e.cost.usd, null); assert.equal(e.ctx.pct, null);
+  assert.equal(e.exact, false); assert.equal(e.stale, true);
+  assert.equal(e.reactor.level, 1); assert.equal(e.cost.usd, 9); assert.equal(e.limits.alarm, 'crit');
+  assert.deepEqual([e.ctx.pct, e.ctx.est], [90, true], 'no head usage → last status line value, estimated');
+  // the head's own usage is newer evidence than a stale status line
+  const h = ses({ sl: { ctxPct: 90 }, head: { tokens: { ctx: 40_000 } } });
+  h.sl.at = NOW - 10 * 60_000;
+  assert.equal(ambience(h, NOW).ctx.pct, 20);
+  // a fresh one is exact and not stale
+  const f = ambience(ses({ sl: { cost: 1 } }), NOW);
+  assert.deepEqual([f.exact, f.stale], [true, false]);
+});
+
+test('a limit window whose reset time has passed is dropped, even from a stale status line', () => {
+  const s = ses({ sl: { five: { pct: 95, resets: (NOW - 1000) / 1000 }, seven: { pct: 55, resets: (NOW + 3600_000) / 1000 } } });
+  s.sl.at = NOW - 6 * 3600_000;
+  const e = ambience(s, NOW);
+  assert.equal(e.limits.five, null); assert.equal(e.limits.alarm, 'warn');
+});
+
+test('stale status line on a long session: the sky stays night (lab only saw the transcript tail)', () => {
+  // 4 h session; the lab started late and has seen only the last 15 min
+  const s = ses({ sl: { durationMs: 4 * 3600_000 }, startedAt: NOW - 15 * 60_000 });
+  assert.equal(ambience(s, NOW).sky.phase, 'night');
+  s.sl.at = NOW - 5 * 60_000;                           // the head has waited 5 min since
+  const sky = ambience(s, NOW).sky;
+  assert.equal(sky.phase, 'night'); assert.equal(sky.est, true);
+  assert.ok(Math.abs(sky.hours - (4 + 5 / 60)) < 0.01, 'last duration + time since it was posted');
 });
 
 test('context %: tank tone, haze and lamp dimming ramp up only near the top', () => {
