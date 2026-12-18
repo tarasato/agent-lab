@@ -27,7 +27,7 @@ http-body = "1"
 http-body-util = "0.1"
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
 sha1 = "0.11"

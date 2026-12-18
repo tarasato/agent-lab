@@ -11,3 +11,4 @@ private-shots/
 .DS_Store
 Thumbs.db
 /rust/target/
+/parity/corpus/
