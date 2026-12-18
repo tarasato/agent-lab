@@ -1500,6 +1500,8 @@ export function createWorld(env) {
     compassAtEvent(e) { return compassAt(local(e)); },
     /** Draw the holo-compass on top of whatever is on the canvas (the btop view). */
     drawCompass() { vctx.setTransform(1, 0, 0, 1, 0, 0); drawCompass(vctx); },
+    /** Canvas px below the holo-compass (the btop view starts there). */
+    compassBottom() { return compassBottom() + 3 * dpr(); },
     overview,
     get focusSid() { return focusSid; },
     /** Select (and follow) an agent from the side panel. */
