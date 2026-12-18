@@ -227,7 +227,7 @@ export function createLabServer(opts) {
 /** Lab agents in the shape the process linker wants. */
 export function labAgents(state) {
   const out = [];
-  for (const s of Object.values(state.sessions)) for (const a of Object.values(s.agents)) out.push({ sid: s.id, aid: a.id, tool: a.tool, station: a.station, status: a.status, since: a.since });
+  for (const s of Object.values(state.sessions)) for (const a of Object.values(s.agents)) out.push({ sid: s.id, aid: a.id, tool: a.tool, station: a.station, status: a.status, since: a.toolAt || a.since, summary: a.summary });
   return out;
 }
 
