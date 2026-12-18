@@ -261,7 +261,7 @@ export function createLabServer(opts) {
     hits.push(now); thoughtHits.set(sock, hits);
     const [sid, aid] = [m[1], m[2]];
     if (!SAFE_ID.test(sid) || !SAFE_ID.test(aid)) return send(404, { error: 'not found' });
-    const main = transcripts.get(sid);
+    const main = countryFile(sid); // tail mode: the tailed project's sessions are not in `transcripts`
     const file = main && agentTranscript(path.dirname(main), sid, aid, { root: opts.projectsRoot, main });
     if (!file) return send(404, { error: 'not found' });
     const q = (k) => { const v = url.searchParams.get(k); return v === null || v === '' ? undefined : v; };

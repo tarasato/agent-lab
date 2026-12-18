@@ -290,3 +290,22 @@ test('server: at most 5 thought requests per second per socket', async () => {
   assert.equal((await fakeCall(lab, { url: '/api/agent/sid1/main/thoughts' })).status, 200, 'another socket is not affected');
   await lab.close();
 });
+
+test('server: tail mode serves thoughts for the tailed project (sessions not in transcripts)', async () => {
+  const root = tmpRoot();
+  const pd = path.join(root, 'proj');
+  write(path.join(pd, 'sid1.jsonl'), [user(1, 'hello'), asst(2, [{ type: 'text', text: 'hi from main' }])]);
+  write(path.join(pd, 'sid1', 'subagents', 'agent-a1.jsonl'), [user(1, 'sub prompt'), asst(2, [{ type: 'text', text: 'sub says' }])]);
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: true, project: 'proj', projectsRoot: root, sysmon: false, backfill: false, tailerOpts: { pollMs: 30 } });
+  lab.startSources();
+  try {
+  assert.ok(!lab.transcripts.has('sid1'));
+  const m = await fakeCall(lab, { url: '/api/agent/sid1/main/thoughts' });
+  assert.equal(m.status, 200);
+  assert.ok(JSON.parse(m.body).entries.some((e) => e.text === 'hi from main'));
+  const a = await fakeCall(lab, { url: '/api/agent/sid1/a1/thoughts' });
+  assert.equal(a.status, 200);
+  assert.deepEqual(JSON.parse(a.body).entries.map((e) => e.text), ['sub says']);
+  assert.equal((await fakeCall(lab, { url: '/api/agent/nosuch/main/thoughts' })).status, 404);
+  } finally { await lab.close(); }
+});
