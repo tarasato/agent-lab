@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { STATIONS, ROCKET_TRIGGERS, TEST_TRIGGERS, bashStation, stationFor, talkInfo, normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
+import { buildLegend } from '../lib/legend.mjs';
+import { I18N } from '../public/i18n.js';
+import { createState, applyEvent } from '../lib/state.mjs';
+import { parseJsonl } from '../lib/transcript.mjs';
+import { target, DEFAULT_PORT, LEGACY_PORT } from '../hooks/agent-lab-hook.mjs';
+
+test('every rocket / centrifuge trigger example really triggers it', () => {
+  for (const t of ROCKET_TRIGGERS) assert.equal(bashStation(t.example), 'rocket', t.example);
+  for (const t of TEST_TRIGGERS) assert.equal(bashStation(t.example), 'centrifuge', t.example);
+  for (const cmd of ['gh pr merge 12 --squash', 'npx supabase functions deploy fn', 'npx wrangler deploy', 'netlify deploy --prod', 'supabase db push']) assert.equal(bashStation(cmd), 'rocket', cmd);
+  for (const cmd of ['gh pr view 12', 'git pull', 'git status', 'cat deploy.md']) assert.notEqual(bashStation(cmd), 'rocket', cmd);
+});
+
+test('guide is generated from the mapping and fully translated', () => {
+  const legend = buildLegend();
+  const ids = legend.map((e) => e.id);
+  for (const st of STATIONS) assert.ok(ids.includes(st), `station ${st} missing from guide`);
+  for (const lang of ['th', 'en']) {
+    for (const e of legend) {
+      const [name, meaning] = I18N[lang].legend[e.id] || [];
+      assert.ok(name && meaning, `${lang} text missing for ${e.id}`);
+    }
+    for (const st of STATIONS) assert.ok(I18N[lang].station[st], `${lang} station verb for ${st}`);
+  }
+  const rocket = legend.find((e) => e.id === 'rocket');
+  assert.deepEqual(rocket.triggers, ROCKET_TRIGGERS.map((t) => t.example));
+  assert.ok(rocket.triggers.includes('git push') && rocket.triggers.includes('gh pr merge') && rocket.triggers.includes('firebase deploy'));
+});
+
+test('SendMessage / SubagentHandback become talk events without content', () => {
+  assert.equal(stationFor('SendMessage', {}), 'talk');
+  assert.deepEqual(talkInfo('SendMessage', { to: 'a2', message: 'secret plan' }, 'main'), { talkTo: 'a2', talkKind: 'task' });
+  assert.deepEqual(talkInfo('SubagentHandback', { message: 'report text' }, 'a2'), { talkTo: 'main', talkKind: 'report' });
+  assert.equal(talkInfo('Read', {}, 'main'), null);
+  const [ev] = normalizeHook({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: 'SendMessage', tool_input: { to: 'a2', message: 'password=hunter2 do X' } });
+  assert.deepEqual([ev.station, ev.talkTo, ev.talkKind, ev.summary], ['talk', 'a2', 'task', '']);
+  assert.ok(!JSON.stringify(sanitizeEvent(ev)).includes('hunter2'));
+  const evs = parseJsonl(JSON.stringify({ type: 'assistant', message: { id: 'm', content: [{ type: 'tool_use', id: 't', name: 'SendMessage', input: { to: 'abc', message: 'x' } }] } }), { sid: 's', aid: 'main' });
+  assert.equal(evs[0].talkKind, 'task');
+});
+
+test('reducer records who talks to whom (id, id suffix or label)', () => {
+  const s = createState();
+  applyEvent(s, { sid: 's', aid: 'a1f00d', type: 'agent_start', label: 'Write tests', ts: 1 });
+  applyEvent(s, { sid: 's', aid: 'main', type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'f00d', talkKind: 'task', ts: 2 });
+  assert.deepEqual(s.sessions.s.talk, { from: 'main', to: 'a1f00d', kind: 'task', at: 2 });
+  applyEvent(s, { sid: 's', aid: 'main', type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'Write tests', talkKind: 'task', ts: 3 });
+  assert.equal(s.sessions.s.talk.to, 'a1f00d');
+  applyEvent(s, { sid: 's', aid: 'a1f00d', type: 'tool_start', tool: 'SubagentHandback', station: 'talk', talkTo: 'main', talkKind: 'report', ts: 4 });
+  assert.deepEqual(s.sessions.s.talk, { from: 'a1f00d', to: 'main', kind: 'report', at: 4 });
+});
+
+test('hook target: port 6767 by default, legacy fallback, loopback-only override', () => {
+  assert.equal(DEFAULT_PORT, 6767);
+  assert.equal(LEGACY_PORT, 4777);
+  assert.deepEqual(target({}), { host: '127.0.0.1', port: 6767 });
+  assert.deepEqual(target({ AGENT_LAB_PORT: '7000' }), { host: '127.0.0.1', port: 7000 });
+  assert.deepEqual(target({ AGENT_LAB_URL: 'http://localhost:7100' }), { host: '127.0.0.1', port: 7100 });
+  assert.deepEqual(target({ AGENT_LAB_URL: 'http://evil.example.com:80' }), { host: '127.0.0.1', port: 6767 }, 'never posts off the machine');
+});
