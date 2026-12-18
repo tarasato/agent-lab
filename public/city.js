@@ -71,6 +71,7 @@ export function createCity(env) {
   // ---------------------------------------------------------- session → actors
   function reset() {
     actors.clear(); spots.clear(); spawnQueue = []; selected = null; followKey = null;
+    memSig = ''; geoSig = ''; // another session (or the same one again): its own houses, rebuilt on the next sync
     if (mode === 'follow') mode = 'auto';
     card.hidden = true;
   }
@@ -78,7 +79,7 @@ export function createCity(env) {
   function relayout(s) {
     const qs = C.cityQuarters(s);
     const g = C.citySignature(qs);
-    const m = qs.map((q) => q.key + ':' + q.streets.map((st) => st.key + '=' + st.members.length).join(',')).join('|');
+    const m = C.cityMembers(qs); // member ids, not counts: houses belong to agent ids
     if (m === memSig && g === geoSig) return;
     memSig = m;
     city = C.buildCity(qs);
