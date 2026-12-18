@@ -159,7 +159,7 @@ test('server: hook paths → repo events (home first, agent repo), throttled per
     let s = lab.state.sessions.S1;
     assert.equal(s.homeRepo, key(main));
     assert.equal(s.agents.main.repo, key(main));
-    assert.deepEqual(s.repos[key(main)], { name: 'main', branch: 'feat/world', kind: 'repo', at: 1 });
+    assert.deepEqual(s.repos[key(main)], { name: 'main', branch: 'feat/world', kind: 'repo', at: 1, first: 1 });
     // the head edits a file in the submodule: agent repo changes, home stays
     t += 600;
     await post({ events: [{ ts: 2, sid: 'S1', aid: 'main', type: 'tool_start', tool: 'Edit' }], paths: [path.join(root, 'main/x/lib/b.js'), main] });
