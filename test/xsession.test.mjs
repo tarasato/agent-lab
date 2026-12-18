@@ -243,3 +243,16 @@ test('reducer: same-session inbound peer → talk report for a sub-agent, never 
   applyEvent(w.st, { ts: T0 + 3000, sid: SA, aid: SUB, type: 'xmsg', k: 'in:u8', toSid: SA, toAid: 'main', kind: 'send' });
   assert.equal(w.st.sessions[SA].talk.kind, 'report');
 });
+
+test('resolveMarker: a lazy index is built only for refs outside the own session', () => {
+  const { st, idx } = world();
+  let built = 0;
+  const lazy = () => { built++; return idx; };
+  assert.equal(resolveMarker(st, lazy, out(SUB)), null);
+  assert.equal(resolveMarker(st, lazy, out('main')), null);
+  const same = resolveMarker(st, lazy, inb([SUB]));
+  assert.equal(same.kind, 'send');
+  assert.equal(built, 0, 'own-session targets: no index');
+  assert.equal(resolveMarker(st, lazy, out(SB)).toSid, SB);
+  assert.equal(built, 1);
+});
