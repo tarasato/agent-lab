@@ -5,6 +5,7 @@ import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nex
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
 import { ambience } from '/lib/ambience.mjs';
+import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop } from './btop.js';
 import * as A from './art.js';
@@ -107,23 +108,39 @@ function updateTier(nowP, demand, maxUsed) {
 }
 
 let scale = 1;
-function resize() {
-  const stage = view.parentElement.parentElement;
+const phoneMQ = window.matchMedia(`(max-width: ${PHONE_MAX_W}px)`);
+function setCanvasSize(cssW, cssH) {
   const dpr = window.devicePixelRatio || 1;
-  const cs = getComputedStyle(stage);
-  const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
-  const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
-  // 16:9 at every tier, so the box on screen keeps its size; the camera zooms inside it
-  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * 16) / 9)));
-  const cssH = Math.round((cssW * 9) / 16);
   view.style.width = cssW + 'px';
   view.style.height = cssH + 'px';
   view.width = Math.round(cssW * dpr);
   view.height = Math.round(cssH * dpr);
   scale = view.width / camW;
 }
+function resize() {
+  const stage = view.parentElement.parentElement;
+  const main = document.getElementById('main');
+  if (phoneMQ.matches) {
+    // phone: the panel is a bottom sheet; the lab (or the btop view) takes the space above it
+    const handle = document.getElementById('sheet-handle');
+    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn });
+    main.style.setProperty('--stage-h', lay.stageH + 'px');
+    main.style.setProperty('--sheet-h', lay.sheetH + 'px');
+    setCanvasSize(Math.max(120, lay.canvasW - 2), Math.max(68, lay.canvasH - 2));
+    return;
+  }
+  main.style.removeProperty('--stage-h'); main.style.removeProperty('--sheet-h');
+  const cs = getComputedStyle(stage);
+  const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+  const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
+  // 16:9 at every tier, so the box on screen keeps its size; the camera zooms inside it
+  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * 16) / 9)));
+  setCanvasSize(cssW, Math.round((cssW * 9) / 16));
+}
 window.addEventListener('resize', resize);
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(view.parentElement.parentElement);
+if (phoneMQ.addEventListener) phoneMQ.addEventListener('change', resize);
+// watch <main>, not the stage: on a phone the stage height is ours to set
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(document.getElementById('main'));
 
 // ------------------------------------------------------------ data
 // Server restarts: each server process has its own `boot` id. When a restarted server comes back
@@ -645,6 +662,8 @@ function rackInfo() {
 function setBtop(on) {
   btopOn = on; btopKey = '';
   $('btop-btn').classList.toggle('on', on);
+  $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (phoneMQ.matches) resize(); // portrait phone: btop takes the full height above the sheet
   try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
 }
 
@@ -1158,10 +1177,14 @@ function renderPanel(force) {
     li.classList.add('entry'); if (open) li.classList.add('open');
     li.dataset.n = f.n;
     li.title = open ? '' : T.log.more;
+    li.setAttribute('aria-expanded', open ? 'true' : 'false');
     li.innerHTML = `<span class="txt"><time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}</span>${open ? `<button class="less" type="button" aria-label="collapse">${T.log.less}</button>` : ''}`;
     feed.appendChild(li);
   }
   $('expand-all').textContent = allExpanded ? T.log.collapseAll : T.log.expandAll;
+  const live = s ? Object.values(s.agents).filter((a) => a.status !== 'done').length : 0;
+  $('tab-crew').textContent = `${T.agents}${live ? ' · ' + live : ''}`;
+  $('tab-log').textContent = T.feed;
   $('log-toggle').textContent = T.log.hide;
   $('log-show').textContent = T.log.show;
   if (!$('guide').hidden) renderGuide();
@@ -1177,8 +1200,20 @@ let allExpanded = false;
 function setLogHidden(hidden) {
   $('main').classList.toggle('log-hidden', hidden);
   $('log-show').hidden = !hidden;
+  $('sheet-toggle').textContent = hidden ? T.sheet.open : T.sheet.close;
+  $('sheet-toggle').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  $('sheet-toggle').setAttribute('aria-label', hidden ? T.sheet.openLabel : T.sheet.closeLabel);
+  $('sheet-toggle').title = (hidden ? T.sheet.openLabel : T.sheet.closeLabel) + ' (L)';
   try { localStorage.setItem('agentlab.logHidden', hidden ? '1' : '0'); } catch { /* private mode */ }
   resize();
+}
+/** Phone sheet tab: 'crew' (agents) or 'log' (event log). Desktop shows both. */
+function setSheetTab(tab) {
+  const log = tab === 'log';
+  $('main').classList.toggle('tab-log', log);
+  $('tab-crew').classList.toggle('on', !log); $('tab-crew').setAttribute('aria-pressed', log ? 'false' : 'true');
+  $('tab-log').classList.toggle('on', log); $('tab-log').setAttribute('aria-pressed', log ? 'true' : 'false');
+  try { localStorage.setItem('agentlab.sheetTab', log ? 'log' : 'crew'); } catch { /* private mode */ }
 }
 
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
@@ -1206,7 +1241,7 @@ $('feed').addEventListener('click', (e) => {
 $('agents').addEventListener('click', (e) => {
   const more = e.target.closest('li.more');
   if (more) { showAllDone.add(more.dataset.key); renderPanel(true); return; }
-  const li = e.target.closest('li.agent.compact'); if (!li) return;
+  const li = e.target.closest('li.agent'); if (!li) return;
   if (expandedAgents.has(li.dataset.aid)) expandedAgents.delete(li.dataset.aid); else expandedAgents.add(li.dataset.aid);
   li.classList.toggle('expanded');
 });
@@ -1223,9 +1258,84 @@ window.addEventListener('keydown', (e) => {
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
 $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('guide').hidden = true; });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('guide').hidden = true; hideTip(); } });
 
-try { if (localStorage.getItem('agentlab.logHidden') === '1') setLogHidden(true); } catch { /* ignore */ }
+// ------------------------------------------------------------ touch: bottom sheet + long-press tooltips
+// Sheet handle: tap = open / close, drag or flick up / down, tabs pick the section (and open it).
+$('tab-crew').addEventListener('click', () => { setSheetTab('crew'); setLogHidden(false); });
+$('tab-log').addEventListener('click', () => { setSheetTab('log'); setLogHidden(false); });
+$('sheet-toggle').addEventListener('click', () => setLogHidden(!$('main').classList.contains('log-hidden')));
+{
+  const handle = $('sheet-handle');
+  let drag = null;
+  handle.addEventListener('pointerdown', (e) => { // drag anywhere on the handle, tabs included
+    if (!phoneMQ.matches) return;
+    drag = { id: e.pointerId, captured: false, onButton: !!e.target.closest('button'), y: e.clientY, t: performance.now(), lastY: e.clientY, lastT: performance.now(), vy: 0, h: $('sheet').offsetHeight };
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    // capture only once it is a real drag, so a plain tap still clicks the tab / toggle under it
+    if (!drag.captured && Math.abs(e.clientY - drag.y) > TAP_SLOP) { drag.captured = true; try { handle.setPointerCapture(drag.id); } catch { /* ignore */ } }
+    const t = performance.now();
+    if (t > drag.lastT) drag.vy = (e.clientY - drag.lastY) / (t - drag.lastT);
+    drag.lastY = e.clientY; drag.lastT = t;
+  });
+  const end = (e) => {
+    if (!drag) return;
+    const open = !$('main').classList.contains('log-hidden');
+    const dy = e.clientY - drag.y, { onButton } = drag;
+    const next = sheetSnap({ open, dy, vy: drag.vy, h: drag.h });
+    drag = null;
+    if (onButton && Math.abs(dy) <= TAP_SLOP) return; // a tap on a tab / the toggle: its click handles it
+    if (onButton) swallowClick = true;                 // a drag that began on a tab is not a tap on it
+    if (next !== open) setLogHidden(!next);
+  };
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', () => { drag = null; });
+}
+
+// Long-press (touch) shows what a mouse would see on hover: the element's title, or the full text
+// of a truncated name / activity / log line. A tap elsewhere (or Escape) hides it.
+let swallowClick = false, tipTimer = null, press = null;
+function hideTip() { $('tip').hidden = true; clearTimeout(tipTimer); tipTimer = null; }
+function tipText(el) {
+  const titled = el.closest('[title], [data-tip]');
+  const trunc = el.closest('.row b, .act, #feed li .txt, .type, .chip, select');
+  if (trunc && trunc.scrollWidth > trunc.clientWidth + 1) return trunc.tagName === 'SELECT' ? trunc.selectedOptions[0]?.textContent || '' : trunc.textContent;
+  if (titled) return titled.getAttribute('data-tip') || titled.getAttribute('title') || '';
+  return '';
+}
+function showTip(text, x, y) {
+  const tip = $('tip');
+  tip.textContent = text; tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x - r.width / 2)) + 'px';
+  tip.style.top = (y - r.height - 18 > 8 ? y - r.height - 18 : y + 22) + 'px';
+  clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, 4000);
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!$('tip').hidden) hideTip();
+  swallowClick = false;
+  if (e.pointerType !== 'touch' || !e.isPrimary) return;
+  const text = tipText(e.target);
+  if (!text) return;
+  const start = { x: e.clientX, y: e.clientY, t: performance.now() };
+  press = { start, timer: setTimeout(() => { if (press && press.start === start) { showTip(text, start.x, start.y); swallowClick = true; press = null; } }, LONG_PRESS_MS) };
+}, { passive: true });
+document.addEventListener('pointermove', (e) => {
+  if (press && longPress(press.start, { x: e.clientX, y: e.clientY, t: performance.now() }, { slop: TAP_SLOP }) === 'cancel') { clearTimeout(press.timer); press = null; }
+}, { passive: true });
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { if (press) { clearTimeout(press.timer); press = null; } }, { passive: true });
+// the finger lifting after a long-press is not a tap: swallow that one click (capture phase)
+document.addEventListener('click', (e) => { if (swallowClick) { e.preventDefault(); e.stopPropagation(); swallowClick = false; } }, true);
+// a long-press must not open the browser's context menu or select text on top of our tooltip
+document.addEventListener('contextmenu', (e) => { if (e.pointerType === 'touch' || swallowClick || press) e.preventDefault(); });
+
+{
+  let hidden = false, tab = 'crew';
+  try { hidden = localStorage.getItem('agentlab.logHidden') === '1'; tab = localStorage.getItem('agentlab.sheetTab') === 'log' ? 'log' : 'crew'; } catch { /* private mode */ }
+  setSheetTab(tab); setLogHidden(hidden);
+}
 restoreUi();
 try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch { /* ignore */ }
 resize();

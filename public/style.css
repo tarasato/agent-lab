@@ -86,15 +86,58 @@ main.log-hidden { grid-template-columns: minmax(0, 1fr) 0; }
 main.log-hidden aside { display: none; }
 .log-show { position: absolute; top: 10px; right: 10px; z-index: 5; border-color: rgba(62,240,255,.5); color: var(--cyan); }
 .log-show[hidden] { display: none; }
+/* sheet handle + tabs: phone only (the desktop panel shows both sections) */
+.sheet-handle { display: none; }
+.sheet-body { min-height: 0; }
+.agent { cursor: pointer; }
+.agent.expanded .row b, .agent.expanded .act { white-space: normal; overflow-wrap: anywhere; max-width: none; }
+/* long-press / tap tooltip (the touch version of a hover title) */
+.tip { position: fixed; z-index: 30; max-width: min(320px, calc(100vw - 16px)); padding: 6px 10px; border-radius: 8px; background: #1c2644; color: #fff; border: 1px solid rgba(62,240,255,.5); font-size: 13px; line-height: 1.35; box-shadow: 0 6px 20px rgba(0,0,0,.5); overflow-wrap: anywhere; pointer-events: none; }
+.tip[hidden] { display: none; }
+/* pinch-zoom of the page stays possible; double-tap zoom and the tap delay go away on controls */
+button, select, summary, label, .agent, #feed li.entry, li.more, .sheet-handle { touch-action: manipulation; }
+canvas { touch-action: pan-x pan-y pinch-zoom; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* touch: every control is a ≥ 40 px target and nothing needs hover */
+@media (pointer: coarse), (max-width: 900px) {
+  select, button { min-height: 40px; padding: 6px 12px; font-size: 14px; }
+  button.mini, #feed li .less { min-height: 40px; min-width: 40px; padding: 4px 10px; font-size: 13px; }
+  details.group > summary { min-height: 40px; }
+  li.more { min-height: 40px; display: flex; align-items: center; justify-content: center; }
+  .agent.compact { padding: 8px; }
+  #feed li { padding: 8px 0; }
+  #feed li .less { line-height: 1; }
+}
+@media (hover: none) {
+  button:hover { border-color: var(--line); }
+  .btop-btn:hover { border-color: rgba(125,255,106,.5); }
+  .guide-btn:hover { border-color: rgba(255,79,216,.6); }
+  li.more:hover { border-color: var(--line); color: var(--dim); }
+  #feed li.entry:hover { background: none; }
+}
+/* phone / small tablet: lab on top, the panel becomes a bottom sheet (tap the handle; L still works) */
 @media (max-width: 900px) {
-  main.log-hidden { grid-template-rows: minmax(0, 1fr) 0; }
-  main.log-hidden .stage { height: auto; }
-  main { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .stage { padding: 8px; height: min(58vh, calc(56.25vw + 18px)); height: min(58dvh, calc(56.25vw + 18px)); }
-  aside { border-left: 0; border-top: 1px solid var(--line); }
-  header { padding: 8px 10px; }
-  .guide { padding: 8px; align-items: stretch; }
-  .guide-box { max-height: none; }
+  header { padding: 6px 10px; gap: 6px; }
+  header p { display: none; }
+  #session { max-width: 150px; }
+  .controls { gap: 6px; }
+  main, main.log-hidden { display: block; overflow: hidden; }
+  .stage { position: absolute; left: 0; right: 0; top: 0; height: var(--stage-h, 60%); padding: 6px; }
+  aside, main.log-hidden aside { display: flex; flex-direction: column; position: absolute; left: 0; right: 0; bottom: 0; height: var(--sheet-h, 40%); padding: 0; overflow: hidden; border-left: 0; border-top: 1px solid rgba(62,240,255,.35); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.45); z-index: 4; transition: height .22s ease; }
+  .sheet-handle { display: flex; align-items: center; gap: 6px; flex: none; position: relative; padding: 10px 10px 6px; touch-action: none; cursor: grab; }
+  .sheet-handle .grab { position: absolute; left: 50%; top: 4px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: #3a4670; }
+  .sheet-handle .spacer { flex: 1; }
+  .tab { border-radius: 99px; color: var(--dim); }
+  .tab.on { color: var(--cyan); border-color: rgba(62,240,255,.6); background: #13223f; }
+  .sheet-toggle { min-width: 44px; font-size: 16px; }
+  .sheet-body { flex: 1; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 4px 12px 12px; touch-action: pan-y pinch-zoom; }
+  main.tab-log .sec-crew, main:not(.tab-log) .sec-log { display: none; }
+  main.log-hidden .sheet-body { display: none; }
+  #log-toggle, .log-show { display: none !important; }
+  .act { max-width: none; flex: 1; min-width: 0; }
+  .guide { padding: 0; align-items: stretch; }
+  .guide-box { max-height: none; height: 100%; width: 100%; border-radius: 0; overscroll-behavior: contain; }
+  .guide-head { position: sticky; top: -12px; background: var(--panel); padding: 6px 0; z-index: 1; }
+  #guide-list canvas.icon { width: 64px; height: 51px; }
 }
 /* server restart / lost connection: keep the last lab, dimmed, with a banner (never a blank lab) */
 .conn-banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); max-width: calc(100% - 20px); padding: 4px 12px; border-radius: 99px; background: rgba(8,11,24,.9); border: 1px solid rgba(255,194,71,.5); color: var(--amber); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }

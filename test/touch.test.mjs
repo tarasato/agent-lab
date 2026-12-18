@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { longPress, sheetSnap, phoneLayout, btopPlan, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '../lib/touch.mjs';
+import { SHARED_LIB } from '../lib/live.mjs';
+
+test('longPress: pending, fire after the hold, cancel once the finger wanders', () => {
+  const s = { x: 100, y: 100, t: 0 };
+  assert.equal(longPress(s, { x: 100, y: 100, t: 100 }), 'pending');
+  assert.equal(longPress(s, { x: 103, y: 104, t: LONG_PRESS_MS }), 'fire');
+  assert.equal(longPress(s, { x: 100 + TAP_SLOP + 1, y: 100, t: 50 }), 'cancel');
+  assert.equal(longPress(s, { x: 100, y: 130, t: 2000 }), 'cancel');
+  assert.equal(longPress(null, { x: 0, y: 0, t: 0 }), 'cancel');
+  assert.equal(longPress(s, { x: 100, y: 100, t: 300 }, { ms: 300 }), 'fire');
+});
+
+test('sheetSnap: tap toggles, flicks follow their direction, slow drags need a third', () => {
+  assert.equal(sheetSnap({ open: true }), false);
+  assert.equal(sheetSnap({ open: false, dy: 3 }), true);
+  assert.equal(sheetSnap({ open: true, dy: 30, vy: 1.2 }), false);   // flick down
+  assert.equal(sheetSnap({ open: false, dy: -30, vy: -0.9 }), true); // flick up
+  assert.equal(sheetSnap({ open: true, dy: -30, vy: -0.9 }), true);  // flick up while open: stays open
+  assert.equal(sheetSnap({ open: true, dy: 60, vy: 0.1, h: 450 }), true);   // short slow drag snaps back
+  assert.equal(sheetSnap({ open: true, dy: 200, vy: 0.1, h: 450 }), false); // past a third: closes
+  assert.equal(sheetSnap({ open: false, dy: -200, vy: -0.1, h: 450 }), true);
+  assert.equal(sheetSnap({ open: false, dy: 200, vy: 0.1, h: 450 }), false); // dragging a closed sheet down
+});
+
+test('phoneLayout: portrait lab is full width 16:9 with the sheet filling the rest', () => {
+  const o = phoneLayout({ w: 390, h: 700, peek: 52, open: true });
+  assert.equal(o.canvasW, 378);
+  assert.equal(o.canvasH, Math.round((378 * 9) / 16));
+  assert.equal(o.stageH + o.sheetH, 700);
+  assert.ok(o.sheetH >= 700 * 0.45 && o.sheetH <= 700 * 0.8);
+  assert.ok(o.canvasH <= o.stageH - 12, 'canvas fits above the sheet');
+  const c = phoneLayout({ w: 390, h: 700, peek: 52, open: false });
+  assert.equal(c.sheetH, 52);
+  assert.equal(c.canvasW, 378, 'closed: still full width (width-bound in portrait)');
+});
+
+test('phoneLayout: landscape phone keeps 16:9 inside the space above the sheet', () => {
+  const open = phoneLayout({ w: 844, h: 330, peek: 52, open: true });
+  assert.ok(open.canvasH <= open.stageH - 12);
+  assert.equal(open.canvasH, Math.round((open.canvasW * 9) / 16));
+  const closed = phoneLayout({ w: 844, h: 330, peek: 52, open: false });
+  assert.ok(closed.canvasW > open.canvasW, 'closing the sheet gives the lab more room');
+  assert.equal(closed.stageH, 330 - 52);
+});
+
+test('phoneLayout: btop takes every pixel above the sheet (tall in portrait)', () => {
+  const b = phoneLayout({ w: 390, h: 700, peek: 52, open: false, btop: true });
+  assert.equal(b.canvasW, 378);
+  assert.equal(b.canvasH, 700 - 52 - 12);
+  const bo = phoneLayout({ w: 390, h: 700, peek: 52, open: true, btop: true });
+  assert.equal(bo.sheetH, 280);
+  assert.ok(bo.canvasH > bo.canvasW * 0.9, 'still portrait, so btop stacks its panes');
+  const tiny = phoneLayout({ w: 0, h: 0 });
+  assert.ok(tiny.canvasW >= 120 && tiny.canvasH >= 67);
+});
+
+test('btopPlan: desktop keeps the 100-column layout, portrait stacks every pane', () => {
+  const desk = btopPlan(1070, 602, 1);
+  assert.equal(desk.narrow, false);
+  assert.equal(desk.stack, null);
+  assert.equal(desk.fs, Math.min(15, Math.floor(1070 / 100 / 0.6)), 'same font rule as before');
+  assert.equal(btopPlan(1400, 790, 2).fs, Math.floor(1400 / 100 / 0.6));
+  const tall = btopPlan(1134, 1800, 3, true);
+  assert.equal(tall.tall, true);
+  assert.equal(tall.narrow, true);
+  assert.deepEqual(tall.stack.map((p) => p[0]), ['mem', 'net', 'disk', 'agents', 'procs']);
+  assert.ok(Math.abs(tall.stack.reduce((n, p) => n + p[1], 0) - 1) < 1e-9);
+  assert.ok(tall.fs / 3 >= 10, 'readable on a phone: at least 10 CSS px');
+  const noAgents = btopPlan(1134, 1800, 3, false);
+  assert.ok(!noAgents.stack.some((p) => p[0] === 'agents'));
+  assert.ok(Math.abs(noAgents.stack.reduce((n, p) => n + p[1], 0) - 1) < 1e-9);
+  const wideSmall = btopPlan(320, 180, 1); // landscape but under 70 columns
+  assert.equal(wideSmall.narrow, true);
+  assert.equal(wideSmall.tall, false);
+  assert.deepEqual(wideSmall.stack.map((p) => p[0]), ['mem', 'procs']);
+});
+
+test('touch helpers are served to the browser and the CSS breakpoint matches PHONE_MAX_W', () => {
+  assert.ok(SHARED_LIB.has('lib/touch.mjs'));
+  const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  assert.match(server, /'\/lib\/touch\.mjs'/);
+  const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.ok(css.includes(`@media (max-width: ${PHONE_MAX_W}px)`));
+});
+
+test('every keyboard shortcut has an on-screen control', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button, Escape → guide close
+  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
+  assert.match(app, /e\.key === 'b' \|\| e\.key === 'B'/);
+  assert.match(app, /e\.key === 'Escape'/);
+  const keys = [...app.matchAll(/e\.key === '([^']+)'/g)].map((m) => m[1].toLowerCase());
+  assert.deepEqual([...new Set(keys)].sort(), ['b', 'escape', 'l'], 'a new shortcut needs a button too (then add it here)');
+});
