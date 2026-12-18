@@ -18,6 +18,22 @@ pub type Body = BoxBody<Bytes, Infallible>;
 /// Hook / statusline body limit, in UTF-16 units of the decoded body (`body.length > 64 * 1024`).
 pub const BODY_LIMIT: usize = 64 * 1024;
 
+/// hyper's header read timeout (it also bounds idle keep-alive connections). Node: 60 s for
+/// headers, 5 s keep-alive; hyper has one knob, so its default 30 s is used for both.
+pub const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Node's `server.requestTimeout` (300 s): a hook / statusline body must arrive within it.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Pause after accept() fails for a reason other than one dead connection (EMFILE, ENFILE, ENOMEM).
+pub const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// accept() errors that are about one connection only (retry at once), as hyper's own examples do.
+fn is_connection_error(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), ConnectionRefused | ConnectionAborted | ConnectionReset)
+}
+
 /// Server settings the routes need.
 #[derive(Clone, Debug)]
 pub struct HttpOpts {
@@ -205,21 +221,27 @@ pub async fn handle(
         if !is_loopback_peer(peer.ip()) || origin || !json_ct {
             return Ok(simple(StatusCode::FORBIDDEN, ""));
         }
-        let mut body = req.into_body();
-        let mut text = String::new();
-        let mut units = 0usize;
-        while let Some(f) = body.frame().await {
-            let Ok(f) = f else { return Err(DestroySocket) }; // aborted request: no 'end', no response
-            if let Ok(d) = f.into_data() {
-                // Node: `body += chunk` (each chunk decoded on its own)
-                let s = String::from_utf8_lossy(&d);
-                units += crate::js::utf16_len(&s);
-                text.push_str(&s);
-                if units > BODY_LIMIT {
-                    return Err(DestroySocket);
+        let read = async {
+            let mut body = req.into_body();
+            let mut text = String::new();
+            let mut units = 0usize;
+            while let Some(f) = body.frame().await {
+                let Ok(f) = f else { return Err(DestroySocket) }; // aborted request: no 'end', no response
+                if let Ok(d) = f.into_data() {
+                    // Node: `body += chunk` (each chunk decoded on its own)
+                    let s = String::from_utf8_lossy(&d);
+                    units += crate::js::utf16_len(&s);
+                    text.push_str(&s);
+                    if units > BODY_LIMIT {
+                        return Err(DestroySocket);
+                    }
                 }
             }
-        }
+            Ok(text)
+        };
+        // Node's requestTimeout: a body that never completes does not hold the socket forever.
+        let Ok(text) = tokio::time::timeout(REQUEST_TIMEOUT, read).await else { return Err(DestroySocket) };
+        let text = text?;
         let Ok(j) = crate::js::parse_json(&text) else {
             return Ok(simple(StatusCode::BAD_REQUEST, ""));
         };
@@ -273,7 +295,7 @@ pub async fn handle(
 /// Returns once the listener is bound (the accept loop runs on a spawned task).
 pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr> {
     use hyper::server::conn::http1;
-    use hyper_util::rt::TokioIo;
+    use hyper_util::rt::{TokioIo, TokioTimer};
     let ip = if opts.lan { "0.0.0.0" } else { "127.0.0.1" };
     let listener = tokio::net::TcpListener::bind((ip, opts.port)).await?;
     let addr = listener.local_addr()?;
@@ -283,7 +305,17 @@ pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr
                 a = listener.accept() => a,
                 _ = lab.closed() => break, // server.close(): stop accepting
             };
-            let Ok((stream, peer)) = accepted else { continue };
+            let (stream, peer) = match accepted {
+                Ok(a) => a,
+                Err(e) => {
+                    // EMFILE / ENFILE leave the listener readable: retrying at once would spin the
+                    // (single) worker thread. libuv parks on a reserve fd; we back off instead.
+                    if !is_connection_error(&e) {
+                        tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    }
+                    continue;
+                }
+            };
             let lab = lab.clone();
             let opts = opts.clone();
             tokio::spawn(async move {
@@ -292,7 +324,13 @@ pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr
                     let opts = opts.clone();
                     async move { handle(req, peer, lab, &opts).await }
                 });
-                let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await;
+                // The timer turns on hyper's header read timeout, which also bounds the idle wait
+                // between keep-alive requests (Node: headersTimeout 60 s, keepAliveTimeout 5 s).
+                let _ = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(HEADER_READ_TIMEOUT)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
             });
         }
     });
