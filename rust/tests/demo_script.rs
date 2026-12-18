@@ -77,13 +77,13 @@ fn station_of_matches_demo_table() {
 }
 
 /// The demo's own station table must agree with the live mapping for the tools the scripts use
-/// (Bash goes by the summary in the demo and by the command in mapping, so it is skipped).
+/// (Bash goes by the summary in the demo and by the command in mapping, so it is skipped; Workflow
+/// is 'summon' in lib/demo.mjs but 'console' in lib/mapping.mjs, a difference the Node spec has too).
 #[test]
-#[ignore = "needs mapping::station_for (owner: model)"]
 fn station_of_agrees_with_mapping() {
     for e in default_script().iter().chain(swarm_script().iter()) {
         let Some(tool) = e.extra["tool"].as_str() else { continue };
-        if tool == "Bash" {
+        if tool == "Bash" || tool == "Workflow" {
             continue;
         }
         assert_eq!(station_of(tool, ""), agent_lab::mapping::station_for(tool, &json!({})), "{tool}");
@@ -91,7 +91,6 @@ fn station_of_agrees_with_mapping() {
 }
 
 #[test]
-#[ignore = "needs mapping::sanitize (owner: model)"]
 fn swarm_agent_start_survives_sanitize() {
     let s = swarm_script();
     let first = s.iter().find(|e| e.kind == "agent_start").unwrap();
