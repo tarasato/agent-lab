@@ -1,0 +1,19 @@
+{
+  "name": "agent-lab",
+  "version": "0.1.0",
+  "description": "Real-time pixel-art laboratory that shows what Claude Code and its sub-agents are doing.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "agent-lab": "server.mjs" },
+  "scripts": {
+    "start": "node server.mjs",
+    "demo": "node server.mjs --demo",
+    "tail": "node server.mjs --tail",
+    "lan": "node server.mjs --lan",
+    "hooks:dry-run": "node scripts/install-hooks.mjs --dry-run",
+    "hooks:install": "node scripts/install-hooks.mjs --apply",
+    "hooks:uninstall": "node scripts/install-hooks.mjs uninstall",
+    "test": "node --test test/"
+  },
+  "engines": { "node": ">=18" }
+}
