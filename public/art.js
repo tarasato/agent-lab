@@ -62,7 +62,8 @@ export function drawRoom(t, info) {
   drawDoor(t, info.doorOpen || 0);
   drawShelves(t, 40, 14); drawShelves(t, 258, 14);
   drawMonitor(t, info);
-  drawWindow(t, 120, 10);
+  drawWindow(t, 100, 10);
+  drawPoster(320, 14);
 }
 
 function drawDoor(t, open) {
@@ -98,28 +99,29 @@ function drawWindow(t, x, y) {
   r(x + 9, y + 2, 2, 16, PAL.trim); r(x + 2, y + 9, 16, 2, PAL.trim);
 }
 
+// Big wall monitor: CRT-style screen. The status-line text is drawn crisp by the app on top
+// of MONITOR.text; this draws the glass, scanlines, a heartbeat strip and per-agent bars.
+export const MONITOR = { x: 138, y: 5, w: 108, h: 44, text: { x: 141, y: 7, w: 102, h: 33 } };
 function drawMonitor(t, info) {
-  const x = 154, y = 8, w = 76, h = 40;
-  r(x - 2, y - 2, w + 4, h + 4, PAL.metalD); r(x, y, w, h, '#06121a');
-  glow(x + w / 2, y + h / 2, 60, PAL.cyan, 0.07);
-  // heartbeat line
-  let prev = null;
+  const { x, y, w, h } = MONITOR;
+  r(x - 2, y - 2, w + 4, h + 4, PAL.metalD); r(x - 1, y - 1, w + 2, h + 2, '#1a2236');
+  r(x, y, w, h, '#03140c');
+  for (let yy = y; yy < y + h; yy += 2) r(x, yy, w, 1, 'rgba(0,0,0,0.25)'); // scanlines
+  glow(x + w / 2, y + h / 2, 70, PAL.lime, 0.06);
+  // heartbeat strip at the bottom
+  const base = y + h - 5;
+  r(x, base - 5, w, 1, '#0b3a20');
   const act = info.activity || 0;
-  for (let i = 0; i < w - 4; i++) {
+  for (let i = 0; i < w - 40; i++) {
     const p = (i + t * 30) % 40;
-    const amp = act > 0 ? (p > 18 && p < 22 ? (p - 20) * -4 : 0) : 0;
-    const yy = Math.round(y + 14 + amp + Math.sin((i + t * 20) / 6) * 1);
-    px(x + 2 + i, yy, i > w - 14 ? '#ffffff' : PAL.lime);
-    prev = yy;
+    const amp = act > 0 ? (p > 18 && p < 22 ? (p - 20) * -1.5 : 0) : 0;
+    px(x + 2 + i, Math.round(base + amp), i > w - 50 ? '#d8ffe0' : PAL.lime);
   }
-  void prev;
-  // bars: one per agent
   const bars = info.bars || [];
   for (let i = 0; i < Math.min(bars.length, 9); i++) {
-    const bh = Math.max(1, Math.round(bars[i].level * 14 * (0.7 + 0.3 * Math.sin(t * 6 + i))));
-    r(x + 4 + i * 8, y + h - 3 - bh, 5, bh, bars[i].color);
+    const bh = Math.max(1, Math.round(bars[i].level * 4 * (0.7 + 0.3 * Math.sin(t * 6 + i))));
+    r(x + w - 36 + i * 4, y + h - 1 - bh, 3, bh, bars[i].color);
   }
-  r(x, y + 24, w, 1, '#103040');
 }
 
 // ---------------------------------------------------------------- furniture
@@ -143,23 +145,56 @@ export function drawBench(x, y, tone = 0) {
   r(x - 6, top + 5, 12, 2, PAL.counterEdge);
 }
 
-export function drawDesk(x, y, t, active) {
-  // central console of the lab head
+export function drawDesk(x, y, t, active, fx) {
+  // central chemistry lab bench of the lab head (replaces the old computer console)
   const top = y - 6;
-  r(x - 30, top, 60, 3, PAL.counterTop);
-  r(x - 30, top + 3, 60, 10, '#202a4a');
+  r(x - 30, top, 60, 3, '#2f3d36');            // dark epoxy worktop
+  r(x - 30, top, 60, 1, '#4c6358');
+  r(x - 30, top + 3, 60, 10, '#26302c');
   r(x - 30, top + 13, 60, 1, PAL.counterEdge);
-  for (let i = 0; i < 10; i++) {
-    const on = active ? (Math.floor(t * 6 + i * 3) % 4 !== 0) : i % 3 === 0;
-    r(x - 26 + i * 5, top + 6, 3, 2, on ? [PAL.cyan, PAL.lime, PAL.amber, PAL.magenta][i % 4] : '#2d3658');
+  for (let i = 0; i < 3; i++) { r(x - 26 + i * 19, top + 5, 15, 6, '#1d2522'); r(x - 20 + i * 19, top + 7, 3, 1, PAL.metal); } // drawers
+  // test-tube rack (left)
+  r(x - 28, top - 2, 14, 2, PAL.wood);
+  const tubeCols = [PAL.magenta, PAL.cyan, PAL.lime, PAL.amber, PAL.violet];
+  for (let i = 0; i < 5; i++) {
+    const lv = active ? 2 + Math.round((Math.sin(t * 3 + i) + 1) * 1.5) : 3;
+    r(x - 27 + i * 3, top - 9, 2, 7, '#a9c4dd');
+    r(x - 27 + i * 3, top - 2 - lv, 2, lv, tubeCols[i]);
   }
-  // holo screen
-  for (const hx of [x - 27, x + 13]) {
-    r(hx, top - 11, 14, 9, hexA(PAL.cyan, active ? 0.35 : 0.16));
-    r(hx, top - 11, 14, 1, PAL.cyan);
-    if (active) for (let i = 0; i < 3; i++) r(hx + 2, top - 9 + i * 3, 2 + ((Math.floor(t * 8) + i * 5 + hx) % 9), 1, PAL.cyan);
-    glow(hx + 7, top - 6, 14, PAL.cyan, active ? 0.2 : 0.08);
+  // beaker (centre-left) with shifting colour while mixing
+  const hue = active ? [PAL.cyan, PAL.lime, PAL.magenta, PAL.amber][Math.floor(t * 1.5) % 4] : PAL.cyan;
+  r(x - 11, top - 9, 7, 9, '#a9c4dd'); r(x - 10, top - 5, 5, 4, hue); r(x - 12, top - 9, 1, 1, '#a9c4dd');
+  // Bunsen burner + Erlenmeyer flask on a tripod (right)
+  r(x + 8, top - 2, 6, 2, PAL.metalD); r(x + 10, top - 6, 2, 4, PAL.metal);
+  if (active) {
+    const f = Math.floor(t * 12) % 2;
+    r(x + 10, top - 8 - f, 2, 2 + f, '#5fa8ff'); px(x + 10, top - 9 - f, PAL.amber);
+    glow(x + 11, top - 9, 9, '#5fa8ff', 0.35);
   }
+  r(x + 6, top - 10, 10, 1, PAL.metalD); r(x + 6, top - 10, 1, 8, PAL.metalD); r(x + 15, top - 10, 1, 8, PAL.metalD);
+  const fl = active ? PAL.lime : '#4f9a5a';
+  r(x + 10, top - 17, 2, 3, '#a9c4dd');
+  [[-1, 4], [-2, 6], [-3, 8], [-3, 8]].forEach(([dx, w], i) => r(x + 11 + dx, top - 14 + i, w, 1, i ? fl : '#a9c4dd'));
+  // round flask (far right)
+  r(x + 20, top - 7, 6, 6, '#a9c4dd'); r(x + 21, top - 5, 4, 3, active ? PAL.magenta : '#8a3d7a'); r(x + 22, top - 10, 2, 3, '#a9c4dd');
+  if (active) {
+    glow(x - 7, top - 5, 10, hue, 0.3);
+    if (fx && Math.random() < 0.3) fx.spawn('bubble', x - 8 + Math.random() * 3, top - 9, { color: hue });
+    if (fx && Math.random() < 0.2) fx.spawn('bubble', x + 11, top - 17, { color: fl });
+    if (fx && Math.random() < 0.06) fx.spawn('steam', x + 23, top - 11, {});
+  }
+}
+
+/** Small periodic-table poster on the back wall. */
+export function drawPoster(x, y) {
+  r(x - 1, y - 1, 24, 18, PAL.trim); r(x, y, 22, 16, '#e9e4d4');
+  const cols = ['#ff9f80', '#ffd479', '#a4f59a', '#7fd6ff', '#b7a3ff', '#ff9bd9'];
+  for (let row = 0; row < 4; row++) for (let c = 0; c < 9; c++) {
+    if (row === 0 && c > 0 && c < 8) continue;
+    if (row === 1 && c > 1 && c < 6) continue;
+    r(x + 2 + c * 2, y + 3 + row * 3, 1, 2, cols[(c + row) % cols.length]);
+  }
+  r(x + 2, y + 1, 10, 1, '#555');
 }
 
 // ---------------------------------------------------------------- props
@@ -260,7 +295,7 @@ export function propRocket(x, y, t, active, result, now, fx) {
 // Pneumatic document tube (MCP tools). (x, y) = centre of the surface, h = tube height.
 // active: a document capsule is loaded and whooshes up; result ok: a capsule drops back
 // down with a green light; result failed: the capsule is stuck half-way, red light.
-export function propTube(x, y, t, active, res, now, fx, h = 26) {
+export function propTube(x, y, t, active, res, now, fx, h = 26, mail = null) {
   const top = y - 8 - h;
   // tube (glass) + rings
   r(x - 3, top, 6, h, hexA(PAL.cyan, 0.12));
@@ -276,6 +311,7 @@ export function propTube(x, y, t, active, res, now, fx, h = 26) {
     if (doc) px(x, cy - 6, PAL.paper);
   };
   let light = '#4a3a12';
+  if (mail) { drawMailCapsule(x, y, t, top, mail, fx); return; }
   if (age < 2600 && res.ok) {
     // reply arrives: capsule falls and bounces into the receiver
     const p = Math.min(1, age / 600);
@@ -302,6 +338,42 @@ export function propTube(x, y, t, active, res, now, fx, h = 26) {
     glow(x, top + 4, 8, PAL.cyan, 0.25);
   } else capsule(y - 3);
   r(x + 3, y - 8, 2, 1, light);
+}
+
+// A message from the owner arriving through the tube: a bigger capsule with a source icon.
+// mail = { age (ms since it arrived), source: 'telegram' | 'terminal' | 'channel', opened }
+function drawMailCapsule(x, y, t, top, mail, fx) {
+  const big = (cy) => {
+    r(x - 2, cy - 7, 5, 7, '#e3b04b'); r(x - 2, cy - 7, 5, 1, '#8a6420'); r(x - 2, cy - 1, 5, 1, '#8a6420');
+    sourceIcon(x - 1, cy - 5, mail.source);
+  };
+  let light;
+  if (mail.age < 900) {
+    const p = mail.age / 900;
+    big(top + 8 + (y - 2 - (top + 8)) * p * p);
+    for (let i = 1; i <= 3; i++) r(x - 1, top + 8 + (y - 2 - (top + 8)) * p * p - 7 - i * 3, 3, 1, hexA(PAL.cyan, 0.5 - i * 0.12));
+    light = PAL.cyan;
+  } else if (!mail.opened) {
+    big(y - 2 - (mail.age < 1300 ? Math.round(Math.abs(Math.sin(mail.age / 70)) * 2) : 0));
+    light = Math.floor(t * 4) % 2 ? PAL.cyan : '#0e3a44';
+    if (mail.age < 1600) { glow(x, y - 6, 14, PAL.cyan, 0.45); if (fx && Math.random() < 0.4) fx.spawn('spark', x + (Math.random() * 8 - 4), y - 10); }
+  } else {
+    // opened: two empty halves in the tray
+    r(x - 4, y - 3, 3, 2, '#e3b04b'); r(x + 2, y - 3, 3, 2, '#e3b04b');
+    light = PAL.lime;
+  }
+  r(x + 3, y - 8, 2, 1, light);
+}
+
+/** 3x3 source icon: Telegram paper plane, terminal prompt, or a generic channel dot. */
+export function sourceIcon(x, y, source) {
+  if (source === 'telegram') {
+    px(x, y + 1, '#5fc8ff'); px(x + 1, y + 1, '#ffffff'); px(x + 2, y, '#ffffff'); px(x + 2, y + 1, '#5fc8ff'); px(x + 1, y + 2, '#5fc8ff');
+  } else if (source === 'terminal') {
+    r(x, y, 3, 3, PAL.dark); px(x, y, PAL.lime); px(x + 1, y + 1, PAL.lime); px(x, y + 2, PAL.lime);
+  } else {
+    r(x, y, 3, 3, PAL.violet); px(x + 1, y + 1, '#ffffff');
+  }
 }
 
 function line(x0, y0, x1, y1, c, w = 1) {
@@ -378,7 +450,7 @@ export const PROPS = {
   centrifuge: (x, y, t, a, res, now, fx) => propCentrifuge(x, y, t, a, res && res.station === 'centrifuge' ? res : null, now, fx),
   antenna: (x, y, t, a) => propAntenna(x, y, t, a),
   rocket: (x, y, t, a, res, now, fx) => propRocket(x, y, t, a, res, now, fx),
-  tube: (x, y, t, a, res, now, fx, h) => propTube(x, y, t, a, res, now, fx, h),
+  tube: (x, y, t, a, res, now, fx, h, mail) => propTube(x, y, t, a, res, now, fx, h, mail),
 };
 
 // ---------------------------------------------------------------- people
@@ -432,6 +504,12 @@ export function drawPerson(x, y, o) {
     const s = Math.round(Math.sin(t * 8) * 2);
     r(x - 6, y - 13, 2, 5, coatS); r(x + 5, y - 13, 2, 5, coatS);
     line(x + 6, y - 10, x + 8 + s, y, PAL.wood, 1); r(x + 6 + s, y - 1, 5, 2, PAL.amber);
+  } else if (pose === 'read') {
+    // holding an opened scroll in front of the chest
+    r(x - 6, y - 13, 2, 4, coatS); r(x + 5, y - 13, 2, 4, coatS);
+    r(x - 5, y - 11, 11, 6, PAL.paper); r(x - 6, y - 11, 1, 6, '#c9b98a'); r(x + 6, y - 11, 1, 6, '#c9b98a');
+    for (let i = 0; i < 3; i++) r(x - 3, y - 10 + i * 2, 4 + ((i * 3) % 4), 1, '#8a8a99');
+    r(x - 5, y - 9, 1, 2, skin); r(x + 5, y - 9, 1, 2, skin);
   } else if (pose === 'point') {
     r(x - 6, y - 13, 2, 6, coatS); r(x - 6, y - 7, 2, 1, skin);
     r(x + 5, y - 13, 4, 2, coatS); r(x + 9, y - 13, 2, 2, skin);

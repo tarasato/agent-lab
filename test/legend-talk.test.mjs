@@ -70,7 +70,7 @@ test('MCP tools go to the pneumatic tube; failures are kept for the red light', 
   applyEvent(s, { sid: 's', aid: 'main', ts: 5, ...sanitizeEvent(ev), ts: 5 });
   assert.deepEqual(s.sessions.s.agents.main.result, { station: 'tube', ok: false, at: 5 });
   const tube = buildLegend().find((e) => e.id === 'tube');
-  assert.deepEqual(tube.tools, ['mcp__*']);
+  assert.ok(tube.tools.includes('mcp__*') && tube.tools.includes('UserPromptSubmit'));
   assert.match(I18N.th.legend.tube[0], /ท่อส่งเอกสาร/);
   assert.match(I18N.en.legend.tube[0], /Pneumatic tube/);
 });
