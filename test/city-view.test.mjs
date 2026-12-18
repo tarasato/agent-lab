@@ -473,3 +473,87 @@ test('world: touch hit slop keeps a small agent tappable when zoomed out (max(0,
   tap('touch');
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' }, 'a finger gets the slop');
 });
+
+// ---------------------------------------------------------------- perf + polish (12 countries)
+
+const twelve = (n = 12, per = 6) => Array.from({ length: n }, (_, i) => mkSession(`c${String(i).padStart(2, '0')}`, Array.from({ length: per }, (_, j) => agent(`c${i}a${j}`, j)), { startedAt: 1 + i }));
+
+test('world perf: off-screen countries sync + step at 4 Hz, the one in view every frame', () => {
+  const h = harness();
+  h.sessions = twelve();
+  h.tick(16, 5);
+  const { countries } = h.city.debug;
+  assert.equal(countries.size, 12);
+  // close in on the first country (manual camera)
+  const K0 = countries.get('c00');
+  h.city.view = { x: K0.wc.x, y: K0.wc.y, w: 300, mode: 'manual' };
+  h.tick(16, 1);
+  for (const K of countries.values()) K.steps = 0;
+  h.tick(16, 63); // ~1 s
+  assert.ok(K0.steps >= 60, `in view: every frame (${K0.steps})`);
+  const off = [...countries.values()].filter((K) => K.sid !== 'c00' && !(h.city.debug.cam && K.wc.x < h.city.debug.cam.x + 400 && K.wc.x + K.wc.w > h.city.debug.cam.x - 100 && K.wc.y < h.city.debug.cam.y + 300 && K.wc.y + K.wc.h > h.city.debug.cam.y - 100));
+  assert.ok(off.length >= 8, `most countries are off screen (${off.length})`);
+  for (const K of off) assert.ok(K.steps >= 3 && K.steps <= 5, `${K.sid} off screen: ~4 steps per second (${K.steps})`);
+  // off-screen crowds still get somewhere: the gathered time is stepped at once
+  const K5 = countries.get('c05');
+  h.tick(16, 600);
+  assert.ok([...K5.actors.values()].filter((a) => !a.head).every((a) => !a.path.length), 'off-screen walkers arrive');
+});
+
+test('world perf: one static canvas per country, ≤ 2048 px a side, rebuilt only on a signature change', () => {
+  const h = harness();
+  h.sessions = twelve();
+  h.tick(16, 30);
+  h.city.onKey({ key: '0' }); // overview: every country in view
+  h.tick(16, 30);
+  const { countries } = h.city.debug;
+  for (const K of countries.values()) {
+    assert.ok(K.staticLayer, `${K.sid} has a static layer`);
+    assert.ok(K.staticLayer.width <= 2048 && K.staticLayer.height <= 2048, `${K.sid} capped`);
+    assert.equal(K.layerBuilds, 1, `${K.sid} built once over 60 frames`);
+  }
+  // a new street in one country rebuilds only that country's layer
+  const s3 = h.state.sessions.c03;
+  for (let j = 0; j < 12; j++) s3.agents[`c3x${j}`] = agent(`c3x${j}`, 100 + j, { phase: 'Build', batch: 'wf_x', agentType: 'workflow-subagent' });
+  h.tick(16, 30);
+  assert.equal(countries.get('c03').layerBuilds, 2, 'c03 rebuilt');
+  for (const K of countries.values()) if (K.sid !== 'c03') assert.equal(K.layerBuilds, 1, `${K.sid} untouched`);
+});
+
+test('world perf: sleeping countries do no pathing; messengers stay capped with 12 countries', () => {
+  const h = harness();
+  const list = twelve();
+  for (const s of list.slice(6)) { s.ended = true; for (const a of Object.values(s.agents)) a.status = a.kind === 'head' ? 'idle' : 'idle'; }
+  h.sessions = list;
+  h.tick(16, 120);
+  const { countries } = h.city.debug;
+  const asleep = [...countries.values()].filter((K) => K.sleeping);
+  assert.equal(asleep.length, 6);
+  for (const K of asleep) for (const a of K.actors.values()) assert.equal(a.path.length, 0, `${a.key} has no path`);
+  h.state.links = [];
+  for (let i = 0; i < 40; i++) h.state.links.push({ k: 'm' + i, from: { sid: `c0${i % 6}`, aid: 'main' }, to: { sid: `c${String(6 + (i % 6)).padStart(2, '0')}`, aid: 'main' }, kind: 'xsession', at: h.clock + i });
+  h.tick(16, 3);
+  assert.ok(h.city.debug.messengers.length <= MSG_MAX && h.city.debug.messengers.length > 0, `capped (${h.city.debug.messengers.length})`);
+});
+
+test('world: touch hit slop keeps agents tappable at the 12-country overview (phone)', () => {
+  const h = harness({ w: 390, h: 500 });
+  h.sessions = twelve(12, 2);
+  h.tick(16, 200);
+  h.city.onKey({ key: '0' });
+  h.tick(16, 60);
+  const { cam } = h.city.debug;
+  const k = h.view.width / cam.w;
+  assert.ok(k < 0.3, `far out (scale ${k.toFixed(3)})`);
+  const key = 'c04/c4a1';
+  const p = h.city.debug.toScreen(key);
+  assert.ok(p, 'the agent is on the map');
+  // a finger 15 px off the (sub-pixel) sprite still picks an agent; a mouse does not
+  const x = p.x + 15, y = p.y - 2;
+  const tap = (type) => { const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: x, clientY: y }); ev('pointerdown'); ev('pointerup'); };
+  tap('mouse');
+  assert.ok(!h.city.debug.selected || h.city.debug.selected.kind !== 'agent', 'a mouse needs the sprite');
+  tap('touch');
+  assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'agent', 'a finger gets the slop');
+  assert.ok(h.city.debug.selected.id.startsWith('c04/'), 'an agent of the tapped country');
+});

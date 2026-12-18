@@ -345,6 +345,14 @@ function drawCityIcon(id, cnv) {
       if (id === 'skyport') CA.drawAirship(b, t, null, 0, fakeFx);
       const p = { x: b.door.x, y: b.door.y + 10 };
       A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], visor: CA.CPAL.cyan });
+    } else if (id === 'country') {
+      // a small island with its flag
+      sc.fillStyle = '#04050d'; sc.fillRect(0, 0, 120, 96);
+      sc.fillStyle = '#1a1430'; sc.fillRect(16, 58, 88, 14); sc.fillStyle = '#2a2148'; sc.fillRect(12, 40, 96, 22);
+      sc.fillStyle = '#20253f'; sc.fillRect(14, 42, 92, 18); sc.fillStyle = 'rgba(62,240,255,0.5)'; sc.fillRect(12, 40, 96, 1);
+      const f = flagFor('demo', '#3ef0ff');
+      sc.fillStyle = '#c9d4ff'; sc.fillRect(58, 12, 2, 32);
+      f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(60, 12 + i * 5, 24, 5); });
     } else if (id === 'quarter') {
       sc.fillStyle = '#1b1f38'; sc.fillRect(0, 30, 120, 66);
       [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
@@ -414,6 +422,9 @@ function renderGuide() {
     li.append(cnv, body);
     box.appendChild(li);
   }
+  // privacy: what the page can and cannot show (plain text only)
+  const ph = document.createElement('li'); ph.className = 'section'; ph.textContent = T.city.privacy.title; box.appendChild(ph);
+  for (const text of T.city.privacy.items) { const li = document.createElement('li'); li.className = 'privacy'; li.textContent = text; box.appendChild(li); }
 }
 
 // ------------------------------------------------------------ panel

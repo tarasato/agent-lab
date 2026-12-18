@@ -2,7 +2,7 @@
 // magic city. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
-import { spotAt, YARD, CORE_ROWS, CORE_COLS, REPO_ROW, CORE_H } from '/lib/city.mjs';
+import { spotAt, YARD, CORE_ROWS, CORE_COLS, REPO_ROW, CORE_H, staticSize, STATIC_MAX } from '/lib/city.mjs';
 import * as A from './art.js';
 
 export const CPAL = {
@@ -47,11 +47,19 @@ function wall(x, y, w, h, c) { r(x, y, w, h, c); r(x, y, 2, h, shade(c, 0.8)); r
 
 // ------------------------------------------------------------ static city layer
 
-/** Everything that never moves: void, island, roads, lots, building bodies, houses. */
-export function buildCityStatic(city) {
-  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(city.w, city.h) : Object.assign(document.createElement('canvas'), { width: city.w, height: city.h });
+const newCanvas = (w, h) => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
+
+/**
+ * Everything that never moves: void, island, roads, lots, building bodies, houses. One offscreen
+ * canvas per country, at most `max` px a side: a bigger city is drawn scaled down (staticSize) and
+ * the caller stretches it back to city.w × city.h.
+ */
+export function buildCityStatic(city, max = STATIC_MAX) {
+  const sz = staticSize(city.w, city.h, max);
+  const cv = newCanvas(sz.w, sz.h);
   const prev = ctx;
   ctx = cv.getContext('2d');
+  if (sz.s < 1) ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
   const L = city.land;
   r(0, 0, city.w, city.h, CPAL.void);
   for (let i = 0; i < Math.round((city.w * city.h) / 900); i++) px(Math.floor(rnd(i, 7) * city.w), Math.floor(rnd(i, 9) * city.h), rnd(i, 3) < 0.2 ? '#9fb3ff' : rnd(i, 4) < 0.5 ? '#3a4270' : '#262c4c');
@@ -856,10 +864,10 @@ export function golemPos(city, i, t) {
 // ------------------------------------------------------------ sleeping country
 
 /** A dimmed copy of a static layer (cached by the caller). */
-export function dimLayer(src, w, h) {
-  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+export function dimLayer(src, w = src.width, h = src.height) {
+  const cv = newCanvas(w, h);
   const g = cv.getContext('2d');
-  g.drawImage(src, 0, 0);
+  g.drawImage(src, 0, 0, w, h);
   g.fillStyle = 'rgba(3,4,14,0.55)'; g.fillRect(0, 0, w, h);
   return cv;
 }

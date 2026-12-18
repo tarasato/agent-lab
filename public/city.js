@@ -778,10 +778,14 @@ export function createWorld(env) {
   }
   const hl = (a) => (selected && selected.kind === 'agent' && selected.id === a.key) || (hovered && hovered.kind === 'agent' && hovered.id === a.key);
 
-  /** Static layers: built once per layout (a sleeping country uses a dimmed copy). */
+  /**
+   * Static layers: one offscreen canvas per country (≤ C.STATIC_MAX px a side, scaled down if the
+   * city is bigger), rebuilt only when its signature changes (geoSig); a sleeping country uses a
+   * dimmed copy of the same size. Always drawn stretched to city.w × city.h.
+   */
   function layerOf(K) {
-    if (!K.staticLayer) { K.staticLayer = CA.buildCityStatic(K.city); K.sleepLayer = null; }
-    if (K.sleeping) { if (!K.sleepLayer) K.sleepLayer = CA.dimLayer(K.staticLayer, K.city.w, K.city.h); return K.sleepLayer; }
+    if (!K.staticLayer) { K.staticLayer = CA.buildCityStatic(K.city, C.STATIC_MAX); K.sleepLayer = null; K.layerBuilds = (K.layerBuilds || 0) + 1; }
+    if (K.sleeping) { if (!K.sleepLayer) K.sleepLayer = CA.dimLayer(K.staticLayer); return K.sleepLayer; }
     return K.staticLayer;
   }
 
@@ -867,7 +871,7 @@ export function createWorld(env) {
       if (!K.city || !K.wc || !countryInView(K, 24)) continue;
       const ox = K.wc.x - ix, oy = K.wc.y - iy;
       bctx.setTransform(1, 0, 0, 1, 0, 0);
-      bctx.drawImage(layerOf(K), ox, oy);
+      bctx.drawImage(layerOf(K), ox, oy, K.city.w, K.city.h);
       const tint = K.amb && !K.sleeping ? CA.skyTint(K.amb.sky.night) : null;
       if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox, oy, K.city.w, K.city.h); }
       bctx.setTransform(1, 0, 0, 1, ox, oy);
@@ -1393,11 +1397,14 @@ export function createWorld(env) {
     const nowMs = now(), nowP = performance.now();
     refreshWorld(nowMs);
     for (const K of countries.values()) {
-      syncCountry(K, nowMs, nowP);
-      // off screen: the crowd steps at 4 Hz (sleeping countries do no pathing at all)
+      // on screen: every frame. Off screen (or under the btop view): sync + step at 4 Hz with the
+      // time gathered since (sleeping countries do no pathing at all, see syncSleeping).
       K.acc += dt;
-      const onScreen = drawing && cam && countryInView(K, 64);
-      if (onScreen || K.acc >= OFFSCREEN_STEP) { stepCountry(K, K.acc, nowP); K.acc = 0; }
+      const onScreen = !!(drawing && cam && countryInView(K, 64));
+      if (onScreen || K.acc >= OFFSCREEN_STEP || !K.synced) {
+        syncCountry(K, nowMs, nowP); K.synced = true;
+        stepCountry(K, K.acc, nowP); K.acc = 0; K.steps = (K.steps || 0) + 1;
+      }
     }
     syncMessengers(nowMs, nowP);
     return { nowMs, nowP };

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { STATIONS, ROCKET_TRIGGERS, TEST_TRIGGERS, bashStation, stationFor, talkInfo, normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
-import { buildLegend } from '../lib/legend.mjs';
+import { buildLegend, buildCityLegend } from '../lib/legend.mjs';
 import { I18N } from '../public/i18n.js';
 import { createState, applyEvent } from '../lib/state.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
@@ -19,8 +19,10 @@ test('guide is generated from the mapping and fully translated', () => {
   const ids = legend.map((e) => e.id);
   for (const st of STATIONS) assert.ok(ids.includes(st), `station ${st} missing from guide`);
   for (const lang of Object.keys(I18N)) {
-    for (const e of legend) {
-      const [name, meaning] = I18N[lang].legend[e.id] || [];
+    // the Guide lists the city legend (one blended world, no lab theme strings left)
+    assert.equal(I18N[lang].legend, undefined, 'no lab legend strings');
+    for (const e of buildCityLegend()) {
+      const [name, meaning] = I18N[lang].city.legend[e.id] || [];
       assert.ok(name && meaning, `${lang} text missing for ${e.id}`);
     }
     for (const st of STATIONS) assert.ok(I18N[lang].station[st], `${lang} station verb for ${st}`);
@@ -72,7 +74,7 @@ test('MCP tools go to the pneumatic tube; failures are kept for the red light', 
   const tube = buildLegend().find((e) => e.id === 'tube');
   assert.ok(tube.tools.includes('mcp__*') && tube.tools.includes('UserPromptSubmit'));
   assert.deepEqual(Object.keys(I18N), ['en'], 'English-only UI');
-  assert.match(I18N.en.legend.tube[0], /Pneumatic tube/);
+  assert.match(I18N.en.city.legend.teleport[0], /Teleport hub/);
 });
 
 test('UI strings are English only (no Thai text in the UI files)', async () => {
