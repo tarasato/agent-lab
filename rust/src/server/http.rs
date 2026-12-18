@@ -3,13 +3,14 @@
 //! limit measured in UTF-16 units → socket destroyed), 405 for any other non-GET, /stream,
 //! /api/state, SHARED lib files, then public/ static files.
 
-use super::lab::LabHandle;
+use super::lab::{Cmd, LabHandle};
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::{Request, Response, StatusCode};
+use hyper::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 pub type Body = BoxBody<Bytes, Infallible>;
@@ -40,14 +41,25 @@ pub fn mime_for(path: &Path) -> &'static str {
 
 /// `hostAllowed(req)`: strip a trailing `:\d+`, lowercase; localhost / 127.0.0.1 / [::1] (always true with --lan).
 pub fn host_allowed(host: Option<&str>, lan: bool) -> bool {
-    let _ = host;
-    lan
+    if lan {
+        return true;
+    }
+    let h = host.unwrap_or("");
+    let digits = h.trim_end_matches(|c: char| c.is_ascii_digit());
+    let h = match digits.strip_suffix(':') {
+        Some(rest) if digits.len() < h.len() => rest,
+        _ => h,
+    };
+    let h = h.to_lowercase();
+    h == "localhost" || h == "127.0.0.1" || h == "[::1]"
 }
 
 /// Peer is 127.0.0.1, ::1 or ::ffff:127.0.0.1.
 pub fn is_loopback_peer(ip: IpAddr) -> bool {
-    let _ = ip;
-    false
+    match ip {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST || v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST),
+    }
 }
 
 /// Where a GET path resolves (`/` → `/index.html`; query already stripped; no percent-decoding).
@@ -59,10 +71,100 @@ pub enum StaticTarget {
     Forbidden,
 }
 
+fn is_single_dot(s: &str) -> bool {
+    s == "." || s.eq_ignore_ascii_case("%2e")
+}
+
+fn is_double_dot(s: &str) -> bool {
+    matches!(s.to_ascii_lowercase().as_str(), ".." | ".%2e" | "%2e." | "%2e%2e")
+}
+
+/// WHATWG path percent-encode set (C0 controls, space, `"#<>?\`{}`, DEL and non-ASCII).
+fn encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b <= 0x20 || b >= 0x7f || matches!(b, b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}') {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// `new URL(target, 'http://x').pathname` for a request-target's path: `\` counts as `/`,
+/// `.` / `..` segments (also `%2e` forms) are resolved, nothing is percent-decoded, and a
+/// leading `//host` (scheme-relative) is dropped.
+pub fn whatwg_pathname(raw: &str) -> String {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let mut rest = raw;
+    let mut chars = rest.chars();
+    if chars.next().is_some_and(is_sep) && chars.next().is_some_and(is_sep) {
+        // scheme-relative: skip the authority
+        let after = &rest[2..];
+        rest = match after.find(is_sep) {
+            Some(i) => &after[i..],
+            None => "",
+        };
+    }
+    let rest = rest.strip_prefix(is_sep).unwrap_or(rest);
+    let parts: Vec<&str> = rest.split(is_sep).collect();
+    let mut out: Vec<String> = Vec::new();
+    let n = parts.len();
+    for (i, seg) in parts.iter().enumerate() {
+        let last = i + 1 == n;
+        if is_double_dot(seg) {
+            out.pop();
+            if last {
+                out.push(String::new());
+            }
+        } else if is_single_dot(seg) {
+            if last {
+                out.push(String::new());
+            }
+        } else {
+            out.push(encode_segment(seg));
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// Pathname of a request URI (origin-form or absolute-form), as `new URL(req.url, 'http://x')`.
+pub fn pathname_of(uri: &Uri) -> String {
+    whatwg_pathname(uri.path())
+}
+
 /// SHARED whitelist → `<root>/lib/x.mjs`, else `<root>/public` + WHATWG-normalised pathname.
 pub fn resolve_static(root: &Path, pathname: &str) -> StaticTarget {
-    let _ = pathname;
-    StaticTarget::File(root.join("public").join("index.html"))
+    let rel = if pathname == "/" { "/index.html" } else { pathname };
+    if super::SHARED.contains(&rel) {
+        return StaticTarget::File(root.join(rel.trim_start_matches('/')));
+    }
+    // path.join(ROOT, 'public', path.normalize(rel).replace(/^([/\\])+/, ''))
+    let base = root.join("public");
+    let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rel.split(is_sep) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            s => stack.push(s),
+        }
+    }
+    let mut file = base.clone();
+    for s in &stack {
+        file.push(s);
+    }
+    // path.normalize keeps a trailing slash: '/index.html/' must fail to read (ENOTDIR), as in Node
+    if !stack.is_empty() && rel.ends_with(is_sep) {
+        file.as_mut_os_string().push(std::path::MAIN_SEPARATOR_STR);
+    }
+    if !file.starts_with(&base) || file.components().count() < base.components().count() {
+        return StaticTarget::Forbidden;
+    }
+    StaticTarget::File(file)
 }
 
 /// Empty / text response helper.
@@ -72,6 +174,17 @@ pub fn simple(status: StatusCode, body: &'static str) -> Response<Body> {
     r
 }
 
+fn with_type(status: StatusCode, ctype: &'static str, body: Bytes) -> Response<Body> {
+    let mut r = Response::new(Full::new(body).boxed());
+    *r.status_mut() = status;
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(ctype));
+    r
+}
+
+fn header_str<B>(req: &Request<B>, name: hyper::header::HeaderName) -> Option<String> {
+    req.headers().get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+}
+
 /// One request. `Err(DestroySocket)` = close the socket without a response (body over the limit).
 pub async fn handle(
     req: Request<Incoming>,
@@ -79,11 +192,81 @@ pub async fn handle(
     lab: LabHandle,
     opts: &HttpOpts,
 ) -> Result<Response<Body>, DestroySocket> {
-    let _ = (req, peer, lab, opts);
-    Ok(simple(StatusCode::NOT_FOUND, "not found"))
+    if !host_allowed(header_str(&req, HOST).as_deref(), opts.lan) {
+        return Ok(simple(StatusCode::FORBIDDEN, "forbidden host"));
+    }
+    let pathname = pathname_of(req.uri());
+
+    if req.method() == Method::POST && (pathname == "/hook" || pathname == "/statusline") {
+        // Only local processes (the hook script) may post. Browsers are refused (no CORS, Origin check).
+        let origin = header_str(&req, ORIGIN).is_some_and(|o| !o.is_empty());
+        let json_ct =
+            header_str(&req, CONTENT_TYPE).unwrap_or_default().to_ascii_lowercase().contains("application/json");
+        if !is_loopback_peer(peer.ip()) || origin || !json_ct {
+            return Ok(simple(StatusCode::FORBIDDEN, ""));
+        }
+        let mut body = req.into_body();
+        let mut text = String::new();
+        let mut units = 0usize;
+        while let Some(f) = body.frame().await {
+            let Ok(f) = f else { return Err(DestroySocket) }; // aborted request: no 'end', no response
+            if let Ok(d) = f.into_data() {
+                // Node: `body += chunk` (each chunk decoded on its own)
+                let s = String::from_utf8_lossy(&d);
+                units += crate::js::utf16_len(&s);
+                text.push_str(&s);
+                if units > BODY_LIMIT {
+                    return Err(DestroySocket);
+                }
+            }
+        }
+        let Ok(j) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Ok(simple(StatusCode::BAD_REQUEST, ""));
+        };
+        lab.send(if pathname == "/statusline" { Cmd::Statusline(j) } else { Cmd::Hook(j) });
+        return Ok(simple(StatusCode::NO_CONTENT, ""));
+    }
+
+    if req.method() != Method::GET {
+        return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
+    }
+
+    if pathname == "/stream" {
+        let Some((id, mut sse)) = lab.subscribe().await else {
+            return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));
+        };
+        let l = lab.clone();
+        sse.on_drop(move || l.send(Cmd::Unsubscribe(id)));
+        let mut r = Response::new(sse.boxed());
+        let h = r.headers_mut();
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        h.insert(hyper::header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        h.insert("x-accel-buffering", HeaderValue::from_static("no"));
+        return Ok(r);
+    }
+
+    if pathname == "/api/state" {
+        let Some(hello) = lab.hello().await else {
+            return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));
+        };
+        return Ok(with_type(StatusCode::OK, "application/json", Bytes::from(crate::js::stringify(&hello))));
+    }
+
+    match resolve_static(&opts.root, &pathname) {
+        StaticTarget::Forbidden => Ok(simple(StatusCode::FORBIDDEN, "")),
+        StaticTarget::File(file) => match tokio::fs::read(&file).await {
+            Err(_) => Ok(simple(StatusCode::NOT_FOUND, "not found")),
+            Ok(buf) => {
+                let mut r = with_type(StatusCode::OK, mime_for(&file), Bytes::from(buf));
+                r.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                Ok(r)
+            }
+        },
+    }
 }
 
-/// Bind (127.0.0.1, or 0.0.0.0 with --lan) and serve until the task is dropped.
+/// Bind (127.0.0.1, or 0.0.0.0 with --lan) and serve until the lab is closed.
 /// Returns once the listener is bound (the accept loop runs on a spawned task).
 pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr> {
     use hyper::server::conn::http1;
@@ -93,7 +276,11 @@ pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr
     let addr = listener.local_addr()?;
     tokio::spawn(async move {
         loop {
-            let Ok((stream, peer)) = listener.accept().await else { continue };
+            let accepted = tokio::select! {
+                a = listener.accept() => a,
+                _ = lab.closed() => break, // server.close(): stop accepting
+            };
+            let Ok((stream, peer)) = accepted else { continue };
             let lab = lab.clone();
             let opts = opts.clone();
             tokio::spawn(async move {
@@ -120,3 +307,89 @@ impl std::fmt::Display for DestroySocket {
 }
 
 impl std::error::Error for DestroySocket {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_check() {
+        for ok in ["localhost", "LOCALHOST:6767", "127.0.0.1:1", "[::1]", "[::1]:6767", "LocalHost"] {
+            assert!(host_allowed(Some(ok), false), "{ok}");
+        }
+        for bad in
+            ["evil.com", "localhost:", "localhost:x", "localhost.evil", "", "127.0.0.2", "::1", "localhost:80:80"]
+        {
+            assert!(!host_allowed(Some(bad), false), "{bad}");
+        }
+        assert!(!host_allowed(None, false));
+        assert!(host_allowed(Some("evil.com"), true), "--lan skips the check");
+        assert!(host_allowed(None, true));
+    }
+
+    #[test]
+    fn loopback_peers() {
+        assert!(is_loopback_peer("127.0.0.1".parse().unwrap()));
+        assert!(is_loopback_peer("::1".parse().unwrap()));
+        assert!(is_loopback_peer("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_loopback_peer("127.0.0.2".parse().unwrap()));
+        assert!(!is_loopback_peer("192.168.1.5".parse().unwrap()));
+        assert!(!is_loopback_peer("::ffff:192.168.1.5".parse().unwrap()));
+    }
+
+    #[test]
+    fn pathname_matches_whatwg() {
+        // expected values from Node: new URL(p, 'http://x').pathname
+        let cases = [
+            ("/..", "/"),
+            ("/../server.mjs", "/server.mjs"),
+            ("/%2e%2e/server.mjs", "/server.mjs"),
+            ("/%2E%2e/x", "/x"),
+            ("/.%2e/x", "/x"),
+            ("/a/./b/../c", "/a/c"),
+            ("/a/..", "/"),
+            ("/a/.", "/a/"),
+            ("//evil/x", "/x"),
+            ("/\\..\\x", "/x"),
+            ("/a b", "/a%20b"),
+            ("/lib/../lib/state.mjs", "/lib/state.mjs"),
+            ("/%2e", "/"),
+            ("/x/%2e%2e/", "/"),
+            ("/", "/"),
+            ("/%2e%2e%2fx", "/%2e%2e%2fx"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(whatwg_pathname(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn static_targets() {
+        let root = Path::new("/r");
+        assert_eq!(resolve_static(root, "/"), StaticTarget::File(root.join("public").join("index.html")));
+        assert_eq!(resolve_static(root, "/lib/state.mjs"), StaticTarget::File(root.join("lib").join("state.mjs")));
+        assert_eq!(
+            resolve_static(root, "/lib/other.mjs"),
+            StaticTarget::File(root.join("public").join("lib").join("other.mjs"))
+        );
+        // path.normalize of an absolute path cannot climb above it
+        assert_eq!(
+            resolve_static(root, "/../../etc/passwd"),
+            StaticTarget::File(root.join("public").join("etc").join("passwd"))
+        );
+        let StaticTarget::File(f) = resolve_static(root, "/index.html/") else { panic!() };
+        assert!(f.to_string_lossy().ends_with("index.html/"));
+        #[cfg(windows)]
+        assert_eq!(resolve_static(root, "/C:/x"), StaticTarget::Forbidden);
+    }
+
+    #[test]
+    fn mime_table() {
+        assert_eq!(mime_for(Path::new("a.html")), "text/html; charset=utf-8");
+        assert_eq!(mime_for(Path::new("a.mjs")), "text/javascript; charset=utf-8");
+        assert_eq!(mime_for(Path::new("a.ico")), "image/x-icon");
+        assert_eq!(mime_for(Path::new("a.HTML")), "application/octet-stream");
+        assert_eq!(mime_for(Path::new("a.txt")), "application/octet-stream");
+        assert_eq!(mime_for(Path::new(".bashrc")), "application/octet-stream");
+    }
+}
