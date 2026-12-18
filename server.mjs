@@ -45,7 +45,8 @@ export function createLabServer(opts) {
   const AGENT_IDLE_MS = opts.agentIdleMs || 20 * 60 * 1000;
   const sidRoot = new Map(); // sid → Claude Code pid (learnt from hook posts, Linux only)
   const sysEvery = opts.sysEveryMs || 1000;
-  const sampler = opts.sysmon === false ? null : createSampler({ sidRoot, getAgents: () => labAgents(state) });
+  const procRoot = opts.procRoot || '/proc'; // fixture roots for tests
+  const sampler = opts.sysmon === false ? null : createSampler({ sidRoot, procRoot, sysRoot: opts.sysRoot, getAgents: () => labAgents(state) });
   let sysTimer = null;
   let lastSys = null;
   const modes = [];
@@ -100,8 +101,8 @@ export function createLabServer(opts) {
   }
   function learnRoot(sid, ppid) {
     if (!sampler || !sampler.linux || !Number.isInteger(ppid) || ppid <= 1) return;
-    if (sidRoot.has(sid) && fs.existsSync('/proc/' + sidRoot.get(sid))) return; // a resumed session gets a new pid
-    const root = claudeAncestor(ppid);
+    if (sidRoot.has(sid) && fs.existsSync(path.join(procRoot, String(sidRoot.get(sid))))) return; // a resumed session gets a new pid
+    const root = claudeAncestor(ppid, procRoot);
     if (root) { sidRoot.set(sid, root); if (sidRoot.size > 64) sidRoot.delete(sidRoot.keys().next().value); }
   }
 
@@ -193,7 +194,7 @@ export function createLabServer(opts) {
   const stoppers = [];
 
   return {
-    server, state, publish, modes, sweep, transcripts, sidRoot,
+    server, state, publish, modes, sweep, transcripts, sidRoot, sampler,
     sysActive: () => !!sysTimer,
     listen() {
       return new Promise((resolve, reject) => {

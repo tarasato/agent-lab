@@ -69,3 +69,14 @@ test('big teams: 60 concurrent agents are all kept; phase / batch are stored onc
   applyEvent(s, { sid: 's1', aid: 'w0', type: 'tool_start', tool: 'Read', station: 'microscope', phase: 'Other', ts: 2000 });
   assert.equal(s.sessions.s1.agents.w0.phase, 'Implement', 'first phase wins');
 });
+
+test('toolAt moves on every tool call, since only when the activity changes', () => {
+  const s = run([
+    { type: 'tool_start', aid: 'a1', tool: 'Bash', station: 'centrifuge', summary: 'npm test', ts: 1000 },
+    { type: 'tool_end', aid: 'a1', tool: 'Bash', station: 'centrifuge', ok: true, ts: 5000 },
+    { type: 'tool_start', aid: 'a1', tool: 'Bash', station: 'centrifuge', summary: 'npm test', ts: 9000 },
+  ]);
+  const a = s.sessions.s1.agents.a1;
+  assert.equal(a.since, 1000, 'same command again: the activity did not change');
+  assert.equal(a.toolAt, 9000, 'but the tool call time did (the process linker needs it)');
+});
