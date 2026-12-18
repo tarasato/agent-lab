@@ -5,6 +5,7 @@ export const I18N = {
     head: 'Lab Head', researcher: 'Researcher',
     agents: 'Lab crew', feed: 'Event log', session: 'Session', auto: 'Auto (latest)',
     connected: 'Connected', disconnected: 'Disconnected — retrying', mode: 'Mode',
+    reconnecting: 'Reconnecting to the lab server…', rebuilding: 'Rebuilding', rebuildingLong: 'Server restarted — rebuilding the lab (showing the last known state)',
     modes: { hooks: 'live hooks', tail: 'transcript tail', demo: 'demo' },
     empty: 'No events yet — start Claude Code or run npm run demo',
     tools: 'Tools', tokens: 'Tokens', ctx: 'context', out: 'output', elapsed: 'Time', more: 'queued',
