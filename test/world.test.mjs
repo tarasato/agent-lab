@@ -1,0 +1,185 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
+import { sanitizeEvent } from '../lib/mapping.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES } from '../lib/world.mjs';
+import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
+
+const T0 = 1_700_000_000_000;
+const ev = (o) => sanitizeEvent({ ts: T0, aid: 'main', ...o });
+
+function stateWith(n, { agents = 0 } = {}) {
+  const st = createState();
+  for (let i = 0; i < n; i++) {
+    const sid = `s${String(i).padStart(2, '0')}`;
+    applyEvent(st, ev({ ts: T0 + i * 1000, sid, type: 'session' }));
+    applyEvent(st, ev({ ts: T0 + i * 1000, sid, type: 'country', name: `Land ${i}`, key: `k${i}` }));
+    for (let a = 0; a < agents * (i % 3); a++) applyEvent(st, ev({ ts: T0 + i * 1000 + a, sid, aid: `ag${i}x${a}`, type: 'agent_start' }));
+  }
+  return st;
+}
+
+const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+test('world: packing has no overlaps, keeps the sea and aims at 16:9', () => {
+  for (const [n, agents] of [[1, 0], [3, 0], [6, 0], [12, 0], [5, 14], [12, 30]]) {
+    const st = stateWith(n, { agents });
+    const w = buildWorld(countries(st, T0));
+    assert.equal(w.countries.length, n);
+    for (let i = 0; i < n; i++) {
+      const a = w.countries[i];
+      assert.ok(a.x >= SEA && a.y >= SEA && a.x + a.w <= w.w - SEA + 1e-9 && a.y + a.h <= w.h - SEA + 1e-9, `country ${i} inside the world`);
+      for (let j = i + 1; j < n; j++) {
+        const b = w.countries[j];
+        // grow one by the sea: coasts are at least SEA apart
+        assert.ok(!overlap({ x: a.x - SEA + 1, y: a.y - SEA + 1, w: a.w + 2 * SEA - 2, h: a.h + 2 * SEA - 2 }, b), `${n}: ${i} and ${j} too close`);
+      }
+      // harbour: middle of the south coast of its land
+      const land = a.city.land;
+      assert.deepEqual(a.harbour, { x: a.x + land.x + land.w / 2, y: a.y + land.y + land.h });
+    }
+    if (n >= 3) {
+      const r = w.w / w.h;
+      assert.ok(r > (16 / 9) / 1.6 && r < (16 / 9) * 1.6, `${n} countries: aspect ${r.toFixed(2)}`);
+    }
+  }
+});
+
+test('world: shelfPack picks the row width closest to the aspect', () => {
+  const sizes = Array.from({ length: 9 }, () => ({ w: 400, h: 225 }));
+  const p = shelfPack(sizes, { sea: 0 });
+  assert.equal(p.w / p.h, 16 / 9); // 3 × 3 of 16:9 boxes is exactly 16:9
+  assert.deepEqual(shelfPack([], {}).pos, []);
+});
+
+test('world: stable order by startedAt and stable, distinct-neighbour colours', () => {
+  const st = stateWith(8);
+  const c1 = countries(st, T0);
+  assert.deepEqual(c1.map((c) => c.sid), Object.keys(st.sessions).sort());
+  // later activity does not reorder
+  applyEvent(st, ev({ ts: T0 + 99_000, sid: 's00', type: 'prompt' }));
+  const c2 = countries(st, T0 + 99_000);
+  assert.deepEqual(c2.map((c) => c.sid), c1.map((c) => c.sid));
+  assert.deepEqual(c2.map((c) => c.color), c1.map((c) => c.color));
+  for (let i = 0; i < c1.length; i++) {
+    assert.ok(COUNTRY_COLORS.includes(c1[i].color));
+    if (i > 0) assert.notEqual(c1[i].color, c1[i - 1].color);
+    if (i > 1) assert.notEqual(c1[i].color, c1[i - 2].color);
+    assert.ok(['h', 'v', 'd'].includes(c1[i].flag.pattern));
+    assert.equal(c1[i].flag.bands.length, 3);
+    assert.ok(RUNES.includes(c1[i].flag.rune));
+  }
+  assert.equal(COUNTRY_COLORS.length, 8);
+  // same key → same colour and flag in another world
+  const solo = createState();
+  applyEvent(solo, ev({ sid: 'z', type: 'session' }));
+  applyEvent(solo, ev({ sid: 'z', type: 'country', name: 'Land 0', key: 'k0' }));
+  const z = countries(solo, T0)[0];
+  assert.equal(z.color, c1[0].color);
+  assert.deepEqual(z.flag, c1[0].flag);
+  assert.equal(z.name, 'Land 0');
+});
+
+test('world: sleeping after 10 quiet minutes or when ended, never while an agent works', () => {
+  const st = createState();
+  applyEvent(st, ev({ sid: 'q', type: 'session' }));
+  const s = st.sessions.q;
+  assert.equal(isSleeping(s, T0 + SLEEP_MS), false);
+  assert.equal(isSleeping(s, T0 + SLEEP_MS + 1), true);
+  applyEvent(st, ev({ sid: 'q', aid: 'r1', type: 'agent_start' }));
+  assert.equal(isSleeping(s, T0 + SLEEP_MS + 1), false, 'a working agent keeps it awake');
+  applyEvent(st, ev({ sid: 'q', aid: 'r1', type: 'agent_stop' }));
+  assert.equal(isSleeping(s, T0 + 1000), false);
+  applyEvent(st, ev({ sid: 'q', type: 'session_end' }));
+  assert.equal(isSleeping(s, T0 + 1000), true, 'ended');
+  assert.equal(countries(st, T0 + 1000)[0].sleeping, true);
+});
+
+test('world: signature changes with the city layout or the repo list only', () => {
+  const st = stateWith(2);
+  const sig = worldSignature(countries(st, T0));
+  applyEvent(st, ev({ ts: T0 + 5000, sid: 's00', type: 'prompt' }));
+  assert.equal(worldSignature(countries(st, T0 + 9e6)), sig, 'activity / sleep do not rebuild');
+  applyEvent(st, ev({ ts: T0 + 6000, sid: 's00', type: 'repo', repo: { key: 'r1', name: 'app', branch: 'main', kind: 'repo' } }));
+  const sig2 = worldSignature(countries(st, T0));
+  assert.notEqual(sig2, sig);
+  for (let i = 0; i < 3; i++) applyEvent(st, ev({ ts: T0 + 7000 + i, sid: 's01', aid: `x${i}`, type: 'agent_start' }));
+  assert.notEqual(worldSignature(countries(st, T0)), sig2);
+  assert.equal(buildWorld(countries(st, T0)).signature, worldSignature(countries(st, T0)));
+});
+
+test('state: country + xmsg events are whitelisted, keep no paths, never wake a session', () => {
+  assert.equal(sanitizeEvent({ type: 'country', sid: 's', name: 'x', key: '/home/me' }), null, 'key must be an id, not a path');
+  const c = sanitizeEvent({ type: 'country', sid: 's', name: 'Long name '.repeat(6), key: 'p0123', cwd: '/home/me/app', message: 'hi' });
+  assert.equal(c.name.length, 32);
+  assert.equal(c.cwd, undefined);
+  assert.equal(c.message, undefined);
+  assert.equal(sanitizeEvent({ type: 'xmsg', sid: 's', k: 'k1', toSid: 't', kind: 'telepathy' }), null);
+  assert.equal(sanitizeEvent({ type: 'xmsg', sid: 's', k: 'k1', toSid: '../x', kind: 'xsession' }), null);
+  assert.equal(sanitizeEvent({ type: 'xmsg', sid: 's', k: 'x'.repeat(81), toSid: 't', kind: 'xsession' }), null);
+  const x = sanitizeEvent({ type: 'xmsg', sid: 's', k: 'toolu_1', toSid: 't', toAid: 'bad aid!', kind: 'xsession', body: 'secret', summary: 'x', _xto: 'y' });
+  assert.deepEqual(Object.keys(x).sort(), ['aid', 'k', 'kind', 'sid', 'toAid', 'toSid', 'ts', 'type']);
+  assert.equal(x.toAid, 'main');
+
+  const st = createState();
+  applyEvent(st, ev({ sid: 'a', type: 'session' }));
+  applyEvent(st, ev({ ts: T0 + 60_000, sid: 'a', type: 'country', name: 'Aurora', key: 'ka' }));
+  applyEvent(st, ev({ ts: T0 + 60_000, sid: 'nobody', type: 'country', name: 'Ghost', key: 'kg' }));
+  assert.deepEqual(st.sessions.a.country, { name: 'Aurora', key: 'ka' });
+  assert.equal(st.sessions.nobody, undefined, 'a country event never creates a session');
+  applyEvent(st, ev({ ts: T0 + 61_000, sid: 'b', type: 'xmsg', k: 'm1', toSid: 'a', kind: 'xsession' }));
+  assert.equal(st.sessions.a.lastAt, T0, 'neither event wakes the session');
+  assert.equal(st.sessions.b, undefined);
+  assert.equal(st.links.length, 1);
+  assert.deepEqual(st.links[0], { k: 'm1', from: { sid: 'b', aid: 'main' }, to: { sid: 'a', aid: 'main' }, kind: 'xsession', at: T0 + 61_000 });
+  assert.deepEqual(snapshot(st).links, st.links);
+});
+
+test('state: links dedupe by k, cap at 40, prune after 2 minutes, same-session hand-back = talk report', () => {
+  const st = createState();
+  applyEvent(st, ev({ sid: 'a', type: 'session' }));
+  applyEvent(st, ev({ sid: 'a', aid: 'r1', type: 'agent_start' }));
+  for (let i = 0; i < 50; i++) applyEvent(st, ev({ ts: T0 + i, sid: 'a', type: 'xmsg', k: `k${i % 45}`, toSid: 'b', kind: 'xsession' }));
+  assert.equal(st.links.length, LINKS_MAX);
+  assert.equal(new Set(st.links.map((l) => l.k)).size, LINKS_MAX);
+  // the receiver's inbound record of the same message is not a second messenger
+  applyEvent(st, ev({ ts: T0 + 100, sid: 'a', type: 'xmsg', k: 'in:u1', toSid: 'b', kind: 'xsession' }));
+  assert.ok(!st.links.some((l) => l.k === 'in:u1'));
+  // 2 minutes later the old ones are gone
+  applyEvent(st, ev({ ts: T0 + 3 * 60_000, sid: 'a', aid: 'r1', type: 'xmsg', k: 'hb', toSid: 'a', toAid: 'main', kind: 'handback' }));
+  assert.deepEqual(st.links.map((l) => l.k), ['hb']);
+  assert.deepEqual(st.sessions.a.talk, { from: 'r1', to: 'main', kind: 'report', at: T0 + 3 * 60_000 });
+  // an in-session SendMessage also leaves a link (a walk inside the country)
+  applyEvent(st, ev({ ts: T0 + 3 * 60_000 + 5, sid: 'a', type: 'tool_start', tool: 'SendMessage', toolUseId: 'tu9', talkTo: 'r1', talkKind: 'task' }));
+  assert.deepEqual(st.links.at(-1), { k: 'tu9', from: { sid: 'a', aid: 'main' }, to: { sid: 'a', aid: 'r1' }, kind: 'send', at: T0 + 3 * 60_000 + 5 });
+});
+
+test('demo world: 3 countries, one asleep, messages across the sea', () => {
+  const st = createState();
+  const now = T0 + 30_000;
+  const script = worldScript();
+  assert.deepEqual(worldScript(), script, 'deterministic');
+  for (const [sec, sid, aid, type, extra] of script) {
+    const { old, ...rest } = extra;
+    const e = sanitizeEvent({ ts: (old ? T0 - 15 * 60_000 : T0) + sec * 1000, sid, aid, type, ...rest });
+    assert.ok(e, `${type} passes sanitizeEvent`);
+    applyEvent(st, e);
+  }
+  const cs = countries(st, now);
+  assert.equal(cs.length, 3);
+  assert.deepEqual(cs.map((c) => c.name).sort(), ['Aurora', 'Brimstone', 'Cinder']);
+  assert.deepEqual(cs.filter((c) => c.sleeping).map((c) => c.sid), [WORLD_SIDS.c]);
+  const cross = st.links.filter((l) => l.from.sid !== l.to.sid);
+  assert.ok(cross.length >= 3);
+  assert.ok(cross.some((l) => l.to.sid === WORLD_SIDS.c), 'a message reaches the sleeping country');
+  assert.ok(cross.some((l) => l.kind === 'handback'));
+  assert.ok(st.links.some((l) => l.from.sid === l.to.sid), 'and one stays inside a country');
+  const w = buildWorld(cs);
+  assert.equal(w.countries.length, 3);
+});
+
+test('parseArgs: --demo=world', async () => {
+  const { parseArgs } = await import('../server.mjs');
+  assert.equal(parseArgs(['--demo=world']).demo, 'world');
+  assert.equal(parseArgs(['--demo', 'world']).demo, 'world');
+});
