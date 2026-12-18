@@ -12,8 +12,24 @@ use tokio::sync::{mpsc, Mutex};
 
 type SharedSender = Arc<Mutex<IpcSender>>;
 
-#[tokio::main]
-async fn main() {
+/// One worker thread by default: the lab is one actor (like Node's single loop), and with a worker
+/// per core every hook post and SSE frame hops threads. Measured with scripts/bench.mjs (burst60,
+/// 12 cores): same throughput at about 0.4x the CPU and less RSS. `TOKIO_WORKER_THREADS` overrides.
+fn main() {
+    let mut rt = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        rt.worker_threads(1);
+    }
+    match rt.enable_all().build() {
+        Ok(rt) => rt.block_on(run()),
+        Err(e) => {
+            eprintln!("agent-lab: cannot start the async runtime: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let port_env = std::env::var("AGENT_LAB_PORT").ok();
     let opts = match cli::parse_args(&argv, port_env.as_deref(), agent_lab::transcript::default_projects_root()) {
