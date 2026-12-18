@@ -1,7 +1,7 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
-import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel } from '/lib/layout.mjs';
+import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
@@ -634,7 +634,16 @@ function drawOverlay(t, nowMs) {
     }
   }
 
-  if (lab.queued) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${lab.queued} ${T.more}`, DOOR.x * k, 18 * k); }
+  if (lab.queued) {
+    // "+N queued" on a dark pill above the exit sign (top of the door frame at y 15), never on the sign
+    const qfs = Math.max(Math.round(9 * dpr), Math.round(k * 3));
+    c.font = font(qfs, 700);
+    const qt = `+${lab.queued} ${T.more}`;
+    const qw = c.measureText(qt).width + qfs * 0.8, qh = qfs * 1.3;
+    const qx = Math.max(2, 4 * k), qy = Math.max(2, 15 * k - qh - k);
+    roundRect(c, qx, qy, qw, qh, qfs * 0.3, 'rgba(8,11,24,0.88)', PAL.amber);
+    c.fillStyle = PAL.amber; c.textAlign = 'left'; c.fillText(qt, qx + qfs * 0.4, qy + qh / 2); c.textAlign = 'center';
+  }
 
   const sesG = state.sessions[focusId()];
   if (sesG && frameGroups.length) {
@@ -658,7 +667,7 @@ function drawOverlay(t, nowMs) {
       const total = g.members.filter((id) => sesG.agents[id]).length;
       c.font = font(pfs, 800);
       const maxW = (b.x1 - b.x0 + 40) * k - pfs;
-      const txt = clip(c, `${g.label.toUpperCase()} · ${done}/${total}`, maxW);
+      const txt = plaqueText(g.label.toUpperCase(), `${done}/${total}`, (x) => c.measureText(x).width, maxW);
       const w = c.measureText(txt).width + pfs;
       const cx = ((b.x0 + b.x1) / 2) * k, cy = (ROW0_Y + 1) * k;
       roundRect(c, cx - w / 2, cy - pfs * 0.65, w, pfs * 1.3, pfs * 0.3, 'rgba(8,11,24,0.88)', g.color);
