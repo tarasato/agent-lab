@@ -20,6 +20,8 @@ test('groupAgents: one group per workflow batch + phase', () => {
   assert.deepEqual(g.map((x) => [x.key, x.label, x.members]), [['wf_a/Implement', 'Implement', ['i1', 'i2']], ['wf_a/Review', 'Review', ['r1']], ['wf_b/Implement', 'Implement', ['i3']]]);
   assert.ok(g.every((x) => PHASE_COLORS.includes(x.color)));
   assert.equal(g[0].color, g[2].color, 'same phase name, same colour');
+  const four = groupAgents(ses(['Implement', 'Review', 'Fix', 'Verify'].map((phase, i) => ({ id: 'p' + i, startedAt: i, phase, batch: 'wf' }))));
+  assert.equal(new Set(four.map((x) => x.color)).size, 4, 'different phases get different colours');
 });
 
 test('groupAgents: parallel spawns within 3 s cluster; mixed types → no label; < 3 → no group', () => {
