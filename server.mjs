@@ -36,7 +36,7 @@ export function parseArgs(argv) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs']);
 const MAX_SESSIONS = 12;
 const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
 
