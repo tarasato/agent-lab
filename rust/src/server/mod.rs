@@ -21,4 +21,7 @@ pub const SHARED: &[&str] = &[
     "/lib/live.mjs",
     "/lib/ambience.mjs",
     "/lib/sysparse.mjs",
+    "/lib/touch.mjs",
+    "/lib/city.mjs",
+    "/lib/world.mjs",
 ];
