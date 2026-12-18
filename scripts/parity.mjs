@@ -21,6 +21,12 @@
 // results, new workflow runs, growing transcripts) is applied once, before either server runs it.
 // Scenarios 12-13 use a fixture with a main transcript, plain sub-agents and workflow runs
 // (journal.jsonl + workflows/<run>.json), in hook mode (backfill / sync / sweep) and in --tail mode.
+// Scenarios 16-21 (world fixture: real git checkouts made with the git CLI — repo, submodule,
+// linked worktree, detached HEAD — and three sessions in three projects): --demo=world, repo events
+// from hook `paths`, cross-session links (scanner: SendMessage / peer hand-backs / cross-session
+// tags; hook SendMessage / _xto) and countries, the same in --tail mode, the thought log from
+// loopback (paging, cursors, the 64 KB cap, redaction, peers, ids, Host variants) and, with --lan,
+// from the first non-internal IPv4 address (403; skipped when the machine has none).
 // Not covered here: the hook client itself (hooks/agent-lab-hook.mjs is shared JS and stamps events
 // with the real clock; --hook-checks runs it against one server instead).
 // Ports: 6860-6899 only (never 6767). Only the processes started here are stopped.
@@ -30,7 +36,7 @@ import net from 'node:net';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -158,6 +164,143 @@ const wfFs = {
 };
 
 // ---------------------------------------------------------------------------------------------
+// world fixture (scenarios 16-21): git checkouts (repo / submodule / linked worktree / detached
+// HEAD / plain dir) made with the git CLI, and three sessions in three projects with names,
+// cross-session traffic and thought-log material (secrets, long and non-ASCII text, peers)
+
+const SID_A = 'a1a1a1a1-0000-4000-8000-00000000000a';
+const SID_B = 'b2b2b2b2-0000-4000-8000-00000000000b';
+const SID_C = 'c3c3c3c3-0000-4000-8000-00000000000c';
+
+function git(cwd, ...args) {
+  const cfg = ['user.name=parity', 'user.email=parity@example.invalid', 'commit.gpgsign=false', 'init.defaultBranch=main', 'protocol.file.allow=always', 'core.hooksPath=/dev/null', 'advice.detachedHead=false'];
+  const r = spawnSync('git', [...cfg.flatMap((c) => ['-c', c]), ...args], {
+    cwd, encoding: 'utf8',
+    env: { ...process.env, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || r.error || '').toString().trim()}`);
+  return r.stdout.trim();
+}
+
+function gitCheckouts(root) {
+  const g = path.join(root, 'git');
+  const P = { repoA: path.join(g, 'alpha-app'), libB: path.join(g, 'lib-b'), wtA: path.join(g, 'alpha-wt'), repoC: path.join(g, 'gamma'), nogit: path.join(g, 'plain') };
+  for (const d of [P.repoA, P.libB, P.repoC, P.nogit]) fs.mkdirSync(d, { recursive: true });
+  for (const r of [P.libB, P.repoA, P.repoC]) {
+    git(r, 'init', '-q');
+    fs.writeFileSync(path.join(r, 'README.md'), 'x\n');
+    git(r, 'add', '.');
+    git(r, 'commit', '-qm', 'init');
+  }
+  git(P.repoA, 'submodule', 'add', '-q', P.libB, 'lib/b');
+  git(P.repoA, 'commit', '-qm', 'submodule');
+  git(P.repoA, 'worktree', 'add', '-q', '-b', 'feat/wt', P.wtA);
+  git(P.repoC, 'checkout', '-q', '--detach');
+  fs.writeFileSync(path.join(P.nogit, 'f.txt'), 'x\n');
+  P.sub = path.join(P.repoA, 'lib', 'b');
+  return P;
+}
+
+/** Deterministic long text: words, Thai, emoji (surrogate pairs) and secrets mixed in. */
+function longText(n, seed) {
+  const words = ['alpha', 'ข้อมูล', '🙂', 'token=abc123def456ghi789', 'beta', 'การทดสอบ', '👩‍💻', 'sk-ant-api03-ZZZZZZZZZZ', 'gamma\n', 'HKDF_SALT=s3cr3tvalue'];
+  let s = '', i = seed;
+  while (s.length < n) { s += words[i % words.length] + ' '; i = (i * 7 + 3) % 101; }
+  // whole code points only: a lone surrogate in the file is a known difference (Rust reads it as U+FFFD)
+  return /[\ud800-\udbff]$/.test(s.slice(0, n)) ? s.slice(0, n - 1) : s.slice(0, n);
+}
+
+function worldProjects(root, E) {
+  const P = gitCheckouts(root);
+  const projects = path.join(root, 'projects');
+  const dirA = path.join(projects, '-home-u-alpha'), dirB = path.join(projects, '-home-u-beta'), dirC = path.join(projects, '-home-u-gamma-app');
+  for (const d of [dirA, dirB, dirC]) fs.mkdirSync(d, { recursive: true });
+  const usage = { input_tokens: 4, cache_read_input_tokens: 3000, cache_creation_input_tokens: 20, output_tokens: 12 };
+  let n = 0;
+  const t = () => iso(E - 600000 + (n++) * 1000);
+  const asst = (content, extra = {}) => ({ type: 'assistant', timestamp: t(), cwd: P.repoA, gitBranch: 'main', ...extra, message: { id: `am${n}`, model: 'claude-opus-5-5', usage, content } });
+  const user = (content, extra = {}) => ({ type: 'user', timestamp: t(), cwd: P.repoA, uuid: `ua-${n}`, ...extra, message: { role: 'user', content } });
+  const recsA = [
+    { type: 'agent-name', agentName: 'Alpha' },
+    user('please fix the login bug: ใช้ token=abcd1234efgh5678 ด้วย และ password: hunter2hunter2'),
+    user('<channel source="plugin:telegram:telegram" chat_id="1">hello from the phone 👋 AKIAABCDEFGHIJKLMNOP</channel>'),
+    asst([{ type: 'thinking', thinking: 'I should check auth first. DB_PASS=correcthorse and Bearer abcdefghijklmnop123456' }, { type: 'text', text: 'Looking at it. key sk-ant-api03-AAAAAAAAAAAAAAAAAAAA' }, { type: 'tool_use', id: 'tb1', name: 'Bash', input: { command: 'curl -u admin:pa55word -H "Authorization: Bearer abcdefghijklmnop123456" https://user:pw@example.com/x --token=zzz', description: 'call the api' } }]),
+    user([{ type: 'tool_result', tool_use_id: 'tb1', is_error: true, content: '<system-reminder>hidden reminder</system-reminder>failed: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' }]),
+    asst([{ type: 'redacted_thinking', data: 'xx' }, { type: 'thinking', thinking: '' }, { type: 'tool_use', id: 'tr1', name: 'Read', input: { file_path: path.join(P.sub, 'README.md') } }]),
+    user([{ type: 'tool_result', tool_use_id: 'tr1', content: 'x' }]),
+    user('<command-name>/clear</command-name>', { isMeta: true }),
+    user('<task-notification>agent done</task-notification>', { origin: { kind: 'task-notification' } }),
+    user('<agent-message from="Beta Team">done with it</agent-message>', { origin: { kind: 'peer', from: SID_B, name: 'Beta Team', handback: true } }),
+    user('ignored raw', { origin: { kind: 'peer', from: 'helper-x', name: 'helper', body: 'hi there <agent-message from="x">quoted</agent-message> secret=abc' } }),
+    user('ignored raw 2', { origin: { kind: 'peer', name: 'reporter', handback: true, handbackReportText: 'report text with sk-live-abcdefgh12345678' } }),
+    user(`<cross-session-message session="${SID_C}" from="gamma">hello from gamma</cross-session-message>`),
+    user(`quoting <cross-session-message session="${SID_C}"> is not a message`),
+    asst([{ type: 'tool_use', id: 'ts1', name: 'SendMessage', input: { to: 'Beta Team', message: 'please review' } }, { type: 'tool_use', id: 'ts2', name: 'SendMessage', input: { recipient: SID_B.slice(0, 8), message: 'x' } }, { type: 'tool_use', id: 'ts3', name: 'SendMessage', input: { to: 'main', message: 'x' } }]),
+    asst([{ type: 'text', text: longText(70000, 1) }]),
+    asst([{ type: 'text', text: 'x'.repeat(1998) + '🙂🙂 tail' }, { type: 'text', text: '   ' }]),
+    ...Array.from({ length: 45 }, (_, i) => asst([{ type: 'text', text: longText(1900, i + 2) }])),
+    { ...asst([{ type: 'text', text: 'a sidechain line' }]), isSidechain: true },
+    asst([{ type: 'tool_use', id: 'te1', name: 'Edit', input: { file_path: path.join(P.wtA, 'src.ts'), old_string: 'a', new_string: 'b' } }]),
+  ];
+  const fileA = path.join(dirA, `${SID_A}.jsonl`);
+  const offA = [];
+  let pos = 0;
+  const textA = recsA.map((r) => { const l = L(r) + '\n'; offA.push(pos); pos += Buffer.byteLength(l); return l; }).join('');
+  fs.writeFileSync(fileA, textA);
+  // sub-agent + workflow agent of A
+  const subA = path.join(dirA, SID_A, 'subagents'), wfA = path.join(subA, 'workflows', 'wf_x');
+  fs.mkdirSync(wfA, { recursive: true });
+  fs.writeFileSync(path.join(subA, 'agent-sub00001.meta.json'), L({ description: 'Helper', agentType: 'general-purpose', toolUseId: 'tsub' }));
+  fs.writeFileSync(path.join(subA, 'agent-sub00001.jsonl'), [
+    user('the task prompt with token=abcdefabcdef123'),
+    asst([{ type: 'thinking', thinking: 'sub thinks' }, { type: 'tool_use', id: 'g1', name: 'Grep', input: { pattern: 'TODO', path: P.repoA } }]),
+    user([{ type: 'tool_result', tool_use_id: 'g1', content: 'ok' }]),
+    asst([{ type: 'tool_use', id: 'sm1', name: 'SendMessage', input: { to: SID_B, message: 'hi B' } }]),
+  ].map(L).join('\n') + '\n');
+  fs.writeFileSync(path.join(wfA, 'agent-wfa0001.meta.json'), L({ description: 'Review', agentType: 'workflow-subagent', workflowPhase: 'Review' }));
+  fs.writeFileSync(path.join(wfA, 'agent-wfa0001.jsonl'), L(asst([{ type: 'text', text: 'workflow agent says hi' }])) + '\n');
+  fs.writeFileSync(path.join(wfA, 'journal.jsonl'), L({ type: 'started', agentId: 'wfa0001', label: 'Review', phase: 'Review' }) + '\n');
+  // B (custom title) and C (no names: the country comes from the project folder)
+  const fileB = path.join(dirB, `${SID_B}.jsonl`), fileC = path.join(dirC, `${SID_C}.jsonl`);
+  fs.writeFileSync(fileB, [
+    { type: 'custom-title', customTitle: 'Beta Team' },
+    { ...user('beta work'), cwd: '/home/u/beta' },
+    { ...asst([{ type: 'text', text: 'ok' }]), cwd: '/home/u/beta' },
+  ].map(L).join('\n') + '\n');
+  fs.writeFileSync(fileC, [{ ...user('gamma work'), cwd: '/home/u/gamma-app' }, { ...asst([{ type: 'text', text: 'ok' }]), cwd: '/home/u/gamma-app' }].map(L).join('\n') + '\n');
+  return { projects, transcript: fileA, git: P, files: { A: fileA, B: fileB, C: fileC }, offA, endA: pos, mk: { user, asst } };
+}
+
+const append = (file, recs) => fs.appendFileSync(file, recs.map((r) => (typeof r === 'string' ? r : L(r) + '\n')).join(''));
+const worldFs = {
+  aSends: (c) => append(c.files.A, [
+    c.mk.asst([{ type: 'tool_use', id: 'x-ts1', name: 'SendMessage', input: { to: 'Beta Team', message: 'review please' } }]),
+    c.mk.asst([{ type: 'tool_use', id: 'x-ts2', name: 'SendMessage', input: { recipient: SID_B.slice(0, 8), message: 'x' } }]),
+    c.mk.asst([{ type: 'tool_use', id: 'x-ts3', name: 'SendMessage', input: { to: 'main', message: 'x' } }, { type: 'tool_use', id: 'x-ts4', name: 'SendMessage', input: { to: 'nobody-known', message: 'x' } }]),
+    c.mk.asst([{ type: 'tool_use', id: 'x-tr2', name: 'Read', input: { file_path: path.join(c.git.sub, 'README.md') } }]),
+  ]),
+  bReceives: (c) => append(c.files.B, [
+    c.mk.user('<agent-message>done</agent-message>', { uuid: 'ub-peer-1', origin: { kind: 'peer', from: SID_A, handback: true } }),
+    c.mk.user(`<cross-session-message session="${SID_C}" from="gamma" name="x">hi</cross-session-message>`, { uuid: 'ub-xs-1' }),
+    { ...c.mk.user(`<cross-session-message session="${SID_A}">side</cross-session-message>`, { uuid: 'ub-side' }), isSidechain: true },
+    c.mk.user('a task note', { uuid: 'ub-tn', origin: { kind: 'task-notification', from: SID_A } }),
+    c.mk.user('from a custom origin', { uuid: 'ub-custom', origin: { kind: 'relay', from: 'Alpha' } }),
+  ]),
+  bAgain: (c) => append(c.files.B, [c.mk.user('<agent-message>done</agent-message>', { uuid: 'ub-peer-1', origin: { kind: 'peer', from: SID_A, handback: true } })]),
+  cNamed: (c) => append(c.files.C, [{ type: 'agent-name', agentName: 'Cinder' }]),
+  aToCinder: (c) => append(c.files.A, [c.mk.asst([{ type: 'tool_use', id: 'x-ts5', name: 'SendMessage', input: { to: 'cinder', message: 'x' } }])]),
+  aPartial: (c) => append(c.files.A, ['{"type":"assistant","timestamp":"' + iso(c.epoch) + '","message":{"id":"late","content":[{"type":"text","text":"late api_key=']),
+  aComplete: (c) => append(c.files.A, ['qwertyuiop1234567890 done"}]}}\n', c.mk.asst([{ type: 'thinking', thinking: 'new thought, secret: s3cr3t-value-123' }])]),
+  headSwitch: (c) => fs.writeFileSync(path.join(c.git.repoA, '.git', 'HEAD'), 'ref: refs/heads/feat/switched\n'),
+};
+
+const thoughts = (sid, aid, q = '', extra = {}) => ({ path: `/api/agent/${sid}/${aid}/thoughts${q}`, ...extra });
+const lanIp = () => {
+  for (const list of Object.values(os.networkInterfaces())) for (const n of list || []) if (n.family === 'IPv4' && !n.internal) return n.address;
+  return null;
+};
+
+// ---------------------------------------------------------------------------------------------
 // processes
 
 async function portFree(port) {
@@ -239,9 +382,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // HTTP / SSE
 
 /** One request with full control (Host, raw path, body). A closed socket is a result, not an error. */
-function request(port, { method = 'GET', path: p = '/', headers = {}, body = null } = {}) {
+function request(port, { method = 'GET', path: p = '/', headers = {}, body = null, addr = '127.0.0.1' } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: { Connection: 'close', ...headers }, agent: false }, (res) => {
+    const req = http.request({ host: addr, port, method, path: p, headers: { Connection: 'close', ...headers }, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -263,7 +406,14 @@ function summarizeResponse(r) {
     contentType: ct,
     cacheControl: r.headers['cache-control'] || null,
     body: text && r.body.length < 2048 ? r.body.toString('utf8') : `sha1:${crypto.createHash('sha1').update(r.body).digest('hex')} (${r.body.length} B)`,
+    // JSON bodies of any size also go in parsed, so a diff points at the field (the text / sha1 above keeps bytes and key order)
+    ...(/json/.test(ct || '') && r.body.length >= 2048 ? { json: parseOr(r.body) } : {}),
+    ...(r.headers['x-content-type-options'] ? { nosniff: r.headers['x-content-type-options'] } : {}),
   };
+}
+
+function parseOr(buf) {
+  try { return JSON.parse(buf.toString('utf8')); } catch { return '<unparsable>'; }
 }
 
 function openStream(port, frames, tag) {
@@ -565,6 +715,134 @@ const SCENARIOS = [
       ];
     },
   },
+  {
+    id: 16, name: 'demo mode (world scenario: countries, repos, cross-session links) across the loop', serverArgs: ['--demo=world'],
+    steps: () => Array.from({ length: 14 }, (_, i) => ({ name: `+5 s (${(i + 1) * 5} s)`, advance: 5000 })),
+  },
+  {
+    id: 17, name: 'repo events from hook paths: repo, submodule, worktree, detached HEAD, throttle, branch switch', fixture: worldProjects,
+    steps: (E, ctx) => {
+      const P = ctx.git;
+      const hp = (events, paths, extra = {}) => hook(events, { paths, ...extra });
+      const e = (o) => ev(E, { sid: 'rs1', ...o });
+      return [
+        { name: 'head session in alpha-app (cwd only: home + repo)', http: [hp([e({ type: 'session', cwd: 'alpha-app' })], [P.repoA])], advance: 1000 },
+        { name: 'head reads in the submodule', http: [hp([e({ type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 1000 })], [path.join(P.sub, 'README.md'), P.repoA])], advance: 1000 },
+        { name: 'sub-agent edits a new file in the worktree; again within 500 ms (throttled)', http: [
+          hp([e({ aid: 'ra1', type: 'agent_start', dt: 2000 }), e({ aid: 'ra1', type: 'tool_start', tool: 'Edit', station: 'bench', summary: 'new.ts', dt: 2001 })], [path.join(P.wtA, 'new.ts'), P.repoA]),
+          hp([e({ aid: 'ra1', type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 2100 })], [path.join(P.repoC, 'README.md'), P.repoA]),
+        ], advance: 1000 },
+        { name: 'Bash with no path of its own: the agent stays', http: [hp([e({ aid: 'ra1', type: 'tool_start', tool: 'Bash', station: 'rocket', summary: 'npm test', dt: 3000 })], [P.repoA])], advance: 1000 },
+        { name: 'new agent with the cwd only gets the cwd repo', http: [hp([e({ aid: 'ra2', type: 'tool_start', tool: 'Grep', station: 'microscope', summary: 'x', dt: 4000 })], [P.repoA])], advance: 1000 },
+        { name: 'plain dir / relative / missing / detached HEAD / more than 3 paths', http: [
+          hp([e({ type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'f.txt', dt: 5000 })], [path.join(P.nogit, 'f.txt'), 'rel/x.ts', '/nonexistent/parity/x', path.join(P.repoC, 'README.md'), P.repoA]),
+          hp([e({ aid: 'ra2', type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 5001 })], [path.join(P.repoC, 'README.md'), P.nogit]),
+          hp([e({ aid: 'ra3', type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'f.txt', dt: 5002 })], [path.join(P.nogit, 'f.txt'), '/nonexistent/parity/y', P.nogit]),
+        ], advance: 1000 },
+        { name: 'head back home (cwd = repoA, a file in repoA)', http: [hp([e({ type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 6000 })], [path.join(P.repoA, 'README.md'), P.repoA])], advance: 1000 },
+        { name: 'HEAD rewritten: not seen before the 5 s re-stat', fs: worldFs.headSwitch, http: [hp([e({ type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 7000 })], [path.join(P.repoA, 'README.md'), P.repoA])], advance: 6000 },
+        { name: 'after the re-stat: new branch', http: [hp([e({ type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'README.md', dt: 13000 })], [path.join(P.repoA, 'README.md'), P.repoA]), hp([e({ aid: 'ra1', type: 'tool_start', tool: 'Read', summary: 'x', dt: 13001 })], [path.join(P.sub, 'README.md'), P.repoA])], advance: 1000 },
+        { name: '_paths inside an event is ignored; paths not an array; non-string paths', http: [
+          hook([{ ...ev(E, { sid: 'rs2', type: 'session', dt: 14000 }), _paths: [P.repoA] }]),
+          hook([ev(E, { sid: 'rs2', type: 'tool_start', tool: 'Read', dt: 14001 })], { paths: P.repoA }),
+          hook([ev(E, { sid: 'rs2', aid: 'rb1', type: 'tool_start', tool: 'Read', dt: 14002 })], { paths: [5, null, P.wtA] }),
+        ], advance: 1000 },
+        { name: 'another session homed in the worktree', http: [hp([ev(E, { sid: 'rs3', type: 'session', dt: 15000 })], [P.wtA])], advance: 1000 },
+        { name: 'quiet (sync / sweep)', advance: 10000 },
+      ];
+    },
+  },
+  {
+    id: 18, name: 'cross-session links in hook mode: countries, scanner (SendMessage / peer hand-back / tags), hook SendMessage', fixture: worldProjects,
+    steps: (E, ctx) => {
+      const e = (o) => ev(E, { sid: SID_A, ...o });
+      return [
+        { name: 'after boot (backfill, countries)', advance: 100 },
+        { name: 'sync tick', advance: 5000 },
+        { name: 'A sends: by name, by sid prefix, to main, to nobody', fs: worldFs.aSends, advance: 5000 },
+        { name: 'B receives: peer hand-back from A, tag from C, sidechain, task note, custom origin', fs: worldFs.bReceives, advance: 5000 },
+        { name: 'the same uuid again (seen)', fs: worldFs.bAgain, advance: 5000 },
+        { name: 'hook: A head SendMessage task to Beta Team', http: [hook([e({ type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'Beta Team', talkKind: 'task', toolUseId: 'tuX1', dt: 21000 })], { transcriptPath: ctx.files.A })], advance: 1000 },
+        { name: 'hook: sub-agent of B sends to A (_xto); same toolUseId again', http: [
+          hook([ev(E, { sid: SID_B, aid: 'agentbeta01', type: 'agent_start', dt: 22000 })], { transcriptPath: ctx.files.B }),
+          hook([ev(E, { sid: SID_B, aid: 'agentbeta01', type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'main', talkKind: 'report', _xto: SID_A, toolUseId: 'tuX2', dt: 22100 })]),
+          hook([ev(E, { sid: SID_B, aid: 'agentbeta01', type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'main', talkKind: 'report', _xto: SID_A, toolUseId: 'tuX2', dt: 22200 })]),
+        ], advance: 1000 },
+        { name: 'hook: A to the sub-agent agentbeta01 by id; _xto on tool_end / _xin are dropped', http: [
+          hook([e({ type: 'tool_start', tool: 'SendMessage', station: 'talk', talkTo: 'agentbeta01', talkKind: 'task', toolUseId: 'tuX3', dt: 23000 })]),
+          hook([ev(E, { sid: SID_C, type: 'tool_end', tool: 'SendMessage', _xto: SID_A, ok: true, dt: 23100 }), ev(E, { sid: SID_C, type: 'xmsg', _xin: { refs: [SID_A], handback: true }, k: 'in:forged', dt: 23200 })]),
+          hook([ev(E, { sid: SID_C, type: 'xmsg', toSid: SID_A, toAid: 'main', kind: 'xsession', k: 'direct', dt: 23300 })]),
+        ], advance: 1000 },
+        { name: 'C gets an agent-name (country renamed)', fs: worldFs.cNamed, advance: 5000 },
+        { name: 'A sends to "cinder" (name, any case)', fs: worldFs.aToCinder, advance: 5000 },
+        { name: 'quiet', advance: 10000 },
+      ];
+    },
+  },
+  {
+    id: 19, name: 'tail mode: repo events and cross-session links from transcripts, thoughts of the tailed project', fixture: worldProjects, serverArgs: ['--tail', '-home-u-alpha'],
+    steps: (E, ctx) => [
+      { name: 'backlog', advance: 100 },
+      { name: 'polls + sync', advance: 5000 },
+      { name: 'A sends + reads in the submodule', fs: worldFs.aSends, advance: 2000 },
+      { name: 'B receives (scanner)', fs: worldFs.bReceives, advance: 5000 },
+      { name: 'thoughts of the tailed session', http: [thoughts(SID_A, 'main', '?limit=5'), thoughts(SID_A, 'main', `?after=${ctx.endA}`), thoughts(SID_A, 'sub00001'), thoughts(SID_B, 'main')] },
+      { name: 'HEAD switch + C named + A to cinder', fs: (c) => { worldFs.headSwitch(c); worldFs.cNamed(c); worldFs.aToCinder(c); }, advance: 6000 },
+      { name: 'quiet', advance: 10000 },
+    ],
+  },
+  {
+    id: 20, name: 'thought log from loopback: paging, cursors, caps, redaction, peers, ids', fixture: worldProjects,
+    steps: (E, ctx) => {
+      const o = ctx.offA;
+      return [
+        { name: 'after boot + sync (countries for peer names)', advance: 5000 },
+        { name: 'main: default, limit, before / after cursors', http: [
+          thoughts(SID_A, 'main'), thoughts(SID_A, 'main', '?limit=3'), thoughts(SID_A, 'main', `?before=${o[16]}&limit=5`), thoughts(SID_A, 'main', `?before=${o[16] + 3}&limit=5`),
+          thoughts(SID_A, 'main', '?after=0&limit=4'), thoughts(SID_A, 'main', `?after=${o[5]}&limit=12`), thoughts(SID_A, 'main', `?after=${o[9] + 7}&limit=3`), thoughts(SID_A, 'main', `?after=${ctx.endA}`),
+          thoughts(SID_A, 'main', `?before=${o[3]}`), thoughts(SID_A, 'main', '?before=0'), thoughts(SID_A, 'main', '?after=999999999'), thoughts(SID_A, 'main', '?before=99999999999'),
+          thoughts(SID_A, 'main', '?limit=0'), thoughts(SID_A, 'main', '?limit=999'), thoughts(SID_A, 'main', '?limit=1'), thoughts(SID_A, 'main', '?before=&after=&limit='),
+          thoughts(SID_A, 'main', `?after=${o[15]}&limit=2`), thoughts(SID_A, 'main', `?after=${o[16]}&limit=200`),
+        ] },
+        { name: 'bad cursors and ids', http: [
+          thoughts(SID_A, 'main', '?before=-1'), thoughts(SID_A, 'main', '?after=abc'), thoughts(SID_A, 'main', '?limit=1234567890123456'), thoughts(SID_A, 'main', '?limit=1.5'), thoughts(SID_A, 'main', '?after=%201'),
+          thoughts(SID_A, 'nobody'), thoughts(SID_A, 'a.b'), thoughts('not-a-session', 'main'), thoughts('x'.repeat(65), 'main'), thoughts(SID_A, '..'),
+          { path: '/api/agent/%2e%2e/main/thoughts' }, { path: `/api/agent/${SID_A}/main/thoughts/` }, { path: `/api/agent/${SID_A}/thoughts` }, { path: `/api/agent/${SID_A}/main/thoughts?limit=2&limit=3` },
+          thoughts(SID_A, 'main', '', { ...json({}) }), thoughts(SID_A, 'main', '', { method: 'HEAD' }),
+        ] },
+        { name: 'sub-agent, workflow agent, other sessions', http: [thoughts(SID_A, 'sub00001'), thoughts(SID_A, 'wfa0001'), thoughts(SID_A, 'wfa0001', '?after=0'), thoughts(SID_B, 'main'), thoughts(SID_C, 'main'), thoughts(SID_B, 'sub00001')] },
+        { name: 'loopback Host variants', http: [
+          thoughts(SID_A, 'main', '?limit=1', { headers: { Host: '127.0.0.1:1' } }), thoughts(SID_A, 'main', '?limit=1', { headers: { Host: '127.9.9.9' } }), thoughts(SID_A, 'main', '?limit=1', { headers: { Host: '[::1]:80' } }),
+          thoughts(SID_A, 'main', '?limit=1', { headers: { Host: 'LocalHost' } }), thoughts(SID_A, 'main', '?limit=1', { headers: { Host: 'example.com' } }), thoughts(SID_A, 'main', '?limit=1', { headers: { Host: '192.168.0.5' } }),
+        ] },
+        { name: 'a partial last line is not served yet', fs: worldFs.aPartial, http: [thoughts(SID_A, 'main', `?after=${ctx.endA}`), thoughts(SID_A, 'main', '?limit=2')] },
+        { name: 'the line completes + a new thought', fs: worldFs.aComplete, http: [thoughts(SID_A, 'main', `?after=${ctx.endA}`), thoughts(SID_A, 'main', '?limit=3')], advance: 5000 },
+        { name: 'B hand-back appended (scanner) and thoughts of B', fs: worldFs.bReceives, advance: 5000, http: [thoughts(SID_B, 'main')] },
+      ];
+    },
+  },
+  {
+    id: 21, name: '--lan: thought log and hook posts from a non-loopback address are refused (403)', fixture: worldProjects, serverArgs: ['--lan'], needsLan: true,
+    steps: (E) => [
+      { name: 'after boot', advance: 100 },
+      { name: 'from the LAN address', http: [
+        thoughts(SID_A, 'main', '', { from: 'lan', headers: { Host: 'localhost:1' } }),
+        thoughts(SID_A, 'main', '', { from: 'lan', headers: { Host: '$lan' } }),
+        thoughts(SID_A, 'main', '', { from: 'lan', headers: { Host: '127.0.0.1' } }),
+        thoughts('not-a-session', 'main', '?before=-1', { from: 'lan', headers: { Host: '$lan' } }),
+        { from: 'lan', path: '/api/state', headers: { Host: '$lan' } },
+        { from: 'lan', path: '/hook', ...json({ events: [ev(E, { sid: 'lan', type: 'session' })] }), headers: { 'Content-Type': 'application/json', Host: '$lan' } },
+        { from: 'lan', path: '/statusline', ...json({ session_id: 'lan' }), headers: { 'Content-Type': 'application/json', Host: 'localhost' } },
+        { from: 'lan', path: '/lib/world.mjs', headers: { Host: '$lan' } },
+      ] },
+      { name: 'from loopback with a LAN Host (--lan lets it in, the thought log does not)', http: [
+        thoughts(SID_A, 'main', '?limit=2', { headers: { Host: '$lan' } }),
+        thoughts(SID_A, 'main', '?limit=2'),
+        { path: '/api/state', headers: { Host: '$lan' } },
+        hook([ev(E, { sid: 'loop', type: 'session' })]),
+      ] },
+    ],
+  },
 ];
 
 /** Run a scenario on all servers in lockstep: a step's fixture change (`fs`) happens once, before any server runs it. */
@@ -583,9 +861,11 @@ async function runAll(servers, scenario, ctx) {
       rec.tag.step = i;
       const results = [];
       for (const h of step.http || []) {
-        const r = await request(srv.port, { ...h, headers: { ...host, ...(h.headers || {}) } });
-        results.push({ req: `${h.method || 'GET'} ${h.path}`, ...summarizeResponse(r) });
-        if (h.path === '/api/state' && !r.closed && r.status === 200) results[results.length - 1].body = '<state>';
+        const hd = { ...host, ...(h.headers || {}) };
+        if (hd.Host === '$lan') hd.Host = `${ctx.lanIp}:${srv.port}`;
+        const r = await request(srv.port, { ...h, addr: h.from === 'lan' ? ctx.lanIp : '127.0.0.1', headers: hd });
+        results.push({ req: `${h.method || 'GET'} ${h.path}${h.from ? ` from ${h.from}` : ''}`, ...summarizeResponse(r) });
+        if (h.path === '/api/state' && !r.closed && r.status === 200) { results[results.length - 1].body = '<state>'; delete results[results.length - 1].json; }
       }
       if (step.advance) {
         const t = await advance(srv, step.advance);
@@ -614,7 +894,7 @@ async function runScenario(scenario, kinds) {
     // virtual start: whole seconds, after the fixture files are written (backfill window is relative)
     const epoch = Math.ceil(Date.now() / 1000) * 1000 + 2000;
     const { projects, transcript, ...more } = scenario.fixture ? scenario.fixture(dir, epoch) : fakeProjects(dir, !!scenario.transcript);
-    const ctx = { epoch, transcript, projects, ...more };
+    const ctx = { epoch, transcript, projects, lanIp: lanIp(), ...more };
     const servers = [];
     try {
       for (const k of kinds) servers.push(await startServer(k, { port: await freePort(), projects, proc, sys, epoch, extra: scenario.serverArgs || [] }));
@@ -688,6 +968,7 @@ async function main() {
   let bad = 0;
   for (const sc of SCENARIOS) {
     if (only && !only.has(sc.id)) continue;
+    if (sc.needsLan && !lanIp()) { console.log(`skip ${sc.id}. ${sc.name}  (no non-internal IPv4 address)`); continue; }
     const t0 = Date.now();
     let r;
     try {

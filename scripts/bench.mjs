@@ -3,13 +3,15 @@
 //
 //   node scripts/bench.mjs                 both workloads, 20 s each
 //   node scripts/bench.mjs --secs 30       longer windows
-//   node scripts/bench.mjs --only swarm    one workload (swarm | agents60 | burst60)
+//   node scripts/bench.mjs --only swarm    one workload (swarm | world | agents60 | repos60 | burst60)
 //
 // Workloads (each server gets its own fresh process and 3 SSE clients, like 3 open tabs):
 //   swarm     --demo=swarm, idle otherwise: steady-state RSS and CPU% of the demo loop + sys sampler
 //   agents60  hook mode, 60 sub-agents in 3 sessions; a driver posts one tool_start / tool_end per
 //             agent round-robin at ~100 posts/s. Event latency = POST /hook sent → its SSE frame
 //             received by a client (p50 / p95 / p99 / max), plus RSS / CPU% under that load.
+//   world     --demo=world (three sessions, repos, cross-session links), idle otherwise, as swarm
+//   repos60   as agents60, every tool_start also carries hook `paths` (repo detection on each post)
 //   burst60   as agents60, but 8 posters with no pause: maximum hook throughput and latency under it
 // RSS: VmRSS (peak = VmHWM) from /proc/<pid>/status; CPU%: utime+stime delta over the window,
 // percent of one core. Ports 6870 (Node) / 6871 (Rust); only the processes started here are stopped.
@@ -127,8 +129,8 @@ async function measure(child, secs, during) {
   return { rssMiB: b.rss / 1024, peakMiB: Math.max(peak, b.rss) / 1024, hwmMiB: b.hwm / 1024, cpu: ((b.ticks - a.ticks) / CLK) / ((b.t - a.t) / 1000) * 100, threads: b.threads, ...extra };
 }
 
-async function swarm(kind, projects) {
-  const child = await start(kind, projects, ['--demo=swarm']);
+async function swarm(kind, projects, scenario = 'swarm') {
+  const child = await start(kind, projects, [`--demo=${scenario}`]);
   let frames = 0;
   const clients = [0, 1, 2].map(() => sse(PORT[kind], () => { frames++; }));
   try {
@@ -136,7 +138,7 @@ async function swarm(kind, projects) {
   } finally { for (const c of clients) c.destroy(); await stop(child); }
 }
 
-async function agents60(kind, projects, { burst = false } = {}) {
+async function agents60(kind, projects, { burst = false, paths = false } = {}) {
   const child = await start(kind, projects, ['--agent-idle-ms', String(10 * 60 * 1000)]);
   const port = PORT[kind];
   const pending = new Map(); // summary tag -> send time
@@ -148,7 +150,9 @@ async function agents60(kind, projects, { burst = false } = {}) {
       if (t !== undefined) { lat.push(now - t); pending.delete(m[1]); }
     }
   }));
-  const post = (events) => request(port, { method: 'POST', p: '/hook', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events }) });
+  const post = (events, extra = {}) => request(port, { method: 'POST', p: '/hook', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events, ...extra }) });
+  // repos60: every post carries hook `paths` (a file of this checkout + the cwd), so each one goes through repo detection
+  const files = ['package.json', 'server.mjs', 'lib/state.mjs', 'rust/Cargo.toml'].map((f) => path.join(ROOT, f));
   const sid = (i) => `bench${i % 3}`;
   try {
     // 60 agents in 3 sessions
@@ -166,7 +170,7 @@ async function agents60(kind, projects, { burst = false } = {}) {
         const tag = `q${n++}`;
         pending.set(tag, performance.now());
         const start = (n & 1) === 1;
-        await post([{ ts: Date.now(), sid: sid(i), aid: `x${i}`, type: start ? 'tool_start' : 'tool_end', tool: 'Read', station: 'microscope', summary: tag, ...(start ? {} : { ok: true }) }]);
+        await post([{ ts: Date.now(), sid: sid(i), aid: `x${i}`, type: start ? 'tool_start' : 'tool_end', tool: 'Read', station: 'microscope', summary: tag, ...(start ? {} : { ok: true }) }], paths && start ? { paths: [files[n % files.length], ROOT] } : {});
         posts++;
       };
       if (burst) {
@@ -192,7 +196,7 @@ async function main() {
   fs.mkdirSync(projects);
   const out = {};
   try {
-    for (const [name, fn] of [['swarm', swarm], ['agents60', agents60], ['burst60', (k, p) => agents60(k, p, { burst: true })]]) {
+    for (const [name, fn] of [['swarm', swarm], ['world', (k, p) => swarm(k, p, 'world')], ['agents60', agents60], ['repos60', (k, p) => agents60(k, p, { paths: true })], ['burst60', (k, p) => agents60(k, p, { burst: true })]]) {
       if (ONLY && ONLY !== name) continue;
       for (const kind of ['node', 'rust']) {
         process.stderr.write(`${name} / ${kind} (${SECS} s)…\n`);
