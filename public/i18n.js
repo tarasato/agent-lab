@@ -51,6 +51,7 @@ export const I18N = {
       'env-sky': ['Sky in the windows', 'Session length: bright day sky at the start, sunset after an hour, starry night after three hours'],
       'env-clean': ['Cleaning robots', 'Context compaction: small robots sweep the floor while the head or any sub-agent compacts its context'],
       'env-hum': ['Pipe pulses', 'How busy the lab is: light pulses run along the wall pipe, more and faster with more working agents · each pulse takes the colour of an active workflow phase (Build, Review, Fix …), cyan when there are none'],
+      rack: ['Server rack + btop view', 'This machine: CPU history on the rack screen; a rack unit lights up in the agent\'s (or workflow phase\'s) colour for each process the crew started (Bash tool runs), with a chip such as "⚗ node 98%" under the agent (⚗ = test run). Press B (or Btop) for the full btop-style monitor: CPU per core, memory / swap / GPU, network, disk, load and top processes (name + CPU% only) tagged with the agent and phase that started them. Linux: /proc + /sys; other systems: CPU + memory only'],
       tag: ['Name tag + small text under the bench', 'Sub-agent task description and type (e.g. general-purpose) · duplicates get #2'],
     },
   },
