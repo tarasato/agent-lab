@@ -56,3 +56,22 @@ test('tailer reads backlog + live appends + sub-agents (read-only)', async () =>
   assert.deepEqual(readLatestUsage(main), { ctx: 1100 });
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('tailer picks up workflow sub-agents (subagents/workflows/wf_*) with their phase', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlab-wf-'));
+  fs.writeFileSync(path.join(dir, 'sess2.jsonl'), MAIN + '\n');
+  const wf = path.join(dir, 'sess2', 'subagents', 'workflows', 'wf_run1');
+  fs.mkdirSync(wf, { recursive: true });
+  fs.writeFileSync(path.join(wf, 'agent-w1.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'impl:A2', workflowPhase: 'Implement', inWorkflowRun: true }));
+  fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), L({ type: 'assistant', message: { id: 'y', usage, content: [{ type: 'tool_use', id: 'e', name: 'Edit', input: { file_path: 'a.ts' } }] } }) + '\n');
+  fs.writeFileSync(path.join(wf, 'journal.jsonl'), L({ type: 'started', agentId: 'w1', label: 'impl:A2', phase: 'Implement' }) + '\n');
+  const got = [];
+  const t = new TranscriptTailer({ projectDir: dir, emit: (e) => got.push(...e), pollMs: 30 });
+  t.start();
+  t.stop();
+  const st = got.find((e) => e.type === 'agent_start' && e.aid === 'w1');
+  assert.ok(st, 'workflow agent found');
+  assert.deepEqual([st.label, st.agentType, st.phase, st.batch], ['impl:A2', 'workflow-subagent', 'Implement', 'wf_run1']);
+  assert.ok(got.some((e) => e.aid === 'w1' && e.type === 'tool_start' && e.station === 'computer'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
