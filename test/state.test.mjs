@@ -59,3 +59,13 @@ test('session end closes researchers; latestSession picks the newest', () => {
   applyEvent(s, { sid: 's2', aid: 'main', type: 'session', ts: 9000 });
   assert.equal(latestSession(s), 's2');
 });
+
+test('big teams: 60 concurrent agents are all kept; phase / batch are stored once', () => {
+  const s = createState();
+  for (let i = 0; i < 60; i++) applyEvent(s, { sid: 's1', aid: `w${i}`, type: 'agent_start', ts: 1000 + i, label: `impl:${i}`, phase: 'Implement', batch: 'wf_1' });
+  const ags = Object.values(s.sessions.s1.agents).filter((a) => a.id !== 'main');
+  assert.equal(ags.length, 60);
+  assert.ok(ags.every((a) => a.status === 'working' && a.phase === 'Implement' && a.batch === 'wf_1'));
+  applyEvent(s, { sid: 's1', aid: 'w0', type: 'tool_start', tool: 'Read', station: 'microscope', phase: 'Other', ts: 2000 });
+  assert.equal(s.sessions.s1.agents.w0.phase, 'Implement', 'first phase wins');
+});

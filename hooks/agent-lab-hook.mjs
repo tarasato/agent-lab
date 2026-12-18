@@ -6,7 +6,6 @@
 //   this machine only, e.g. http://localhost:6767) with a short timeout
 // - prints nothing and always exits 0, so Claude Code is never blocked or changed
 import http from 'node:http';
-import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_PORT = 6767;
@@ -40,12 +39,10 @@ function main() {
     try {
       const { normalizeHook } = await import('../lib/mapping.mjs');
       const p = JSON.parse(input);
+      const { findAgentMeta } = await import('../lib/meta.mjs');
       const readMeta = (agentId) => {
         if (!p.transcript_path || !p.session_id) return null;
-        const f = path.join(path.dirname(String(p.transcript_path)), String(p.session_id), 'subagents', `agent-${agentId}.meta.json`);
-        if (!fs.existsSync(f)) return null;
-        const m = JSON.parse(fs.readFileSync(f, 'utf8'));
-        return { description: m.description, agentType: m.agentType, toolUseId: m.toolUseId };
+        return findAgentMeta(path.dirname(String(p.transcript_path)), String(p.session_id), String(agentId));
       };
       const events = normalizeHook(p, { readMeta });
       if (!events.length) return done();

@@ -8,7 +8,8 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
-import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage, readAgentMeta } from './lib/transcript.mjs';
+import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
+import { findAgentMeta } from './lib/meta.mjs';
 import { startDemo } from './lib/demo.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -147,7 +148,7 @@ export function createLabServer(opts) {
         if (a.id === 'main' || a.status === 'done') continue;
         let finished = false;
         const tp = transcripts.get(ses.id);
-        if (tp) { const m = readAgentMeta(path.join(path.dirname(tp), ses.id, 'subagents', `agent-${a.id}.meta.json`)); finished = !!(m && m.finished); }
+        if (tp) { const m = findAgentMeta(path.dirname(tp), ses.id, a.id); finished = !!(m && m.finished); }
         if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop' });
       }
     }

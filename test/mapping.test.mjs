@@ -77,3 +77,18 @@ test('sanitizeEvent drops unknown types and re-redacts strings', () => {
   assert.equal(ev.station, undefined);
   assert.equal(ev.ts, 5);
 });
+
+test('workflow phase / batch: sanitizeEvent keeps them short + redacted; normalizeHook copies readMeta().phase', () => {
+  const ev = sanitizeEvent({ type: 'agent_start', sid: 's', aid: 'a1', phase: 'Implement', batch: 'wf_abc' });
+  assert.deepEqual([ev.phase, ev.batch], ['Implement', 'wf_abc']);
+  const long = sanitizeEvent({ type: 'agent_start', sid: 's', aid: 'a1', phase: 'password=hunter2hunter2 and a lot more words', batch: 'x'.repeat(80) });
+  assert.ok(long.phase.length <= 24 && !long.phase.includes('hunter2'), long.phase);
+  assert.ok(long.batch.length <= 24);
+  const readMeta = () => ({ description: 'impl:A2', agentType: 'workflow-subagent', phase: 'Implement', batch: 'wf_1' });
+  const evs = normalizeHook({ hook_event_name: 'PreToolUse', session_id: 's', agent_id: 'a1', tool_name: 'Read', tool_input: { file_path: '/x/y.ts' } }, { readMeta });
+  assert.deepEqual([evs[0].label, evs[0].phase, evs[0].batch], ['impl:A2', 'Implement', 'wf_1']);
+  const st = normalizeHook({ hook_event_name: 'SubagentStart', session_id: 's', agent_id: 'a1' }, { readMeta });
+  assert.deepEqual([st[0].type, st[0].phase, st[0].batch], ['agent_start', 'Implement', 'wf_1']);
+  const plain = normalizeHook({ hook_event_name: 'SubagentStart', session_id: 's', agent_id: 'a2' }, { readMeta: () => ({ description: 'x', phase: '' }) });
+  assert.equal(plain[0].phase, undefined);
+});
