@@ -142,13 +142,14 @@ function connect() {
   const es = new EventSource('/stream');
   es.addEventListener('snapshot', (e) => {
     const d = JSON.parse(e.data);
-    const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state) });
+    // state = the lab on screen (the stale one while rebuilding), so a reconnect keeps it too
+    const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
     boot = d.boot || null;
     modes = d.modes || [];
     clockOffset = d.serverNow - Date.now();
     connected = true;
     if (d.dev && d.assets) onAssets(d.assets);
-    if (stale) { pending = d.state; staleSince = Date.now(); renderPanel(true); }
+    if (stale) { if (!pending) staleSince = Date.now(); pending = d.state; renderPanel(true); } // 60 s counts from the first restart
     else adopt(d.state);
   });
   es.addEventListener('ev', (e) => {
