@@ -1,10 +1,12 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts } from '/lib/statusline.mjs';
+import { TIERS, DOOR, ENTRY, buildLayout, buildNav, route, capacity, nextTier, queueSpot, releaseFromQueue, cameraAt, assignSlot } from '/lib/layout.mjs';
+import { groupAgents } from '/lib/groups.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
-const { W, H, PAL } = A;
+const { PAL } = A;
 
 // ------------------------------------------------------------ layout
 const STATION_POS = {
@@ -23,14 +25,12 @@ const STATION_POS = {
 const COUNTER_PROPS = { microscope: 78, computer: 108, flask: 138, centrifuge: 252, antenna: 282, tube: 312 };
 const ROCKET_PAD = { x: 352, y: 102 };
 const BIN = { x: 372, y: 128 };
-const SLOTS = [
-  { x: 52, y: 152 }, { x: 116, y: 152 }, { x: 268, y: 152 }, { x: 332, y: 152 },
-  { x: 52, y: 200 }, { x: 116, y: 200 }, { x: 268, y: 200 }, { x: 332, y: 200 },
-];
-const LOUNGE = { x: 192, y: 198 };
-const SEATS = [{ x: 192, y: 198 }, { x: 178, y: 198 }, { x: 206, y: 198 }]; // seat 0 = the head's
-const DOOR = { x: 17, y: 68 };
-const CORRIDORS = [26, 150, 236, 360];
+// Benches, sofas, walking lanes and corridors come from lib/layout.mjs and grow with the crew:
+// T0 is the classic 384×216 room with 8 benches; bigger tiers add bays east and rows south.
+const DOOR_GAP_MS = 350;   // at most one arrival through the door per gap
+const MEET_MAX = 3;        // visitors meeting the head at once (the rest get a batch briefing)
+const ZOOM_MS = 900;       // camera zoom when the lab grows / shrinks
+const REVEAL_MS = 1200;    // dark overlay fading off a new wing
 const MIN_DWELL = 1100;
 const IDLE_AFTER = 75 * 1000;
 const TALK_MS = 4500;
@@ -46,6 +46,20 @@ let clockOffset = 0;
 let focusChoice = 'auto';
 let connected = false;
 const actors = new Map();
+// growing world
+let tier = 0;
+let L = buildLayout(0);
+let nav = buildNav(L);
+let lower = null;            // layout we are shrinking to (zooming in first), or null
+let lowSince = null;         // hysteresis timer for shrinking
+const cam = { from: L.w, to: L.w, t0: 0 };
+let camW = L.w;
+let revealAt = -1e9, revealFromTier = 0;
+const landed = new Set();    // new benches that already dropped in
+let doorQueue = [];          // researcher keys waiting outside the door (start order)
+let lastRelease = -1e9;
+const groupBays = new Map(); // group key → bay index
+const lab = { queued: 0 };
 const fx = new A.Particles();
 const now = () => Date.now() + clockOffset;
 const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
@@ -54,9 +68,36 @@ const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
 const view = document.getElementById('lab');
 const vctx = view.getContext('2d');
 const buf = document.createElement('canvas');
-buf.width = W; buf.height = H;
+buf.width = L.w; buf.height = L.h;
 const bctx = buf.getContext('2d');
 A.setCtx(bctx);
+A.setWorld({ w: L.w, h: L.h, tier: 0 });
+
+function applyLayout(t) {
+  tier = t; L = buildLayout(t); nav = buildNav(L); lower = null;
+  A.setWorld({ w: L.w, h: L.h, tier: t });
+  buf.width = L.w; buf.height = L.h;
+}
+function zoomTo(w, nowP) { cam.from = camW; cam.to = w; cam.t0 = nowP; }
+/** Grow: rebuild the bigger world first, then zoom out while the new wing lights up. */
+function grow(t, nowP) {
+  const from = tier;
+  applyLayout(t);
+  zoomTo(L.w, nowP);
+  revealAt = nowP; revealFromTier = from; landed.clear();
+}
+/** Tier hysteresis. Shrinking zooms in first and rebuilds the smaller world afterwards. */
+function updateTier(nowP, demand, maxUsed) {
+  if (lower) {
+    if (demand > lower.slots.length || maxUsed >= lower.slots.length) { lower = null; zoomTo(L.w, nowP); return; }
+    if (nowP - cam.t0 >= ZOOM_MS) { applyLayout(lower.tier); cam.from = cam.to = L.w; }
+    return;
+  }
+  const r = nextTier(tier, demand, maxUsed, lowSince, nowP);
+  lowSince = r.lowSinceMs;
+  if (r.tier > tier) grow(r.tier, nowP);
+  else if (r.tier < tier) { lower = buildLayout(r.tier); zoomTo(lower.w, nowP); }
+}
 
 let scale = 1;
 function resize() {
@@ -65,13 +106,14 @@ function resize() {
   const cs = getComputedStyle(stage);
   const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
   const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
-  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * W) / H)));
-  const cssH = Math.round((cssW * H) / W);
+  // 16:9 at every tier, so the box on screen keeps its size; the camera zooms inside it
+  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * 16) / 9)));
+  const cssH = Math.round((cssW * 9) / 16);
   view.style.width = cssW + 'px';
   view.style.height = cssH + 'px';
   view.width = Math.round(cssW * dpr);
   view.height = Math.round(cssH * dpr);
-  scale = view.width / W;
+  scale = view.width / camW;
 }
 window.addEventListener('resize', resize);
 if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(view.parentElement.parentElement);
@@ -124,28 +166,18 @@ function looks(key) {
 function burstAtDoor() { for (let i = 0; i < 14; i++) fx.spawn('confetti', DOOR.x, DOOR.y - 10); }
 
 // ------------------------------------------------------------ routing
-// Two walking lanes (y=100 above the first row of benches, y=176 between the rows)
-// joined by vertical corridors that avoid the furniture.
-const laneOf = (y) => (y < 170 ? 100 : 176);
-function pathBetween(fx0, fy0, x, y) {
-  const lf = laneOf(fy0), lt = laneOf(y);
-  if (lf === lt) {
-    if (Math.abs(fx0 - x) < 4 || (fy0 <= 120 && y <= 120)) return [{ x, y }];
-    return [{ x: fx0, y: lf }, { x, y: lf }, { x, y }];
-  }
-  const mid = (fx0 + x) / 2;
-  const cx = CORRIDORS.reduce((b, c) => (Math.abs(c - mid) < Math.abs(b - mid) ? c : b), CORRIDORS[0]);
-  return [{ x: fx0, y: lf }, { x: cx, y: lf }, { x: cx, y: lt }, { x, y: lt }, { x, y }];
-}
+// Walking lanes between the bench rows joined by corridors that avoid the furniture
+// (lib/layout.mjs; on the classic room this is exactly the old two-lane routing).
+const pathBetween = (x0, y0, x1, y1) => route(nav, { x: x0, y: y0 }, { x: x1, y: y1 });
 function routeTo(act, x, y, extra = []) {
   act.tx = x; act.ty = y;
   act.path = [...pathBetween(act.x, act.y, x, y), ...extra];
 }
-/** Meeting spot next to the head; several visitors line up instead of overlapping. */
+const exitPath = (a) => [...pathBetween(a.x, a.y, ENTRY.x, ENTRY.y).slice(0, -1), { ...ENTRY }, { x: DOOR.x, y: DOOR.y }];
+const meetingCount = () => { let n = 0; for (const o of actors.values()) if (o.pendingMeet) n++; return n; };
+/** Meeting spot next to the head; several visitors line up (and wrap) instead of overlapping. */
 function queuedMeetPoint(head) {
-  const m = meetPoint(head);
-  const n = [...actors.values()].filter((o) => o.pendingMeet).length;
-  return { x: Math.max(24, m.x - n * 13), y: m.y };
+  return queueSpot(meetPoint(head), meetingCount());
 }
 function meetPoint(head) {
   if (!head) return { x: 150, y: 112 };
@@ -158,15 +190,68 @@ function syncActors() {
   const sid = focusId();
   const s = sid && state.sessions[sid];
   const seen = new Set();
-  if (!s) { for (const a of actors.values()) if (!a.head && a.mode !== 'leave') leave(a, null); return; }
-  const usedSlots = new Set([...actors.values()].filter((a) => a.slot !== undefined && a.mode !== 'gone').map((a) => a.slot));
+  const nowP = performance.now();
+  if (!s) { for (const a of actors.values()) if (!a.head && a.mode !== 'leave') leave(a, null); doorQueue = []; lab.queued = 0; return; }
+  const usedSlots = new Map();
+  for (const a of actors.values()) if (a.slot !== undefined && a.mode !== 'gone') usedSlots.set(a.slot, a.group || null);
   const usedSeats = new Set([...actors.values()].filter((a) => a.seat !== undefined && a.mode !== 'gone').map((a) => a.seat));
   let head = [...actors.values()].find((a) => a.head && a.key.startsWith(sid + '/'));
-  let overflow = 0;
   const t = now();
   const talk = s.talk && t - s.talk.at < TALK_MS ? s.talk : null;
   const mail = s.mail && t - s.mail.at < MAIL_MS ? s.mail : null;
   const list = Object.values(s.agents).sort((a, b) => a.startedAt - b.startedAt);
+  // labelled groups (workflow phases / same-type bursts) sit together in one bay
+  const groupOf = new Map();
+  for (const g of groupAgents(s)) if (g.label) for (const id of g.members) groupOf.set(id, g.key);
+
+  // door queue: unfinished researchers without an actor, in start order
+  const waiting = new Set();
+  for (const ag of list) if (ag.kind !== 'head' && ag.status !== 'done' && !actors.has(`${sid}/${ag.id}`)) waiting.add(`${sid}/${ag.id}`);
+  doorQueue = doorQueue.filter((k) => waiting.has(k));
+  for (const k of waiting) if (!doorQueue.includes(k)) doorQueue.push(k);
+
+  // world size: researchers in the lab (not leaving) + the queue; far benches / seats block shrinking
+  let demand = doorQueue.length, maxUsed = -1;
+  const lowerT = lower ? lower.tier : tier - 1;
+  const lw = lowerT >= 0 ? TIERS[lowerT] : null;
+  for (const a of actors.values()) {
+    if (a.head || a.mode === 'gone') continue;
+    if (a.mode !== 'leave') demand++;
+    if (a.slot !== undefined) maxUsed = Math.max(maxUsed, a.slot);
+    if (lw && (a.x > lw.w - 4 || a.y > lw.h - 4 || (a.seat !== undefined && a.seat >= 3 * (lowerT + 1)) || a.path.some((p) => p.x > lw.w - 4 || p.y > lw.h - 4))) maxUsed = Infinity;
+  }
+  updateTier(nowP, demand, maxUsed);
+  const SL = lower || L; // while zooming in to shrink, hand out only benches of the smaller room
+
+  // at most one arrival per DOOR_GAP_MS
+  const rel = releaseFromQueue(doorQueue, lastRelease, nowP, DOOR_GAP_MS);
+  for (const key of rel.release) {
+    const ag = s.agents[key.slice(sid.length + 1)];
+    const group = groupOf.get(ag.id) || null;
+    const slot = assignSlot(SL, usedSlots, group, groupBays);
+    if (slot < 0) break; // every bench taken: stays outside ("+N queued")
+    doorQueue = rel.rest; lastRelease = rel.lastReleaseMs;
+    usedSlots.set(slot, group);
+    if (group && !groupBays.has(group)) groupBays.set(group, SL.slots[slot].bay);
+    const sp = SL.slots[slot];
+    const act = { key, aid: ag.id, head: false, x: DOOR.x, y: DOOR.y, path: [], mode: 'enter', slot, group, home: { x: sp.x + 5, y: sp.y }, ...looks(key), alpha: 0 };
+    actors.set(key, act);
+    act.agent = ag;
+    act.shown = effectiveStation(ag); act.shownAt = t;
+    const fresh = t - ag.startedAt < FRESH_MS && head;
+    if (fresh && meetingCount() < MEET_MAX) {
+      // hand-over: walk to the lab head, receive the clipboard, then go to the bench
+      const m = queuedMeetPoint(head); act.pendingMeet = true;
+      act.path = [{ x: DOOR.x, y: DOOR.y }, { ...ENTRY }, ...pathBetween(ENTRY.x, ENTRY.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.6, talk: 'task', then: 'home' }];
+    } else {
+      // busy head (or an old agent): clipboard already in hand, straight to the bench
+      if (fresh) head.briefUntil = tSec + 1.6;
+      act.clip = true;
+      act.path = [{ x: DOOR.x, y: DOOR.y }, ...pathBetween(ENTRY.x, ENTRY.y, act.home.x, act.home.y)];
+    }
+  }
+  lab.queued = doorQueue.length;
+  for (const g of [...groupBays.keys()]) if (![...usedSlots.values()].includes(g)) groupBays.delete(g);
 
   for (const ag of list) {
     const key = `${sid}/${ag.id}`;
@@ -186,36 +271,14 @@ function syncActors() {
       if (act) act.agent = ag;
       continue;
     }
-    if (!act) {
-      let slot = -1;
-      for (let i = 0; i < SLOTS.length; i++) if (!usedSlots.has(i)) { slot = i; break; }
-      if (slot < 0) { overflow++; continue; }
-      usedSlots.add(slot);
-      const sp = SLOTS[slot];
-      act = { key, aid: ag.id, head: false, x: DOOR.x, y: DOOR.y, path: [], mode: 'enter', slot, home: { x: sp.x + 5, y: sp.y }, ...looks(key), alpha: 0 };
-      actors.set(key, act);
-      act.agent = ag;
-      act.shown = effectiveStation(ag); act.shownAt = t;
-      const fresh = t - ag.startedAt < FRESH_MS && head;
-      act.x = 26; act.y = 84;
-      if (fresh) {
-        // hand-over: walk to the lab head, receive the clipboard, then go to the bench
-        const m = queuedMeetPoint(head); act.pendingMeet = true;
-        act.path = [{ x: DOOR.x, y: DOOR.y }, { x: 26, y: 84 }, ...pathBetween(26, 84, m.x, m.y), { x: m.x, y: m.y, wait: 1.6, talk: 'task', then: 'home' }];
-        act.x = DOOR.x; act.y = DOOR.y;
-      } else {
-        act.clip = true;
-        act.path = [{ x: DOOR.x, y: DOOR.y }, ...pathBetween(26, 84, act.home.x, act.home.y)];
-        act.x = DOOR.x; act.y = DOOR.y;
-      }
-    }
+    if (!act) continue; // still outside the door
     act.agent = ag;
     updateShown(act);
-    // coffee corner: sit on the sofa while idle, go back to the bench when work resumes
+    // coffee corner: sit on a sofa while idle, go back to the bench when work resumes
     if (act.mode === 'work' && !act.meeting && !act.path.length) {
       if (act.shown === 'coffee' && act.seat === undefined) {
-        const seat = [1, 2].find((i) => !usedSeats.has(i));
-        if (seat !== undefined) { act.seat = seat; usedSeats.add(seat); routeTo(act, SEATS[seat].x, SEATS[seat].y); }
+        const seat = SL.seats.findIndex((p, i) => i > 0 && !usedSeats.has(i));
+        if (seat >= 0) { act.seat = seat; usedSeats.add(seat); routeTo(act, SL.seats[seat].x, SL.seats[seat].y); }
       } else if (act.shown !== 'coffee' && act.seat !== undefined) {
         usedSeats.delete(act.seat); act.seat = undefined; routeTo(act, act.home.x, act.home.y);
       }
@@ -229,8 +292,8 @@ function syncActors() {
     let target = null;
     if (meeting) target = null; // stand still while someone is talking to us
     else if (mail && head.shown !== 'waiting') target = { ...MAIL_SPOT, face: 'front', mail: true };
-    else if (partner && partner.mode === 'work' && !partner.path.length) target = { x: Math.min(372, partner.x + 13), y: partner.y, face: 'front', talkWith: partner.key };
-    else if (head.shown === 'coffee') target = { ...SEATS[0], face: 'front', sit: true };
+    else if (partner && partner.mode === 'work' && !partner.path.length) target = { x: Math.min(L.w - 12, partner.x + 13), y: partner.y, face: 'front', talkWith: partner.key };
+    else if (head.shown === 'coffee') target = { ...L.seats[0], face: 'front', sit: true };
     else if (head.shown !== 'waiting') target = STATION_POS[head.shown] || STATION_POS.console;
     head.talkWith = target && target.talkWith ? target.talkWith : null;
     head.reading = !!(target && target.mail) && !head.path.length && Math.hypot(head.x - MAIL_SPOT.x, head.y - MAIL_SPOT.y) < 2;
@@ -242,7 +305,6 @@ function syncActors() {
   }
 
   for (const a of actors.values()) if (!seen.has(a.key) && a.mode !== 'leave' && a.mode !== 'gone') { if (a.head) actors.delete(a.key); else leave(a, null); }
-  state.overflow = overflow;
 }
 
 function updateShown(act) {
@@ -253,8 +315,8 @@ function updateShown(act) {
 function leave(act, head, report) {
   act.mode = 'leave';
   act.seat = undefined;
-  const exit = [...pathBetween(act.x, act.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
-  if (report && head) {
+  const exit = exitPath(act);
+  if (report && head && meetingCount() < MEET_MAX) {
     // walk over to the lab head and hand in the report before leaving
     const m = queuedMeetPoint(head); act.pendingMeet = true;
     act.path = [...pathBetween(act.x, act.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.8, talk: 'report', then: 'door' }];
@@ -269,7 +331,7 @@ function stepActors(dt) {
       const m = a.meeting; a.meeting = null; a.pendingMeet = false;
       if (m.talk === 'task') a.clip = true;
       if (m.then === 'home') { a.path = pathBetween(a.x, a.y, a.home.x, a.home.y); }
-      if (m.then === 'door') a.path = [...pathBetween(a.x, a.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
+      if (m.then === 'door') a.path = exitPath(a);
     }
     const speed = a.head ? 70 : 55;
     if (a.path.length) {
@@ -305,14 +367,28 @@ function frame(ts) {
   requestAnimationFrame(frame);
 }
 
+const easeOut = (p) => 1 - Math.pow(1 - Math.max(0, Math.min(1, p)), 3);
+
 function draw() {
   const t = tSec;
   const nowMs = now();
+  const nowP = performance.now();
+  camW = cameraAt(cam.from, cam.to, cam.t0, nowP, ZOOM_MS);
+  scale = view.width / camW;
+  const reveal = nowP - revealAt;
+  const oldW = TIERS[revealFromTier].w, oldH = TIERS[revealFromTier].h;
+  const revealing = reveal < REVEAL_MS + 1500 && tier > revealFromTier;
+  const newLamps = A.worldLamps(L.w).filter((x) => x >= oldW);
+  const lampOn = revealing ? (lx) => {
+    const j = newLamps.indexOf(lx); if (j < 0) return 1;
+    const age = reveal - 300 - 120 * j;
+    return age < 0 ? 0 : age < 200 ? (Math.floor(age / 45) % 2 ? 1 : 0.15) : 1;
+  } : null;
   const head = [...actors.values()].find((a) => a.head);
   const researchers = [...actors.values()].filter((a) => !a.head);
   const doorOpen = [...actors.values()].some((a) => Math.hypot(a.x - DOOR.x, a.y - DOOR.y) < 22) ? 1 : 0;
   const bars = [...actors.values()].map((a) => ({ level: a.agent && a.agent.status === 'working' ? 1 : 0.2, color: a.head ? PAL.cyan : a.coat }));
-  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0 });
+  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0, lampOn });
 
   // counters + shared stations
   A.drawCounter(32, 152, t); A.drawCounter(238, 330, t);
@@ -328,22 +404,46 @@ function draw() {
   items.push({ y: ROCKET_PAD.y, draw: () => A.propRocket(ROCKET_PAD.x, ROCKET_PAD.y, t, headSt === 'rocket', headRes, nowMs, fx) });
   items.push({ y: BIN.y, draw: () => A.propRecycleBin(BIN.x, BIN.y, t, headSt === 'recycle', fx) });
   items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, !head || head.walking || head.reading ? false : (headSt === 'console' || headSt === 'summon' || headSt === 'waiting'), fx) });
-  items.push({ y: LOUNGE.y - 0.5, draw: () => A.drawLoungeBack(LOUNGE.x, LOUNGE.y, t) });
-  items.push({ y: LOUNGE.y + 0.5, draw: () => A.drawLoungeFront(LOUNGE.x, LOUNGE.y, t, fx) });
-  SLOTS.forEach((s, i) => {
+  for (const so of L.sofas) {
+    items.push({ y: so.y - 0.5, draw: () => A.drawLoungeBack(so.x, so.y, t) });
+    items.push({ y: so.y + 0.5, draw: () => A.drawLoungeFront(so.x, so.y, t, fx) });
+  }
+  const oldCap = capacity(revealFromTier);
+  L.slots.forEach((s, i) => {
     const occ = researchers.find((a) => a.slot === i && a.mode === 'work' && a.seat === undefined && !a.path.length);
-    items.push({ y: s.y + 0.5, draw: () => { A.drawBench(s.x, s.y, i % 2, i); if (occ) drawBenchProp(occ, s, t, nowMs); } });
+    let dy = 0, alpha = 1;
+    if (revealing && i >= oldCap) {
+      // new benches drop in one after another
+      const p = (reveal - 250 - 50 * (i - oldCap)) / 350;
+      dy = -6 * (1 - easeOut(p)); alpha = Math.max(0, Math.min(1, p * 2));
+      if (p >= 1 && !landed.has(i)) {
+        landed.add(i);
+        for (let k = 0; k < 2; k++) fx.spawn('steam', s.x - 8 + k * 16, s.y + 8, {});
+        if (i % 3 === 0) for (let k = 0; k < 3; k++) fx.spawn('confetti', s.x, s.y - 4);
+      }
+    }
+    items.push({ y: s.y + 0.5, draw: () => {
+      if (alpha <= 0) return;
+      bctx.globalAlpha = alpha; A.drawBench(s.x, s.y + dy, i % 2, i); bctx.globalAlpha = 1;
+      if (occ) drawBenchProp(occ, s, t, nowMs);
+    } });
   });
   for (const a of actors.values()) items.push({ y: a.y, draw: () => drawActor(a, t) });
   items.sort((p, q) => p.y - q.y);
   for (const it of items) it.draw();
   if (headSt === 'summon') A.propPortal(DOOR.x, DOOR.y - 14, t);
   fx.draw();
+  if (revealing && reveal < REVEAL_MS) {
+    // the new wing starts dark and fades in
+    bctx.fillStyle = `rgba(5,7,13,${(0.85 * (1 - reveal / REVEAL_MS)).toFixed(3)})`;
+    bctx.fillRect(oldW, 0, L.w - oldW, L.h);
+    bctx.fillRect(0, oldH, oldW, L.h - oldH);
+  }
 
-  // to screen
+  // to screen: the camera shows the top-left camW × camW·9/16 of the world
   vctx.imageSmoothingEnabled = false;
   vctx.clearRect(0, 0, view.width, view.height);
-  vctx.drawImage(buf, 0, 0, W * scale, H * scale);
+  vctx.drawImage(buf, 0, 0, camW, (camW * 9) / 16, 0, 0, view.width, view.height);
   drawOverlay(t, nowMs);
 }
 
@@ -398,6 +498,7 @@ function speech(a, t, nowMs, talkNow) {
   if (a.head && a.reading) return T.mail.read;
   if (a.head) {
     const m = [...actors.values()].find((o) => o.meeting);
+    if (!m && a.briefUntil > t && !a.walking) return T.talk.task; // batch briefing: more arrivals than meeting spots
     if (m) return m.meeting.talk === 'task' ? (turn ? '' : T.talk.task) : (turn ? T.talk.reportAck : '');
     if (talkNow && a.talkWith) return turn ? '' : T.talk[talkNow.kind === 'report' ? 'reportAck' : 'task'];
   } else if (talkNow) {
@@ -438,7 +539,9 @@ function drawOverlay(t, nowMs) {
     const { lines: slLines, exact } = statusLines(sesM, sesM.agents.main, nowMs);
     const n = agentCounts(sesM, nowMs, IDLE_AFTER);
     const G = '#7dff9a', D = '#3f8f57';
-    const lines = [...slLines, [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', D], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', D], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]]];
+    const agentRow = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', D], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', D], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
+    if (lab.queued) agentRow.push([' · ', D], [`${lab.queued} ${T.groups.queued}`, PAL.amber]);
+    const lines = [...slLines, agentRow];
     const lh = M.h / lines.length;
     const mfs = Math.max(Math.round(8 * (window.devicePixelRatio || 1)), Math.floor(lh * k * 0.78));
     c.save();
@@ -486,14 +589,14 @@ function drawOverlay(t, nowMs) {
     }
   }
 
-  if (state.overflow) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${state.overflow} ${T.more}`, DOOR.x * k, 18 * k); }
+  if (lab.queued) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${lab.queued} ${T.more}`, DOOR.x * k, 18 * k); }
 
   const sid = focusId();
   state.focus = sid;
   if (!sid) {
     c.font = font(Math.round(k * 4.5));
     c.fillStyle = '#c7cfe8';
-    c.fillText(T.empty, 192 * k, 140 * k);
+    c.fillText(T.empty, (L.w / 2) * k, Math.round(L.h * 0.65) * k);
     return;
   }
   const s = state.sessions[sid];
@@ -731,4 +834,4 @@ try { if (localStorage.getItem('agentlab.logHidden') === '1') setLogHidden(true)
 resize();
 connect();
 requestAnimationFrame(frame);
-window.__agentLab = { get state() { return state; }, actors };
+window.__agentLab = { get state() { return state; }, actors, get tier() { return tier; }, get camW() { return camW; }, get queued() { return lab.queued; }, get layout() { return L; } };

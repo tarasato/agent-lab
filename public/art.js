@@ -46,6 +46,17 @@ export function hash(str) {
 
 let staticLayer = null;
 
+// The world grows east and south with the crew (see lib/layout.mjs). The classic 384×216 room
+// stays where it is at the top-left; each extra 128 px wall segment gets its own lamp, shelf,
+// window and plant.
+let world = { w: W, h: H, tier: 0 };
+/** Set the world size (rebuilds the static layer on the next frame). */
+export function setWorld({ w, h, tier }) { world = { w, h, tier }; staticLayer = null; }
+/** x of each 128 px wall segment east of the classic room. */
+export function eastSegments(w = world.w) { const out = []; for (let x0 = W; x0 < w; x0 += 128) out.push(x0); return out; }
+/** Ceiling lamps: the classic three, then one per east segment. */
+export function worldLamps(w = world.w) { return [70, 192, 314, ...eastSegments(w).map((x0) => x0 + 64)]; }
+
 /** Deterministic pseudo-random 0..1 from integers (for textures that never change). */
 function rnd(a, b = 0) {
   let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) >>> 0;
@@ -54,22 +65,24 @@ function rnd(a, b = 0) {
 }
 
 function buildStatic() {
-  const cv = (typeof OffscreenCanvas !== 'undefined') ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
+  const WW = world.w, WH = world.h;
+  const cv = (typeof OffscreenCanvas !== 'undefined') ? new OffscreenCanvas(WW, WH) : Object.assign(document.createElement('canvas'), { width: WW, height: WH });
   const prev = ctx;
   ctx = cv.getContext('2d');
   // wall panels with rivets and a faint texture
-  r(0, 0, W, FLOOR_Y, PAL.wall);
-  for (let x = 0; x < W; x += 32) {
+  r(0, 0, WW, FLOOR_Y, PAL.wall);
+  for (let x = 0; x < WW; x += 32) {
     r(x, 0, 1, FLOOR_Y, PAL.wallLine); r(x + 1, 0, 30, FLOOR_Y, PAL.wallPanel); r(x + 2, 2, 28, FLOOR_Y - 6, PAL.wall);
     for (const yy of [5, FLOOR_Y - 9]) { px(x + 4, yy, '#2a3557'); px(x + 28, yy, '#2a3557'); }
   }
   for (let i = 0; i < 260; i++) { const x = Math.floor(rnd(i, 1) * W), y = Math.floor(rnd(i, 2) * (FLOOR_Y - 6)); px(x, y, rnd(i, 3) < 0.5 ? '#141b2f' : '#10162a'); }
-  r(0, FLOOR_Y - 4, W, 4, PAL.trim); r(0, FLOOR_Y - 4, W, 1, '#2d3960');
+  for (let i = 0; i < Math.round(((WW - W) / W) * 260); i++) { const x = W + Math.floor(rnd(i + 5000, 1) * (WW - W)), y = Math.floor(rnd(i + 5000, 2) * (FLOOR_Y - 6)); px(x, y, rnd(i, 3) < 0.5 ? '#141b2f' : '#10162a'); }
+  r(0, FLOOR_Y - 4, WW, 4, PAL.trim); r(0, FLOOR_Y - 4, WW, 1, '#2d3960');
   // ceiling lamps (housings; the light cones are dynamic)
-  for (const lx of [70, 192, 314]) { r(lx - 8, 0, 16, 3, PAL.metalD); r(lx - 6, 3, 12, 1, '#fff8d8'); }
+  for (const lx of worldLamps(WW)) { r(lx - 8, 0, 16, 3, PAL.metalD); r(lx - 6, 3, 12, 1, '#fff8d8'); }
   // pipes along the wall + valves
-  r(0, 56, W, 3, '#3b4566'); r(0, 56, W, 1, '#56628c'); r(0, 58, W, 1, '#262e48');
-  for (let x = 14; x < W; x += 46) { r(x, 55, 3, 5, '#56628c'); }
+  r(0, 56, WW, 3, '#3b4566'); r(0, 56, WW, 1, '#56628c'); r(0, 58, WW, 1, '#262e48');
+  for (let x = 14; x < WW; x += 46) { r(x, 55, 3, 5, '#56628c'); }
   for (const vx of [96, 252]) { r(vx, 6, 3, 50, '#3b4566'); r(vx, 6, 1, 50, '#56628c'); r(vx - 2, 30, 7, 3, '#7a3040'); px(vx + 1, 29, PAL.red); }
   // drooping cables from the monitor
   ctx.strokeStyle = '#0a0d18'; ctx.lineWidth = 1;
@@ -85,19 +98,25 @@ function buildStatic() {
   r(348, 40, 10, 9, '#11823b'); r(352, 41, 2, 2, '#ffffff'); r(351, 43, 4, 1, '#ffffff'); for (let i = 0; i < 3; i++) px(350 + i * 2, 46, '#9be7ff'); // safety shower
   r(361, 40, 10, 9, '#11823b'); r(364, 43, 4, 2, '#ffffff'); px(363, 42, '#9be7ff'); px(368, 42, '#9be7ff'); // eye wash
   r(374, 40, 8, 9, '#f2c230'); ctx.fillStyle = PAL.dark; ctx.beginPath(); ctx.moveTo(378, 41); ctx.lineTo(381, 47); ctx.lineTo(375, 47); ctx.closePath(); ctx.fill(); px(378, 44, '#f2c230'); // hazard
+  // east wing: one shelf + a vertical pipe per wall segment (windows are dynamic)
+  eastSegments(WW).forEach((x0, i) => {
+    drawShelvesStatic(x0 + 36, 14, (i + 1) % 2);
+    r(x0 + 2, 6, 3, 50, '#3b4566'); r(x0 + 2, 6, 1, 50, '#56628c');
+  });
   // floor tiles with wear + grout
-  for (let y = FLOOR_Y; y < H; y += 12) for (let x = 0; x < W; x += 12) {
+  for (let y = FLOOR_Y; y < WH; y += 12) for (let x = 0; x < WW; x += 12) {
     r(x, y, 12, 12, ((x + y) / 12) % 2 ? PAL.floorA : PAL.floorB);
     if (rnd(x, y) < 0.35) px(x + 2 + Math.floor(rnd(y, x) * 8), y + 3 + Math.floor(rnd(x + 1, y) * 7), '#232b4a');
   }
-  for (let y = FLOOR_Y; y < H; y += 12) r(0, y, W, 1, PAL.floorLine);
-  for (let x = 0; x < W; x += 12) r(x, FLOOR_Y, 1, H - FLOOR_Y, 'rgba(10,14,28,0.35)');
+  for (let y = FLOOR_Y; y < WH; y += 12) r(0, y, WW, 1, PAL.floorLine);
+  for (let x = 0; x < WW; x += 12) r(x, FLOOR_Y, 1, WH - FLOOR_Y, 'rgba(10,14,28,0.35)');
   // shadow under the wall trim
-  r(0, FLOOR_Y, W, 3, 'rgba(0,0,0,0.25)');
+  r(0, FLOOR_Y, WW, 3, 'rgba(0,0,0,0.25)');
   // hazard stripes in front of the risky stations
   hazard(238, 85, 92, 2); hazard(338, 106, 28, 2);
-  // plants
-  plant(30, 96); plant(378, 178);
+  // plants (the classic corner plant moves to the east wall once the lab grows)
+  plant(30, 96);
+  if (world.tier > 0) { plant(WW - 6, 178); for (const x0 of eastSegments(WW)) plant(x0 + 122, 80); } else plant(378, 178);
   ctx = prev;
   return cv;
 }
@@ -161,13 +180,18 @@ export function drawRoom(t, info) {
   ctx.drawImage(staticLayer, 0, 0);
   // neon strip with an occasional flicker
   const flick = 0.85 + 0.15 * Math.sin(t * 7) * (Math.sin(t * 0.7) > 0.95 ? 1 : 0.1);
-  ctx.globalAlpha = flick; r(0, 3, W, 1, PAL.cyan); ctx.globalAlpha = 1;
-  // light cones from the ceiling lamps
-  for (const lx of [70, 192, 314]) {
+  ctx.globalAlpha = flick; r(0, 3, world.w, 1, PAL.cyan); ctx.globalAlpha = 1;
+  // light cones from the ceiling lamps (info.lampOn(x) → 0..1 while a new wing lights up)
+  for (const lx of worldLamps()) {
+    const on = info.lampOn ? info.lampOn(lx) : 1;
+    if (on <= 0) continue;
+    ctx.globalAlpha = on;
     const g = ctx.createLinearGradient(0, 4, 0, 150);
     g.addColorStop(0, 'rgba(255,248,216,0.10)'); g.addColorStop(1, 'rgba(255,248,216,0)');
     ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(lx - 6, 4); ctx.lineTo(lx + 6, 4); ctx.lineTo(lx + 34, 150); ctx.lineTo(lx - 34, 150); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 1;
   }
+  for (const x0 of eastSegments()) drawWindow(t, x0 + 98, 10);
   // sun ray from the window
   ctx.globalAlpha = 0.05 + 0.02 * Math.sin(t * 0.8);
   ctx.fillStyle = '#9fb3ff'; ctx.beginPath(); ctx.moveTo(102, 30); ctx.lineTo(118, 30); ctx.lineTo(150, 110); ctx.lineTo(120, 110); ctx.closePath(); ctx.fill();
@@ -178,6 +202,7 @@ export function drawRoom(t, info) {
   drawWindow(t, 100, 10);
   drawClock(110, 42);
   drawMonitor(t);
+  if (info.phaseBoard) drawPhaseBoard(t);
   // shelf glints
   for (let i = 0; i < 3; i++) { const k = Math.floor(t * 0.7 + i * 2.3) % 12; px(44 + k * 9 + (i % 2) * 218, 20 + (i % 2) * 18, '#ffffff'); }
 }
@@ -229,6 +254,18 @@ function drawMonitor(t) {
   px(x + w - 3, y + h + 1, Math.floor(t * 1.5) % 2 ? PAL.lime : '#1f5a2a');
 }
 
+// Second board on the first east wall segment: workflow phases with done / total (text drawn
+// crisp by the app on top of PHASE_BOARD.text).
+export const PHASE_BOARD = { x: 394, y: 8, w: 110, h: 40, text: { x: 397, y: 9, w: 104, h: 38 } };
+function drawPhaseBoard(t) {
+  const { x, y, w, h } = PHASE_BOARD;
+  r(x - 2, y - 2, w + 4, h + 4, PAL.metalD); r(x - 1, y - 1, w + 2, h + 2, '#1a2236');
+  r(x, y, w, h, '#0a0d1f');
+  for (let yy = y; yy < y + h; yy += 2) r(x, yy, w, 1, 'rgba(0,0,0,0.25)');
+  glow(x + w / 2, y + h / 2, 60, PAL.violet, 0.05);
+  px(x + w - 3, y + h + 1, Math.floor(t * 1.5 + 1) % 2 ? PAL.violet : '#3a2a6a');
+}
+
 // ---------------------------------------------------------------- furniture
 
 export const COUNTER_Y = 66; // top of the back counter
@@ -264,8 +301,9 @@ function clutter(x, top, kind) {
 
 const BENCH_CLUTTER = ['papers', 'mug', 'pens', 'notebook', 'papers', 'rack', 'mug', 'notebook'];
 
-export function drawBench(x, y, tone = 0, idx = 0) {
+export function drawBench(x, y, tone = 0, idx = 0, stripe = null) {
   // y = stand line of the person behind it; table top in front of their legs
+  // stripe = colour of the workflow phase that owns this bay (1 px line on the apron)
   const top = y - 6;
   r(x - 19, top + 16, 38, 2, 'rgba(0,0,0,0.3)'); // floor shadow
   r(x - 20, top, 40, 3, PAL.counterTop); r(x - 20, top, 40, 1, '#4f5d8f');
@@ -273,6 +311,7 @@ export function drawBench(x, y, tone = 0, idx = 0) {
   r(x - 20, top + 10, 40, 1, PAL.counterEdge);
   r(x - 18, top + 11, 2, 5, PAL.metalD); r(x + 16, top + 11, 2, 5, PAL.metalD);
   r(x - 6, top + 5, 12, 2, PAL.counterEdge); px(x, top + 6, PAL.metal);
+  if (stripe) r(x - 19, top + 8, 38, 1, stripe);
   clutter(x + 14, top, BENCH_CLUTTER[idx % BENCH_CLUTTER.length]);
 }
 
