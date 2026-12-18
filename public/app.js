@@ -39,8 +39,7 @@ const MAIL_SPOT = { x: 298, y: 92 };  // beside the tube
 const FRESH_MS = 20 * 1000;
 
 // ------------------------------------------------------------ state
-let lang = localStorage.getItem('agentlab.lang') || 'th';
-let T = I18N[lang];
+const T = I18N.en;
 let state = createState();
 let modes = [];
 let clockOffset = 0;
@@ -61,9 +60,12 @@ A.setCtx(bctx);
 
 let scale = 1;
 function resize() {
-  const wrap = view.parentElement;
+  const stage = view.parentElement.parentElement;
   const dpr = window.devicePixelRatio || 1;
-  const cssW = wrap.clientWidth;
+  const cs = getComputedStyle(stage);
+  const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+  const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
+  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * W) / H)));
   const cssH = Math.round((cssW * H) / W);
   view.style.width = cssW + 'px';
   view.style.height = cssH + 'px';
@@ -72,6 +74,7 @@ function resize() {
   scale = view.width / W;
 }
 window.addEventListener('resize', resize);
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(view.parentElement.parentElement);
 
 // ------------------------------------------------------------ data
 function connect() {
@@ -138,6 +141,12 @@ function routeTo(act, x, y, extra = []) {
   act.tx = x; act.ty = y;
   act.path = [...pathBetween(act.x, act.y, x, y), ...extra];
 }
+/** Meeting spot next to the head; several visitors line up instead of overlapping. */
+function queuedMeetPoint(head) {
+  const m = meetPoint(head);
+  const n = [...actors.values()].filter((o) => o.pendingMeet).length;
+  return { x: Math.max(24, m.x - n * 13), y: m.y };
+}
 function meetPoint(head) {
   if (!head) return { x: 150, y: 112 };
   if (Math.abs(head.x - 192) < 40 && Math.abs(head.y - 112) < 12) return { x: 152, y: 112 };
@@ -191,7 +200,7 @@ function syncActors() {
       act.x = 26; act.y = 84;
       if (fresh) {
         // hand-over: walk to the lab head, receive the clipboard, then go to the bench
-        const m = meetPoint(head);
+        const m = queuedMeetPoint(head); act.pendingMeet = true;
         act.path = [{ x: DOOR.x, y: DOOR.y }, { x: 26, y: 84 }, ...pathBetween(26, 84, m.x, m.y), { x: m.x, y: m.y, wait: 1.6, talk: 'task', then: 'home' }];
         act.x = DOOR.x; act.y = DOOR.y;
       } else {
@@ -247,7 +256,7 @@ function leave(act, head, report) {
   const exit = [...pathBetween(act.x, act.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
   if (report && head) {
     // walk over to the lab head and hand in the report before leaving
-    const m = meetPoint(head);
+    const m = queuedMeetPoint(head); act.pendingMeet = true;
     act.path = [...pathBetween(act.x, act.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.8, talk: 'report', then: 'door' }];
   } else act.path = exit;
 }
@@ -257,7 +266,7 @@ function stepActors(dt) {
   for (const a of actors.values()) {
     if (a.meeting) {
       if (tNow < a.meeting.until) { a.walking = false; continue; }
-      const m = a.meeting; a.meeting = null;
+      const m = a.meeting; a.meeting = null; a.pendingMeet = false;
       if (m.talk === 'task') a.clip = true;
       if (m.then === 'home') { a.path = pathBetween(a.x, a.y, a.home.x, a.home.y); }
       if (m.then === 'door') a.path = [...pathBetween(a.x, a.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
@@ -605,10 +614,8 @@ function renderPanel(force) {
   const t = Date.now();
   if (!force && t - lastPanel < 250) return;
   lastPanel = t;
-  document.documentElement.lang = lang;
   $('title').textContent = T.title;
   $('subtitle').textContent = T.subtitle;
-  $('lang').textContent = T.lang;
   $('guide-btn').textContent = T.guide.button;
   $('agents-h').textContent = T.agents;
   $('feed-h').textContent = T.feed;
@@ -664,10 +671,27 @@ function renderPanel(force) {
     else if (f.type === 'tool_end') { what = `${T.ev.fail} · ${f.summary || f.tool}`; li.className = 'bad'; }
     else if (f.type === 'wait') { what = `${T.ev.wait}${f.summary ? ' · ' + f.summary : ''}`; li.className = 'warn'; }
     else what = T.ev[f.type] || f.type;
-    li.innerHTML = `<time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}`;
+    const open = allExpanded || expanded.has(f.n);
+    li.classList.add('entry'); if (open) li.classList.add('open');
+    li.dataset.n = f.n;
+    li.title = open ? '' : T.log.more;
+    li.innerHTML = `<span class="txt"><time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}</span>${open ? `<button class="less" type="button" aria-label="collapse">${T.log.less}</button>` : ''}`;
     feed.appendChild(li);
   }
+  $('expand-all').textContent = allExpanded ? T.log.collapseAll : T.log.expandAll;
+  $('log-toggle').textContent = T.log.hide;
+  $('log-show').textContent = T.log.show;
   if (!$('guide').hidden) renderGuide();
+}
+
+// ------------------------------------------------------------ event log: hide / expand
+const expanded = new Set();
+let allExpanded = false;
+function setLogHidden(hidden) {
+  $('main').classList.toggle('log-hidden', hidden);
+  $('log-show').hidden = !hidden;
+  try { localStorage.setItem('agentlab.logHidden', hidden ? '1' : '0'); } catch { /* private mode */ }
+  resize();
 }
 
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
@@ -684,13 +708,26 @@ setInterval(() => {
 }, 1000);
 setInterval(() => renderPanel(true), 5000);
 
-$('lang').addEventListener('click', () => { lang = lang === 'th' ? 'en' : 'th'; T = I18N[lang]; localStorage.setItem('agentlab.lang', lang); renderPanel(true); });
 $('session').addEventListener('change', (e) => { focusChoice = e.target.value; actors.clear(); renderPanel(true); });
+$('feed').addEventListener('click', (e) => {
+  const li = e.target.closest('li.entry'); if (!li) return;
+  const n = Number(li.dataset.n);
+  if (allExpanded) { allExpanded = false; for (const x of state.feed) expanded.add(x.n); }
+  if (expanded.has(n)) expanded.delete(n); else expanded.add(n);
+  renderPanel(true);
+});
+$('expand-all').addEventListener('click', () => { allExpanded = !allExpanded; expanded.clear(); renderPanel(true); });
+$('log-toggle').addEventListener('click', () => setLogHidden(true));
+$('log-show').addEventListener('click', () => setLogHidden(false));
+window.addEventListener('keydown', (e) => {
+  if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setLogHidden(!$('main').classList.contains('log-hidden'));
+});
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
 $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('guide').hidden = true; });
 
+try { if (localStorage.getItem('agentlab.logHidden') === '1') setLogHidden(true); } catch { /* ignore */ }
 resize();
 connect();
 requestAnimationFrame(frame);

@@ -65,11 +65,11 @@ test('unknown and identical names are made unique and stay stable', () => {
   ev('p2', 2);
   applyEvent(s, { sid: 's', aid: 'q1', ts: 3, type: 'agent_start', label: 'Review code' });
   applyEvent(s, { sid: 's', aid: 'q2', ts: 4, type: 'agent_start', label: 'Review code' });
-  let names = displayNames(s.sessions.s, 'นักวิจัย');
-  assert.deepEqual(names, { p1: 'นักวิจัย 1', p2: 'นักวิจัย 2', q1: 'Review code', q2: 'Review code #2' });
+  let names = displayNames(s.sessions.s, 'Researcher');
+  assert.deepEqual(names, { p1: 'Researcher 1', p2: 'Researcher 2', q1: 'Review code', q2: 'Review code #2' });
   ev('p1', 10);
-  names = displayNames(s.sessions.s, 'นักวิจัย');
-  assert.equal(names.p1, 'นักวิจัย 1', 'numbering does not move when agents act');
+  names = displayNames(s.sessions.s, 'Researcher');
+  assert.equal(names.p1, 'Researcher 1', 'numbering does not move when agents act');
   assert.equal(new Set(Object.values(names)).size, 4);
 });
 

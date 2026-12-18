@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="th">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -15,16 +15,16 @@
     <span id="mode" class="pill mode"></span>
     <span id="conn" class="pill"></span>
     <label><span id="session-l"></span> <select id="session"></select></label>
-    <button id="lang" type="button">EN</button>
-    <button id="guide-btn" class="guide-btn" type="button">คู่มือ</button>
+    <button id="guide-btn" class="guide-btn" type="button">Guide</button>
   </div>
 </header>
-<main>
+<main id="main">
+  <button id="log-show" type="button" class="log-show" title="Show the panel (L)" hidden></button>
   <section class="stage"><div class="canvas-wrap"><canvas id="lab"></canvas></div></section>
   <aside>
     <h2 id="agents-h"></h2>
     <ul id="agents"></ul>
-    <h2 id="feed-h"></h2>
+    <div class="panel-head"><h2 id="feed-h"></h2><span class="spacer"></span><button id="expand-all" type="button" class="mini"></button><button id="log-toggle" type="button" class="mini" title="Hide the panel (L)"></button></div>
     <ul id="feed"></ul>
   </aside>
 </main>
