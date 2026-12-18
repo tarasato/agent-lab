@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, buildCity, spotAt, findPath, pathLength, lineClear, walkable,
+  camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, personBox, boundsOf,
+  HOUSES_PER_ROW, CELL, ASPECT,
+} from '../lib/city.mjs';
+import { STATIONS } from '../lib/mapping.mjs';
+import { buildCityLegend } from '../lib/legend.mjs';
+import { I18N } from '../public/i18n.js';
+
+const ses = (list) => {
+  const agents = { main: { id: 'main', kind: 'head', startedAt: 0, status: 'working' } };
+  for (const a of list) agents[a.id] = { kind: 'researcher', agentType: '', phase: '', batch: '', status: 'working', ...a };
+  return { agents };
+};
+const cellFree = (city, p) => walkable(city.grid, Math.floor(p.x / CELL), Math.floor(p.y / CELL));
+const inside = (r, p) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+
+test('every lab station has a place in the city (district, home, or stay put)', () => {
+  for (const st of STATIONS) {
+    const h = districtFor(st, { head: true }), s = districtFor(st, { head: false });
+    for (const d of [h, s]) assert.ok(d === null || d === 'home' || DISTRICT_IDS.includes(d), `${st} → ${d}`);
+  }
+  assert.equal(districtFor('microscope'), 'library');
+  assert.equal(districtFor('computer'), 'forge');
+  assert.equal(districtFor('flask'), 'alchemy');
+  assert.equal(districtFor('centrifuge'), 'colosseum');
+  assert.equal(districtFor('rocket'), 'skyport');
+  assert.equal(districtFor('antenna'), 'observatory');
+  assert.equal(districtFor('tube'), 'teleport');
+  assert.equal(districtFor('summon', { head: true }), 'guild');
+  assert.equal(districtFor('coffee'), 'tavern');
+  assert.equal(districtFor('console', { head: true }), 'citadel');
+  assert.equal(districtFor('console'), 'home', 'a sub-agent thinks at home');
+  assert.equal(districtFor('waiting', { head: true }), null, 'waiting: stay put with a beacon');
+  assert.equal(districtFor('talk', { head: true }), null, 'the head walks to its talk partner');
+});
+
+test('cityQuarters: a workflow run is one quarter, its phases are streets; bursts get a squad; the rest live in the commons', () => {
+  const s = ses([
+    { id: 'p1', startedAt: 10 }, // plain spawn
+    { id: 'i1', startedAt: 100, phase: 'Implement', batch: 'wf_a', label: 'impl:A1' },
+    { id: 'i2', startedAt: 120, phase: 'Implement', batch: 'wf_a', label: 'impl:A2' },
+    { id: 'r1', startedAt: 9000, phase: 'Review', batch: 'wf_a' },
+    { id: 'x1', startedAt: 20000, agentType: 'Explore' }, { id: 'x2', startedAt: 20100, agentType: 'Explore' }, { id: 'x3', startedAt: 20200, agentType: 'Explore' },
+    { id: 'j1', startedAt: 30000, phase: 'Implement', batch: 'wf_b' },
+  ]);
+  const q = cityQuarters(s);
+  assert.deepEqual(q.map((x) => [x.kind, x.label]), [['commons', 'Commons'], ['workflow', 'Workflow 1'], ['squad', 'Explore squad'], ['workflow', 'Workflow 2']]);
+  assert.deepEqual(q[1].streets.map((st) => [st.label, st.members]), [['Implement', ['i1', 'i2']], ['Review', ['r1']]]);
+  assert.deepEqual(q[0].streets[0].members, ['p1']);
+  assert.equal(q[1].streets[0].color, q[3].streets[0].color, 'same phase, same colour in every run');
+  assert.deepEqual(cityQuarters(ses([])), []);
+  assert.deepEqual(cityQuarters(null), []);
+});
+
+test('citySignature only changes when a street needs another row of houses', () => {
+  const mk = (n) => [{ key: 'wf:a', streets: [{ key: 'a/Build', members: Array.from({ length: n }, (_, i) => 'a' + i) }] }];
+  assert.equal(citySignature(mk(1)), citySignature(mk(HOUSES_PER_ROW)));
+  assert.notEqual(citySignature(mk(HOUSES_PER_ROW)), citySignature(mk(HOUSES_PER_ROW + 1)));
+});
+
+test('buildCity: districts never overlap, doors / spots / houses are on walkable ground and reachable', () => {
+  const quarters = cityQuarters(ses(Array.from({ length: 64 }, (_, i) => ({ id: 'w' + i, startedAt: i, phase: ['Build', 'Review', 'Fix', 'Verify'][i % 4], batch: 'wf' }))));
+  const city = buildCity(quarters);
+  assert.equal(city.buildings.length, DISTRICTS.length);
+  for (const a of city.buildings) for (const b of city.buildings) {
+    if (a === b) continue;
+    const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    assert.ok(!overlap, `${a.id} overlaps ${b.id}`);
+  }
+  assert.equal(Object.keys(city.houses).length, 64, 'one house per sub-agent');
+  const start = city.byId.citadel.door;
+  for (const b of city.buildings) {
+    assert.ok(cellFree(city, b.door), `${b.id} door`);
+    for (let i = 0; i < 70; i++) {
+      const p = spotAt(b, i);
+      assert.ok(cellFree(city, p), `${b.id} spot ${i}`);
+      assert.ok(!inside(b.body, p), `${b.id} spot ${i} inside the building`);
+    }
+  }
+  for (const h of Object.values(city.houses)) {
+    assert.ok(cellFree(city, h.door), `house door ${h.aid}`);
+    const path = findPath(city.grid, start, h.door);
+    assert.deepEqual(path[path.length - 1], h.door);
+    for (const p of path) assert.ok(cellFree(city, p), 'waypoint on walkable ground');
+  }
+  // the city grows downwards with the quarters, and is at least the core when empty
+  const empty = buildCity([]);
+  assert.ok(city.h > empty.h && city.w === empty.w);
+});
+
+test('findPath: walks around buildings (every leg stays on walkable cells) and is not much longer than needed', () => {
+  const city = buildCity([]);
+  const g = city.grid;
+  const a = city.byId.library.door, b = city.byId.tavern.door;
+  const path = findPath(g, a, b);
+  assert.ok(path.length >= 2);
+  let prev = a;
+  for (const p of path) {
+    const c0 = { i: Math.floor(prev.x / CELL), j: Math.floor(prev.y / CELL) }, c1 = { i: Math.floor(p.x / CELL), j: Math.floor(p.y / CELL) };
+    assert.ok(lineClear(g, c0, c1), `leg ${JSON.stringify(prev)} → ${JSON.stringify(p)} crosses a building`);
+    prev = p;
+  }
+  const manhattan = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+  assert.ok(pathLength(a, path) <= manhattan + 4 * CELL, 'close to the shortest walk');
+  assert.deepEqual(findPath(g, a, a), []);
+  assert.deepEqual(findPath(g, a, { x: a.x + 3, y: a.y }), [{ x: a.x + 3, y: a.y }], 'same cell: straight there');
+});
+
+test('camera: fit, clamp, zoom around the cursor, pinch, lerp and screen ↔ world', () => {
+  const world = { w: 632, h: 900 };
+  const fit = camFit({ x: 100, y: 100, w: 200, h: 50 }, { pad: 0 });
+  assert.equal(fit.w, 200); assert.equal(fit.x, 100); assert.ok(Math.abs(fit.y + fit.w / ASPECT / 2 - 125) < 1e-9);
+  assert.equal(camFit({ x: 0, y: 0, w: 10, h: 10 }, { minW: 160 }).w, 160);
+  const c = camClamp({ x: -500, y: 2000, w: 300 }, world);
+  assert.equal(c.x, 0); assert.ok(Math.abs(c.y - (world.h - 300 / ASPECT)) < 1e-9);
+  const big = camClamp({ x: 0, y: 0, w: 5000 }, world, { maxW: 2000 });
+  assert.equal(big.w, 2000); assert.equal(big.x, (world.w - 2000) / 2);
+  // zooming keeps the point under the cursor fixed
+  const cam = { x: 50, y: 40, w: 400 };
+  const before = screenToWorld(cam, 300, 120, 800);
+  const z = camZoomAt(cam, 2, 300 / 800, 120 / (800 / ASPECT));
+  const after = screenToWorld(z, 300, 120, 800);
+  assert.ok(Math.abs(before.x - after.x) < 1e-9 && Math.abs(before.y - after.y) < 1e-9);
+  assert.equal(z.w, 200);
+  const s = worldToScreen(cam, before.x, before.y, 800);
+  assert.ok(Math.abs(s.x - 300) < 1e-9 && Math.abs(s.y - 120) < 1e-9);
+  // pinch: fingers spread to twice the distance → twice the zoom; the world under the midpoint stays put
+  const p = camPinch(cam, { x: 100, y: 100 }, { x: 200, y: 100 }, { x: 50, y: 100 }, { x: 250, y: 100 }, 800);
+  assert.equal(p.w, 200);
+  const m0 = screenToWorld(cam, 150, 100, 800), m1 = screenToWorld(p, 150, 100, 800);
+  assert.ok(Math.abs(m0.x - m1.x) < 1e-9 && Math.abs(m0.y - m1.y) < 1e-9);
+  const l = camLerp({ x: 0, y: 0, w: 100 }, { x: 100, y: 100, w: 200 }, 10);
+  assert.ok(l.x > 99 && l.w > 199);
+  assert.deepEqual(camLerp(cam, { x: 0, y: 0, w: 1 }, 0), cam);
+  const cc = camCenter({ x: 300, y: 200 }, 160);
+  assert.equal(cc.x + cc.w / 2, 300);
+  assert.ok(inView(cam, { x: 440, y: 50, w: 20, h: 20 }) && !inView(cam, { x: 500, y: 50, w: 20, h: 20 }));
+  assert.ok(inView(cam, { x: 500, y: 50, w: 20, h: 20 }, 60), 'margin');
+});
+
+test('hitTest: agents win over the building behind them; the one in front wins; slop helps fingers', () => {
+  const ents = [
+    { kind: 'building', id: 'library', x: 0, y: 0, w: 40, h: 60 },
+    { kind: 'house', id: 'h1', x: 120, y: 0, w: 20, h: 30 },
+    { kind: 'agent', id: 'a', ...personBox(50, 40) },
+    { kind: 'agent', id: 'b', ...personBox(52, 46) },
+    { kind: 'agent', id: 'c', ...personBox(20, 50) },
+  ];
+  assert.equal(hitTest(ents, 20, 40).id, 'c', 'agent standing in front of a building');
+  assert.equal(hitTest(ents, 50, 30).id, 'b', 'front agent');
+  assert.equal(hitTest(ents, 10, 10).id, 'library');
+  assert.equal(hitTest(ents, 125, 10).id, 'h1');
+  assert.equal(hitTest(ents, 300, 300), null);
+  assert.equal(hitTest(ents, 61, 35), null);
+  assert.equal(hitTest(ents, 61, 35, { slop: 4 }).kind, 'agent');
+  assert.deepEqual(boundsOf([{ x: 1, y: 2 }, { x: 5, y: -1 }], 1), { x: 0, y: -2, w: 6, h: 5 });
+  assert.equal(boundsOf([]), null);
+});
+
+test('city guide: generated from the mapping tables, every district explained', () => {
+  const legend = buildCityLegend();
+  const ids = legend.map((e) => e.id);
+  for (const d of DISTRICT_IDS) assert.ok(ids.includes(d), `district ${d} missing from the city guide`);
+  const lib = legend.find((e) => e.id === 'library');
+  assert.ok(lib.tools.includes('Read') && lib.tools.includes('Grep'));
+  assert.ok(legend.find((e) => e.id === 'skyport').triggers.includes('git push'));
+  assert.ok(legend.find((e) => e.id === 'colosseum').triggers.includes('npm test'));
+  for (const lang of Object.keys(I18N)) for (const e of legend) {
+    const [name, meaning] = (I18N[lang].city && I18N[lang].city.legend[e.id]) || [];
+    assert.ok(name && meaning, `${lang} city text missing for ${e.id}`);
+  }
+});
