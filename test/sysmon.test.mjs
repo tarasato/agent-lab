@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, rate, parsePidStat,
-  procName, looksLikeTest, isClaudeProc, classifyProcs, linkShells, pickProcs, parseGpu, fmtBytes, sparkline,
+  procName, looksLikeTest, isClaudeProc, classifyProcs, linkShells, cmdMatches, pickProcs, parseGpu, fmtBytes, sparkline,
 } from '../lib/sysparse.mjs';
 import { createSampler, claudeAncestor } from '../lib/sysmon.mjs';
 import { createLabServer, labAgents } from '../server.mjs';
+import { createState, applyEvent } from '../lib/state.mjs';
 
 const STAT_A = `cpu  100 0 100 800 0 0 0 0 0 0
 cpu0 50 0 50 400 0 0 0 0 0 0
@@ -134,6 +135,25 @@ test('linkShells: each Bash shell goes to the agent whose Bash call started clos
   assert.deepEqual(linkShells([{ shell: 500, root: 7, startMs: 10_060 }], agents, { sticky: new Map() }).get(500), { sid: 'T', aid: 'other' });
 });
 
+test('linkShells: parallel agents starting commands in the same moment are told apart by the command head', () => {
+  const agents = [
+    { sid: 'S', aid: 'impl-a2', tool: 'Bash', station: 'centrifuge', status: 'working', since: 5000, summary: 'npm test' },
+    { sid: 'S', aid: 'rev-b1', tool: 'Bash', station: 'flask', status: 'working', since: 5000, summary: 'flutter analyze' },
+  ];
+  const shells = [
+    { shell: 10, root: 1, startMs: 5050, cmd: "/bin/bash -c -l eval 'cd app && flutter analyze 2>&1 | tail -5'" },
+    { shell: 11, root: 1, startMs: 5040, cmd: "/bin/bash -c -l eval 'npm test --silent'" },
+  ];
+  const l = linkShells(shells, agents);
+  assert.equal(l.get(10).aid, 'rev-b1');
+  assert.equal(l.get(11).aid, 'impl-a2');
+  assert.ok(cmdMatches('git push', 'bash -c "git -C x push" ; git push origin'));
+  assert.ok(!cmdMatches('npm test', 'bash -c "npm install"'));
+  assert.ok(!cmdMatches('node', 'bash -c "nodemon x"'));
+  assert.ok(!cmdMatches('', 'anything'));
+  assert.ok(cmdMatches('pytest', '/bin/bash -c pytest'));
+});
+
 test('pickProcs: busiest first, plus busy / linked Claude Code processes, capped', () => {
   const rows = [];
   for (let i = 0; i < 30; i++) rows.push({ pid: 1000 + i, name: 'p' + i, cpu: 50 - i, role: '', test: false, link: null });
@@ -166,6 +186,7 @@ function fakeProc(dir, { stat, procs }) {
   fs.writeFileSync(path.join(dir, 'stat'), stat);
   fs.writeFileSync(path.join(dir, 'meminfo'), 'MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n');
   fs.writeFileSync(path.join(dir, 'loadavg'), '1.00 0.50 0.25 1/100 9\n');
+  fs.writeFileSync(path.join(dir, 'uptime'), '1.00 0.50\n'); // booted 1 s before the sample clock
   fs.writeFileSync(path.join(dir, 'net', 'dev'), 'h\nh\neth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n');
   fs.writeFileSync(path.join(dir, 'diskstats'), '8 0 sda 0 0 0 0 0 0 0 0 0 0 0\n');
   for (const p of procs) {
@@ -178,7 +199,7 @@ function fakeProc(dir, { stat, procs }) {
 test('sampler on fixture /proc + /sys: CPU %, link to the agent, GPU, no command lines sent', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-proc-'));
   const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
-  // boot at 1700000000 s; the shell starts 100 s (10000 jiffies) after boot
+  // sample(2000) with uptime 1.00 → boot at 1000 ms; the shell starts 100 s (10000 jiffies) after boot
   const base = [
     { pid: 100, ppid: 1, comm: 'node-MainThread', cmdline: 'node\0/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js\0--secret-flag', ticks: 0, start: 10 },
     { pid: 200, ppid: 100, comm: 'bash', ticks: 0, start: 10000 },
@@ -189,7 +210,7 @@ test('sampler on fixture /proc + /sys: CPU %, link to the agent, GPU, no command
   fs.mkdirSync(path.join(sys, 'class', 'drm', 'card0', 'device'), { recursive: true });
   fs.writeFileSync(path.join(sys, 'class', 'drm', 'card0', 'device', 'gpu_busy_percent'), '42\n');
   fs.mkdirSync(path.join(sys, 'class', 'drm', 'card1', 'device'), { recursive: true }); // no amdgpu files
-  const shellMs = (1700000000 + 100) * 1000;
+  const shellMs = 1000 + 100 * 1000;
   const agents = [{ sid: 'S', aid: 'impl-a2', tool: 'Bash', station: 'centrifuge', status: 'working', since: shellMs + 300 }];
   const s = createSampler({ procRoot: proc, sysRoot: sys, platform: 'linux', getAgents: () => agents, sidRoot: new Map([['S', 100]]) });
   assert.equal(s.sample(1000), null, 'first call = baseline');
@@ -219,9 +240,10 @@ test('sampler degrades on other platforms: CPU + memory from the os module only'
   assert.deepEqual([d.procs, d.gpu, d.net, d.disk], [[], [], null, null]);
 });
 
-test('server streams `sys` samples only while a browser is connected', async () => {
+test('server streams `sys` samples only while a browser is connected', async (t) => {
   const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: os.tmpdir(), sysEveryMs: 150 });
   const { port } = await lab.listen();
+  t.after(() => lab.close());
   const ac = new AbortController();
   const res = await fetch(`http://127.0.0.1:${port}/stream`, { signal: ac.signal });
   const reader = res.body.getReader();
@@ -236,6 +258,10 @@ test('server streams `sys` samples only while a browser is connected', async () 
   ac.abort();
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(lab.sysActive(), false, 'sampling stops with the last browser');
-  assert.deepEqual(labAgents({ sessions: { S: { id: 'S', agents: { main: { id: 'main', tool: '', station: 'coffee', status: 'idle', since: 1 } } } } }), [{ sid: 'S', aid: 'main', tool: '', station: 'coffee', status: 'idle', since: 1 }]);
-  await lab.close();
+  assert.deepEqual(labAgents({ sessions: { S: { id: 'S', agents: { main: { id: 'main', tool: '', station: 'coffee', status: 'idle', since: 1, summary: '' } } } } }), [{ sid: 'S', aid: 'main', tool: '', station: 'coffee', status: 'idle', since: 1, summary: '' }]);
+  // the same command twice in a row: the link uses the latest tool call, not the activity start
+  const st = createState();
+  applyEvent(st, { ts: 1000, sid: 'S', aid: 'a', type: 'tool_start', tool: 'Bash', station: 'centrifuge', summary: 'npm test' });
+  applyEvent(st, { ts: 9000, sid: 'S', aid: 'a', type: 'tool_start', tool: 'Bash', station: 'centrifuge', summary: 'npm test' });
+  assert.equal(labAgents(st).find((x) => x.aid === 'a').since, 9000);
 });
