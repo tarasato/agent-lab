@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { classifyChange, planBatch, createDebouncer, onChildExit, assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale, SHARED_LIB } from '../lib/live.mjs';
 import { createLabServer, parseArgs, assetVersions } from '../server.mjs';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -119,6 +120,7 @@ test('keepStale: only a restarted, empty server keeps the last lab on screen', (
   assert.equal(keepStale({ prevBoot: null, nextBoot: 'b', prevSessions: 0, nextSessions: 0 }), false, 'first load');
 });
 
+
 test('server: --dev flag, boot id, handoff → restore keeps workflow sub-agents and phases', async () => {
   assert.equal(parseArgs(['--dev']).dev, true);
   assert.equal(parseArgs([]).dev, false);
@@ -165,4 +167,92 @@ test('server dev mode: asset versions in the snapshot', async () => {
   assert.equal(st.dev, true); assert.deepEqual(st.assets, v);
   assert.deepEqual(lab.assetsChanged(), v, 'unchanged files: same versions, nothing sent');
   await lab.close();
+});
+
+// ---------------------------------------------------------------- dev restart in tail / demo mode
+const L = (o) => JSON.stringify(o);
+const usage = { input_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 90, output_tokens: 42 };
+const toolLine = (id, name, input) => L({ type: 'assistant', message: { id: 'm' + id, role: 'assistant', usage, content: [{ type: 'tool_use', id: 't' + id, name, input } ] } });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function metrics(lab) {
+  const out = { feed: lab.state.feed.length, seq: lab.state.seq, sessions: {} };
+  for (const s of Object.values(lab.state.sessions)) {
+    out.sessions[s.id] = { add: s.status.add, del: s.status.del, agents: {} };
+    for (const a of Object.values(s.agents)) out.sessions[s.id].agents[a.id] = { tools: a.toolTotal, out: a.tokens.out, phase: a.phase || '', label: a.label || '', status: a.status };
+  }
+  return out;
+}
+
+test('dev restart in tail mode: restored state is not double-counted, the new tailer carries on from the old positions', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlab-dev-'));
+  const labs = [];
+  const make = (o) => { const l = createLabServer(o); labs.push(l); return l; };
+  t.after(async () => { await Promise.all(labs.map((l) => l.close())); fs.rmSync(root, { recursive: true, force: true }); }); // even when an assert fails
+  const proj = path.join(root, 'proj');
+  fs.mkdirSync(proj);
+  const main = path.join(proj, 'sess1.jsonl');
+  const lines = [L({ type: 'user', cwd: '/home/u/demo-app', message: { role: 'user', content: 'go' } })];
+  for (let i = 0; i < 40; i++) lines.push(i % 2 ? toolLine(i, 'Bash', { command: 'npm test' }) : toolLine(i, 'Edit', { file_path: 'a.ts', old_string: 'a\nb', new_string: 'a\nb\nc' }));
+  // the last line is still being written when the server restarts (no newline yet)
+  const partial = toolLine(99, 'Grep', { pattern: 'x' });
+  fs.writeFileSync(main, lines.join('\n') + '\n' + partial.slice(0, 30));
+  const wf = path.join(proj, 'sess1', 'subagents', 'workflows', 'wf_run1');
+  fs.mkdirSync(wf, { recursive: true });
+  fs.writeFileSync(path.join(wf, 'agent-w1.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'impl:A2', workflowPhase: 'Build', inWorkflowRun: true }));
+  fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), toolLine(200, 'Edit', { file_path: 'b.ts' }) + '\n');
+  fs.writeFileSync(path.join(wf, 'journal.jsonl'), L({ type: 'started', agentId: 'w1', label: 'impl:A2', phase: 'Build' }) + '\n');
+
+  const opts = { port: 0, tail: true, dev: true, project: null, projectsRoot: root, tailerOpts: { pollMs: 30 } };
+  const a = make(opts);
+  assert.equal(a.startSources(), 'proj');
+  const before = metrics(a);
+  assert.equal(before.sessions.sess1.agents.main.tools, 40, 'backlog read once');
+  assert.equal(before.sessions.sess1.agents.w1.phase, 'Build');
+  const h = JSON.parse(JSON.stringify(a.handoff())); // crosses IPC as JSON
+  await a.close();
+  assert.equal(h.tail.project, 'proj');
+
+  const b = make(opts);
+  assert.equal(b.restore(h), true);
+  b.startSources();
+  assert.deepEqual(metrics(b), before, 'restart: same tools, +/- lines, tokens, feed');
+  await wait(200);
+  assert.deepEqual(metrics(b), before, 'and no backlog arrives later either');
+
+  // lines written after the handoff are read exactly once: the partial line, a new tool, a workflow sub-agent tool, a new agent
+  fs.appendFileSync(main, partial.slice(30) + '\n' + toolLine(100, 'Bash', { command: 'ls' }) + '\n');
+  fs.appendFileSync(path.join(wf, 'agent-w1.jsonl'), toolLine(201, 'Read', { file_path: 'c.ts' }) + '\n');
+  fs.writeFileSync(path.join(wf, 'agent-w2.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'review:A2', workflowPhase: 'Review', inWorkflowRun: true }));
+  fs.writeFileSync(path.join(wf, 'agent-w2.jsonl'), toolLine(300, 'Grep', { pattern: 'y' }) + '\n');
+  await wait(400);
+  const after = metrics(b);
+  assert.equal(after.sessions.sess1.agents.main.tools, 42);
+  assert.equal(after.sessions.sess1.agents.w1.tools, 2);
+  assert.equal(after.sessions.sess1.agents.w2.tools, 1);
+  assert.deepEqual([after.sessions.sess1.agents.w2.label, after.sessions.sess1.agents.w2.phase], ['review:A2', 'Review']);
+  assert.equal(b.state.sessions.sess1.agents.main.tools.Grep, 1, 'the half-written line is not lost and not doubled');
+
+  // a second restart carries on just the same
+  const h2 = JSON.parse(JSON.stringify(b.handoff()));
+  await b.close();
+  const c = make(opts);
+  assert.equal(c.restore(h2), true);
+  c.startSources();
+  await wait(200);
+  assert.deepEqual(metrics(c), after);
+});
+
+test('dev restart: no restore without tail positions in tail mode, none in demo mode', async () => {
+  const hooksOnly = createLabServer({ port: 0, projectsRoot: ROOT });
+  hooksOnly.publish([{ ts: Date.now(), sid: 's1', aid: 'main', type: 'session' }]);
+  const h = JSON.parse(JSON.stringify(hooksOnly.handoff()));
+  assert.equal(h.tail, null);
+  const tail = createLabServer({ port: 0, projectsRoot: ROOT, tail: true, dev: true });
+  assert.equal(tail.restore(h), false, 'the tailer rebuilds from the backlog instead');
+  assert.equal(tail.restore({ ...h, tail: { project: '../etc', pos: {} } }), false, 'project must be a plain folder name');
+  assert.deepEqual(tail.state.sessions, {});
+  const demo = createLabServer({ port: 0, projectsRoot: ROOT, demo: 'default', dev: true });
+  assert.equal(demo.restore(h), false, 'the demo replays its scenario: restoring would run it twice');
+  assert.deepEqual(demo.state.sessions, {});
+  await Promise.all([hooksOnly.close(), tail.close(), demo.close()]);
 });

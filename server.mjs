@@ -193,14 +193,33 @@ export function createLabServer(opts) {
 
   const heartbeat = setInterval(() => { for (const r of clients) r.write(': hb\n\n'); }, 15000);
   const stoppers = [];
+  let tailer = null, tailProject = null;
+  let resumeTail = null; // dev restart: where the previous server's tailer stopped
 
   return {
     server, state, publish, modes, sweep, transcripts, boot,
     /** Dev mode: what the next server process needs to carry on (kept in the supervisor's memory). */
-    handoff() { return { state: snapshot(state), transcripts: [...transcripts] }; },
-    /** Dev mode: pick up where the previous server process stopped. Returns true when restored. */
+    handoff() {
+      // tail mode: the read positions go with the state, so the next tailer carries on from them
+      // instead of replaying the backlog on top of the restored lab (state + positions taken together)
+      const tail = tailer ? { project: tailProject, pos: tailer.position() } : null;
+      return { state: snapshot(state), transcripts: [...transcripts], tail };
+    },
+    /**
+     * Dev mode: pick up where the previous server process stopped. Returns true when restored.
+     * Not in demo mode (the demo replays its own scenario, it would run again over the restored one),
+     * and in tail mode only with the previous tailer's read positions (otherwise the backlog rebuilds it).
+     */
     restore(h) {
+      if (opts.demo) return false;
       if (!h || !h.state || typeof h.state.sessions !== 'object' || !Array.isArray(h.state.feed)) return false;
+      if (opts.tail) {
+        const t = h.tail;
+        const ok = t && typeof t.project === 'string' && t.project && path.basename(t.project) === t.project
+          && (!opts.project || opts.project === t.project) && t.pos && typeof t.pos === 'object';
+        if (!ok) return false;
+        resumeTail = { project: t.project, pos: t.pos };
+      }
       state.sessions = h.state.sessions; state.feed = h.state.feed; state.seq = Number(h.state.seq) || 0;
       const root = path.resolve(opts.projectsRoot).toLowerCase();
       for (const [sid, p] of Array.isArray(h.transcripts) ? h.transcripts : []) {
@@ -228,10 +247,12 @@ export function createLabServer(opts) {
     startSources() {
       if (opts.demo) stoppers.push(startDemo((evs) => publish(evs), { scenario: opts.demo === true ? 'default' : opts.demo }));
       if (opts.tail) {
-        const project = opts.project || latestProject(opts.projectsRoot);
+        const project = opts.project || (resumeTail && resumeTail.project) || latestProject(opts.projectsRoot);
         if (!project) throw new Error('no Claude Code project transcripts found under ' + opts.projectsRoot);
-        const t = new TranscriptTailer({ projectDir: path.join(opts.projectsRoot, project), emit: (evs) => publish(evs) });
-        t.start();
+        const t = new TranscriptTailer({ projectDir: path.join(opts.projectsRoot, project), emit: (evs) => publish(evs), ...(opts.tailerOpts || {}) });
+        tailer = t; tailProject = project;
+        t.start({ resume: resumeTail && resumeTail.project === project ? resumeTail.pos : null });
+        resumeTail = null;
         stoppers.push(() => t.stop());
         return project;
       }
