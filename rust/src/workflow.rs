@@ -1,10 +1,24 @@
 //! Sub-agent liveness from Claude Code's files (owner: files). Port of lib/workflow.mjs. Read-only.
+//!
+//! Workflow runs: `<project>/<sid>/subagents/workflows/wf_<run>/journal.jsonl`
+//! (`{"type":"started","agentId",...}` ... `{"type":"result","agentId",...}`) and
+//! `<project>/<sid>/workflows/wf_<run>.json` (written when the run ends).
+//! Transcripts: a finished sub-agent's last real record is a tool_result with `"toolEndsTurn": true`;
+//! older plain sub-agents end with an `end_turn` reply.
 
+use crate::js::{birthtime_ms, mtime_ms};
+use crate::meta::{read_agent_meta, read_json, safe_id, safe_readdir, short_if_string, workflow_dirs};
+use crate::redact::short;
 use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub const JOURNAL_MAX_FILES: usize = 200;
+const RUN_CACHE_MAX: usize = 500;
+/// Most bytes read from a growing file per call (8 MiB, as the JS readers).
+pub(crate) const READ_CHUNK_MAX: u64 = 8 * 1024 * 1024;
 
 /// `{label, phase}` of a `started` journal record.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,34 +46,174 @@ pub struct JournalCache {
     pub runs: IndexMap<PathBuf, (f64, u64, bool)>,
 }
 
+/// Read `[pos, pos + min(size - pos, 8 MiB))` of `file`. None on any error.
+pub(crate) fn read_from(file: &Path, pos: u64, size: u64) -> Option<Vec<u8>> {
+    let len = (size - pos).min(READ_CHUNK_MAX);
+    let mut f = File::open(file).ok()?;
+    f.seek(SeekFrom::Start(pos)).ok()?;
+    let mut b = Vec::with_capacity(len as usize);
+    f.take(len).read_to_end(&mut b).ok()?;
+    Some(b)
+}
+
+/// Split `buf` into complete lines (`buf.split('\n')`, last piece kept in `buf`).
+pub(crate) fn take_lines(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
+    let mut lines: Vec<Vec<u8>> = buf.split(|&c| c == b'\n').map(<[u8]>::to_vec).collect();
+    *buf = lines.pop().unwrap_or_default();
+    lines
+}
+
+/// `if (!l.trim()) continue; JSON.parse(l)` on one raw line.
+pub(crate) fn parse_line(l: &[u8]) -> Option<Value> {
+    let s = String::from_utf8_lossy(l);
+    if s.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str(&s).ok()
+}
+
+/// `j.k` when `j` is an object.
+pub(crate) fn field<'a>(j: &'a Value, k: &str) -> Option<&'a Value> {
+    j.as_object().and_then(|o| o.get(k))
+}
+
 impl JournalCache {
     pub fn new() -> Self {
         Self::default()
     }
+
     /// `read(file)`.
     pub fn read(&mut self, file: &Path) -> &JournalRec {
-        self.files.entry(file.to_path_buf()).or_default()
+        let st = std::fs::metadata(file).ok();
+        let size = st.as_ref().map(|m| m.len());
+        let reset = match self.files.get(file) {
+            None => true,
+            Some(rec) => size.is_some_and(|s| s < rec.pos),
+        };
+        if reset {
+            self.files.insert(file.to_path_buf(), JournalRec::default());
+            if self.files.len() > JOURNAL_MAX_FILES {
+                self.files.shift_remove_index(0);
+            }
+        }
+        let rec = self.files.get_mut(file).expect("journal record");
+        let Some(size) = size else { return rec };
+        if size == rec.pos {
+            return rec;
+        }
+        let Some(b) = read_from(file, rec.pos, size) else { return rec };
+        rec.pos += b.len() as u64;
+        rec.buf.extend_from_slice(&b);
+        for l in take_lines(&mut rec.buf) {
+            let Some(j) = parse_line(&l) else { continue };
+            let Some(aid) = field(&j, "agentId").and_then(Value::as_str) else { continue };
+            if !safe_id(aid) {
+                continue;
+            }
+            match field(&j, "type").and_then(Value::as_str) {
+                Some("started") => {
+                    let s = Started {
+                        label: short_if_string(field(&j, "label"), 40),
+                        phase: short_if_string(field(&j, "phase"), 24),
+                    };
+                    rec.started.insert(aid.to_string(), s);
+                }
+                Some("result") => {
+                    rec.results.insert(aid.to_string());
+                }
+                _ => {}
+            }
+        }
+        rec
     }
+
     /// `runEnded(sessionDir, run)`: `<sessionDir>/workflows/<run>.json` exists with a final status.
     pub fn run_ended(&mut self, session_dir: &Path, run: &str) -> bool {
-        let _ = (session_dir, run);
-        false
+        if !safe_id(run) {
+            return false;
+        }
+        let f = session_dir.join("workflows").join(format!("{run}.json"));
+        let Ok(st) = std::fs::metadata(&f) else { return false };
+        let (mtime, size) = (mtime_ms(&st), st.len());
+        if let Some(&(m, s, ended)) = self.runs.get(&f) {
+            if m == mtime && s == size {
+                return ended;
+            }
+        }
+        let ended = match read_json(&f) {
+            Some(j) => {
+                let s = field(&j, "status").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
+                !s.is_empty() && !["running", "pending", "started", "queued"].contains(&s.as_str())
+            }
+            None => false,
+        };
+        self.runs.insert(f, (mtime, size, ended));
+        if self.runs.len() > RUN_CACHE_MAX {
+            self.runs.shift_remove_index(0);
+        }
+        ended
     }
+}
+
+/// Read the last `bytes` of a file: (text, start offset).
+pub(crate) fn read_tail_text(file: &Path, bytes: u64) -> Option<(String, u64, u64)> {
+    let mut f = File::open(file).ok()?;
+    let size = f.metadata().ok()?.len();
+    let start = size.saturating_sub(bytes);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut b = Vec::with_capacity((size - start) as usize);
+    (&mut f).take(size - start).read_to_end(&mut b).ok()?;
+    Some((String::from_utf8_lossy(&b).into_owned(), start, size))
 }
 
 /// `transcriptEnded(file, {endTurn, bytes = 96 KiB})`.
 pub fn transcript_ended(file: &Path, end_turn: bool, bytes: u64) -> bool {
-    let _ = (file, end_turn, bytes);
+    let Some((text, start, _)) = read_tail_text(file, bytes) else { return false };
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    for l in lines.iter().rev() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let Ok(j) = serde_json::from_str::<Value>(l) else { continue };
+        let t = field(&j, "type").and_then(Value::as_str);
+        if t != Some("user") && t != Some("assistant") {
+            continue;
+        }
+        return end_record(&j, end_turn) == Some(true);
+    }
     false
 }
 
 /// Default `bytes` for [`transcript_ended`].
 pub const TRANSCRIPT_END_BYTES: u64 = 96 * 1024;
 
-/// `isEndRecord(j, endTurn)`.
+/// `isEndRecord(j, endTurn)` with the JS tri-state: Some(true) / Some(false) for user / assistant
+/// records, None for every other record.
+pub fn end_record(j: &Value, end_turn: bool) -> Option<bool> {
+    let o = j.as_object()?;
+    match o.get("type").and_then(Value::as_str) {
+        Some("user") => Some(o.get("toolEndsTurn") == Some(&Value::Bool(true))),
+        Some("assistant") => {
+            if !end_turn {
+                return Some(false);
+            }
+            let m = o.get("message");
+            let content = m.and_then(|m| field(m, "content")).and_then(Value::as_array);
+            let has_tool =
+                content.is_some_and(|c| c.iter().any(|b| field(b, "type").and_then(Value::as_str) == Some("tool_use")));
+            let stop = m.and_then(|m| field(m, "stop_reason")).and_then(Value::as_str);
+            Some(stop == Some("end_turn") && !has_tool)
+        }
+        _ => None,
+    }
+}
+
+/// `isEndRecord(j, endTurn) === true`.
 pub fn is_end_record(j: &Value, end_turn: bool) -> bool {
-    let _ = (j, end_turn);
-    false
+    end_record(j, end_turn) == Some(true)
 }
 
 /// A sub-agent transcript found on disk (`sessionAgents` record).
@@ -77,6 +231,24 @@ pub struct AgentRec {
     pub stale: bool,
 }
 
+/// `/^agent-([\w-]{1,128})\.jsonl$/` (max = 128) or `/^agent-([\w-]+)\.jsonl$/` (max = usize::MAX).
+pub(crate) fn agent_file_id(f: &str, max: usize) -> Option<&str> {
+    let id = f.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+    let ok =
+        !id.is_empty() && id.len() <= max && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ok.then_some(id)
+}
+
+/// `st.birthtimeMs || st.mtimeMs`.
+pub(crate) fn birth_or_mtime(st: &std::fs::Metadata) -> f64 {
+    let b = birthtime_ms(st);
+    if b != 0.0 && !b.is_nan() {
+        b
+    } else {
+        mtime_ms(st)
+    }
+}
+
 /// `sessionAgents(projectDir, sid, {journals, idleMs, now, plain})`.
 pub fn session_agents(
     project_dir: &Path,
@@ -86,18 +258,113 @@ pub fn session_agents(
     now: f64,
     plain: bool,
 ) -> Vec<AgentRec> {
-    let _ = (project_dir, sid, journals, idle_ms, now, plain);
-    Vec::new()
+    if !safe_id(sid) {
+        return Vec::new();
+    }
+    let session_dir = project_dir.join(sid);
+    let sub = session_dir.join("subagents");
+    let mut out = Vec::new();
+    let look = |out: &mut Vec<AgentRec>, dir: &Path, run: &str, results: Option<&IndexSet<String>>, ended: bool| {
+        for f in safe_readdir(dir) {
+            let Some(aid) = agent_file_id(&f, 128) else { continue };
+            let file = dir.join(&f);
+            let Ok(st) = std::fs::metadata(&file) else { continue };
+            let meta_file = dir.join(format!("agent-{aid}.meta.json"));
+            let mtime = mtime_ms(&st);
+            let mut rec = AgentRec {
+                aid: aid.to_string(),
+                file,
+                meta_file,
+                run: run.to_string(),
+                mtime,
+                birth: birth_or_mtime(&st),
+                done: false,
+                stale: now - mtime > idle_ms,
+            };
+            if !run.is_empty() && (ended || results.is_some_and(|r| r.contains(aid))) {
+                rec.done = true;
+            } else if !rec.stale {
+                let meta = read_agent_meta(&rec.meta_file, run);
+                if meta.is_some_and(|m| m.finished) || transcript_ended(&rec.file, run.is_empty(), TRANSCRIPT_END_BYTES)
+                {
+                    rec.done = true;
+                }
+            }
+            out.push(rec);
+        }
+    };
+    if plain {
+        look(&mut out, &sub, "", None, false);
+    }
+    for w in workflow_dirs(&sub) {
+        let ended = journals.run_ended(&session_dir, &w.name);
+        let jr = journals.read(&w.dir.join("journal.jsonl"));
+        look(&mut out, &w.dir, &w.name, Some(&jr.results), ended);
+    }
+    out
+}
+
+/// Raw `agent_start` for a sub-agent found on disk (`startEvent` / the tailer's `agentStart`).
+/// Undefined fields are left out.
+pub(crate) fn agent_start_value(sid: &str, aid: &str, meta_file: &Path, run: &str, ts: f64) -> Value {
+    let meta = read_agent_meta(meta_file, run).unwrap_or_default();
+    let mut o = Map::new();
+    o.insert("ts".into(), num_value(ts));
+    o.insert("sid".into(), sid.into());
+    o.insert("aid".into(), aid.into());
+    o.insert("type".into(), "agent_start".into());
+    if !meta.description.is_empty() {
+        o.insert("label".into(), meta.description.into());
+    }
+    if !meta.agent_type.is_empty() {
+        o.insert("agentType".into(), meta.agent_type.into());
+    }
+    if let Some(t) = meta.tool_use_id {
+        o.insert("parentToolUseId".into(), t.into());
+    }
+    if !meta.phase.is_empty() {
+        o.insert("phase".into(), meta.phase.into());
+        o.insert("batch".into(), short(run, 24).into());
+    }
+    Value::Object(o)
+}
+
+/// A JS number as a JSON value (NaN / ±Infinity become null, as JSON.stringify does).
+pub(crate) fn num_value(x: f64) -> Value {
+    serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number)
 }
 
 /// `startEvent(sid, rec, ts)` → raw `agent_start` event (goes through sanitize when published).
 pub fn start_event(sid: &str, rec: &AgentRec, ts: f64) -> Value {
-    serde_json::json!({ "ts": ts, "sid": sid, "aid": rec.aid, "type": "agent_start" })
+    agent_start_value(sid, &rec.aid, &rec.meta_file, &rec.run, ts)
 }
 
 /// `agentFinished(projectDir, sid, aid, {journals})` (false when unknown).
 pub fn agent_finished(project_dir: &Path, sid: &str, aid: &str, journals: &mut JournalCache) -> bool {
-    let _ = (project_dir, sid, aid, journals);
+    if project_dir.as_os_str().is_empty() || !safe_id(sid) || !safe_id(aid) {
+        return false;
+    }
+    let session_dir = project_dir.join(sid);
+    let sub = session_dir.join("subagents");
+    let name = format!("agent-{aid}");
+    let (jsonl, meta) = (format!("{name}.jsonl"), format!("{name}.meta.json"));
+    if sub.join(&jsonl).exists() || sub.join(&meta).exists() {
+        let m = read_agent_meta(&sub.join(&meta), "");
+        return m.is_some_and(|m| m.finished) || transcript_ended(&sub.join(&jsonl), true, TRANSCRIPT_END_BYTES);
+    }
+    for w in workflow_dirs(&sub) {
+        if !w.dir.join(&jsonl).exists() && !w.dir.join(&meta).exists() {
+            continue;
+        }
+        if journals.run_ended(&session_dir, &w.name) {
+            return true;
+        }
+        if journals.read(&w.dir.join("journal.jsonl")).results.contains(aid) {
+            return true;
+        }
+        let m = read_agent_meta(&w.dir.join(&meta), &w.name);
+        return m.is_some_and(|m| m.finished) || transcript_ended(&w.dir.join(&jsonl), false, TRANSCRIPT_END_BYTES);
+    }
     false
 }
 
@@ -111,6 +378,19 @@ pub struct RecentSession {
 
 /// `recentSessions(projectDir, windowMs, now)`: newest first.
 pub fn recent_sessions(project_dir: &Path, window_ms: f64, now: f64) -> Vec<RecentSession> {
-    let _ = (project_dir, window_ms, now);
-    Vec::new()
+    let mut out = Vec::new();
+    for f in safe_readdir(project_dir) {
+        let Some(sid) = f.strip_suffix(".jsonl") else { continue };
+        if !safe_id(sid) {
+            continue;
+        }
+        let file = project_dir.join(&f);
+        let Ok(st) = std::fs::metadata(&file) else { continue };
+        let mtime = mtime_ms(&st);
+        if now - mtime <= window_ms {
+            out.push(RecentSession { sid: sid.to_string(), file, mtime });
+        }
+    }
+    out.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
+    out
 }
