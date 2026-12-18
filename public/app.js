@@ -217,11 +217,14 @@ function syncActors() {
   let demand = doorQueue.length, maxUsed = -1;
   const lowerT = lower ? lower.tier : tier - 1;
   const lw = lowerT >= 0 ? TIERS[lowerT] : null;
+  const outside = (a) => a.x > lw.w - 4 || a.y > lw.h - 4 || a.path.some((p) => p.x > lw.w - 4 || p.y > lw.h - 4);
   for (const a of actors.values()) {
-    if (a.head || a.mode === 'gone') continue;
+    if (a.mode === 'gone') continue;
+    // the head too: it may stand in a far wing (talking there, then stuck 'waiting' on a prompt)
+    if (a.head) { if (lw && outside(a)) maxUsed = Infinity; continue; }
     if (a.mode !== 'leave') demand++;
     if (a.slot !== undefined) maxUsed = Math.max(maxUsed, a.slot);
-    if (lw && (a.x > lw.w - 4 || a.y > lw.h - 4 || (a.seat !== undefined && a.seat >= 3 * (lowerT + 1)) || a.path.some((p) => p.x > lw.w - 4 || p.y > lw.h - 4))) maxUsed = Infinity;
+    if (lw && (outside(a) || (a.seat !== undefined && a.seat >= 3 * (lowerT + 1)))) maxUsed = Infinity;
   }
   updateTier(nowP, demand, maxUsed);
   const SL = lower || L; // while zooming in to shrink, hand out only benches of the smaller room
