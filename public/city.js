@@ -5,6 +5,10 @@
 // district of their own south of the core. Messengers (airship couriers) carry messages between
 // agents and across the sea. Pan / zoom / pinch, click an agent or building for an info card,
 // follow-camera, minimap, tap a country flag to fly there. Only data the side panel already shows.
+// There is no page header: the landmarks of every country are the controls (rack tower = btop,
+// notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
+// screen does the same from any camera position. Tapping an agent opens its card and asks the app
+// for its thought log (env.openThoughts).
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
@@ -34,6 +38,16 @@ export const MSG_MAX = 12;        // messengers in flight (older ones are skippe
 export const MSG_FRESH_MS = 10 * 1000; // links older than this when first seen get no messenger
 export const MSG_LIFT = 40;       // the flight arcs this far above the line between the harbours
 const LM_LEGEND = { rack: 'rack', board: 'board', obelisk: 'obelisk', flag: 'flagpole' };
+export const COMPASS_PX = 44;     // CSS px per holo-compass button (a fingertip target)
+export const COMPASS_ACTS = ['btop', 'guide', 'panel'];
+export const TOUCH_PX = 22;       // half a fingertip (CSS px): touch hit slop = max(0, TOUCH_PX / scale − half the box)
+// holo-compass glyphs (9 × 9 pixel sprites, no emoji): btop monitor, open book, side panel
+const GLYPHS = {
+  btop: ['#########', '#.......#', '#.....#.#', '#...#.#.#', '#.#.#.#.#', '#.#.#.#.#', '#########', '...###...', '.#######.'],
+  guide: ['##.....##', '#.##.##.#', '#...#...#', '#.#.#.#.#', '#...#...#', '#.#.#.#.#', '#...#...#', '####.####', '...###...'],
+  panel: ['#########', '#....#..#', '#....#.##', '#....#..#', '#....#.##', '#....#..#', '#....#..#', '#########', '.........'],
+};
+const GLYPH_COLOR = { btop: '#7dff6a', guide: '#ff9bea', panel: '#3ef0ff' };
 
 export function createWorld(env) {
   const { view, T, now, idleAfter } = env;
@@ -42,7 +56,12 @@ export function createWorld(env) {
   const getNames = (sid) => (env.getNames ? env.getNames(sid) : {}) || {};
   const looks = env.looks, effectiveStation = env.effectiveStation;
   const showTip = env.showTip || (() => {}); // long-press (touch) = what a mouse sees on hover
-  const onAct = env.onAct || (() => {});     // a landmark asks for btop / the guide / the panel
+  const onAct = env.onAct || (() => {});     // a landmark / the compass asks for btop / the guide / the panel
+  const openThoughts = env.openThoughts || (() => {}); // an agent was tapped: the app opens its thought log
+  const hideTip = env.hideTip || (() => {});
+  const boardInfo = env.boardInfo || (() => null);   // { subtitle, mode } for the notice board
+  const connState = env.connState || (() => 'ok');   // 'ok' | 'warn' | 'bad': the rack tower beacon
+  const controlState = env.controlState || (() => ({}));
   const onFocus = env.onFocus || (() => {}); // the focused country changed (side panel follows)
   const sysInfo = env.sysInfo || (() => null);
   const vctx = view.getContext('2d');
@@ -90,7 +109,7 @@ export function createWorld(env) {
     if (b.dataset.act === 'close') select(null);
     if (b.dataset.act === 'follow') toggleFollow();
     if (b.dataset.act === 'fly' && selected && selected.sid) flyTo(selected.sid);
-    if (b.dataset.act === 'lm' && selected && selected.kind === 'landmark') onAct(selected.act, selected.sid);
+    if (b.dataset.act === 'thoughts') { const t = selectedAgent(); if (t) openThoughts(t.sid, t.aid); }
   });
 
   // ---------------------------------------------------------- countries
@@ -428,7 +447,7 @@ export function createWorld(env) {
   /** Fraction of the view height under the herald board / toolbar (kept clear of the action). */
   function uiTop() {
     if (!active || !view.height) return 0;
-    let bottom = hudBox ? hudBox.y + hudBox.h : 0;
+    let bottom = Math.max(hudBox ? hudBox.y + hudBox.h : 0, compassBottom());
     if (!bar.hidden) {
       const vr = view.getBoundingClientRect(), br = bar.getBoundingClientRect();
       if (vr.height) bottom = Math.max(bottom, (br.bottom - vr.top) * (view.height / vr.height));
@@ -542,7 +561,8 @@ export function createWorld(env) {
       const city = K.city;
       for (const b of city.buildings) add(K, 'building', b.id, b);
       for (const b of city.repoBlocks) add(K, 'repo', b.id, b, { repo: b.repo });
-      for (const m of city.landmarks) add(K, 'landmark', m.id, m, { act: m.act });
+      // the rack tower / notice board / obelisk are controls (tap = act); the flag pole is a landmark (fly there)
+      for (const m of city.landmarks) add(K, m.act === 'fly' ? 'landmark' : 'control', m.id, m, { act: m.act });
       for (const q of city.quarters) {
         add(K, 'quarter', q.key, { x: q.x, y: q.y, w: q.w, h: C.QUARTER_HEAD });
         for (const st of q.streets) for (const h of st.houses) add(K, 'house', h.aid, h);
@@ -552,11 +572,13 @@ export function createWorld(env) {
     return out;
   }
   function pick(p, touch) {
+    const ca = compassAt(p);
+    if (ca) return { kind: 'control', id: 'compass', act: ca, ui: true };
     if (!cam) return null;
     for (const bn of banners) if (p.x >= bn.x && p.y >= bn.y && p.x <= bn.x + bn.w && p.y <= bn.y + bn.h) return { kind: 'flag', id: bn.sid, sid: bn.sid };
     const w = C.screenToWorld(cam, p.x, p.y, view.width);
     const k = view.width / cam.w;
-    const e = C.hitTest(entities(), w.x, w.y, { slop: touch ? Math.max((10 * dpr()) / k, 22 * dpr() / k - 7) : 2 });
+    const e = C.hitTest(entities(), w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
     if (!e) return null;
     if (e.kind === 'house') { // a house stands for its resident
       const key = `${e.sid}/${e.id}`;
@@ -565,11 +587,28 @@ export function createWorld(env) {
       return { kind: 'house', id: e.id, sid: e.sid };
     }
     if (e.kind === 'agent') return { kind: 'agent', id: e.id };
+    if (e.kind === 'control') return { kind: 'control', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'landmark') return { kind: 'landmark', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'repo') return { kind: 'repo', id: e.id, sid: e.sid, repo: e.repo };
     return { kind: e.kind, id: e.id, sid: e.sid };
   }
   const sidOf = (e) => (!e ? null : e.kind === 'agent' ? e.id.slice(0, e.id.indexOf('/')) : e.sid || null);
+  /** { sid, aid } of the selected agent / house, or null. */
+  function selectedAgent(e = selected) {
+    if (!e || (e.kind !== 'agent' && e.kind !== 'house')) return null;
+    const sid = sidOf(e);
+    if (e.kind === 'house') return { sid, aid: e.id };
+    const K = countries.get(sid), a = K && K.actors.get(e.id);
+    return a ? { sid, aid: a.aid } : null;
+  }
+  /** A tap / click on the canvas: controls act, an agent opens its card and its thought log, the rest selects. */
+  function tapAt(p, touch) {
+    const hit = pick(p, touch);
+    if (hit && hit.kind === 'control') { onAct(hit.act, hit.sid || null); return; }
+    select(hit);
+    const t = hit && hit.kind === 'agent' ? selectedAgent(hit) : null;
+    if (t) openThoughts(t.sid, t.aid);
+  }
   function select(e) {
     if (e && (e.kind === 'flag' || (e.kind === 'landmark' && e.act === 'fly'))) { flyTo(e.sid); }
     selected = e;
@@ -630,6 +669,7 @@ export function createWorld(env) {
       const h = miniHit(p) || onHud ? null : pick(p, false);
       hovered = h;
       view.style.cursor = miniHit(p) ? 'crosshair' : h || onHud ? 'pointer' : 'grab';
+      hoverTip(h, e);
     }
   });
   const up = (e) => {
@@ -645,11 +685,21 @@ export function createWorld(env) {
         hudSmall = !hudSmall;
         try { localStorage.setItem('agentlab.cityHud', hudSmall ? 'small' : 'full'); } catch { /* private mode */ }
       } else if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam.w, aspect())); renderCard(); }
-      else select(pick(p, drag.touch));
+      else tapAt(p, drag.touch);
     }
     if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
   };
   function endDrag() { if (drag) clearTimeout(drag.timer); drag = null; }
+  // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
+  let hoverTipKey = '';
+  function hoverTip(h, e) {
+    const key = h && h.kind === 'control' ? `${h.sid || ''}/${h.id}/${h.act}` : '';
+    if (key === hoverTipKey) return;
+    hoverTipKey = key;
+    if (!key) { hideTip(); return; }
+    const text = tipFor(h);
+    if (text) showTip(text, e.clientX, e.clientY);
+  }
   const legendText = (id) => { const [name, meaning] = T.city.legend[id] || [id, '']; return meaning ? `${name} — ${meaning}` : name; };
   /** Tooltip text for a picked entity: the same facts the hover highlight / info card show. */
   function tipFor(hit) {
@@ -667,6 +717,13 @@ export function createWorld(env) {
       return `${name} — ${T.status[statusKey] || statusKey}${doing}`;
     }
     if (hit.kind === 'building') return legendText(hit.id);
+    if (hit.kind === 'control') {
+      const act = (T.city.actTips && T.city.actTips[hit.act]) || (T.city.acts && T.city.acts[hit.act]) || hit.act;
+      if (hit.ui) return act;
+      const [name] = T.city.legend[LM_LEGEND[hit.id] || hit.id] || [hit.id];
+      const b = hit.id === 'board' ? boardInfo() : null;
+      return `${name} — ${act}${b && b.mode ? ' · ' + b.mode : ''}`;
+    }
     if (hit.kind === 'landmark') return legendText(LM_LEGEND[hit.id] || hit.id);
     if (hit.kind === 'repo') { const K = countries.get(hit.sid); const b = K && K.city.byId[hit.id]; return b ? `${T.city.repo}: ${b.label}` : ''; }
     if (hit.kind === 'flag') { const K = countries.get(hit.sid); return K && K.wc ? `${K.wc.name}${K.sleeping ? ' · ' + T.city.asleep : ''}` : ''; }
@@ -675,7 +732,7 @@ export function createWorld(env) {
   }
   view.addEventListener('pointerup', up);
   view.addEventListener('pointercancel', up);
-  view.addEventListener('pointerleave', () => { if (active) hovered = null; });
+  view.addEventListener('pointerleave', () => { if (active) { hovered = null; hoverTip(null); } });
   view.addEventListener('wheel', (e) => {
     if (!active || !cam) return;
     e.preventDefault();
@@ -750,7 +807,7 @@ export function createWorld(env) {
       }
     }
     // landmarks on the plaza
-    for (const m of city.landmarks) if (vis(m, 30)) CA.drawLandmark(m, t, { sys, alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping });
+    for (const m of city.landmarks) if (vis(m, 30)) CA.drawLandmark(m, t, { sys, conn: connState(), alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping });
     // cleaning golems (compaction)
     if (!K.sleeping && amb && amb.cleaning.crew) for (let i = 0; i < amb.cleaning.crew; i++) { const p = CA.golemPos(city, i, t); CA.drawGolem(p.x, p.y, t, p.dir); }
     // people (depth-sorted): lab coat in the phase colour, the Archmage in a pointed hat, visors on the crew
@@ -865,8 +922,8 @@ export function createWorld(env) {
       const inV = (r) => C.inView(cam, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
       // hovered / selected building outline
       for (const e of [hovered, selected]) {
-        if (!e || e.sid !== K.sid || (e.kind !== 'building' && e.kind !== 'repo' && e.kind !== 'landmark')) continue;
-        const b = e.kind === 'landmark' ? city.landmarks.find((m) => m.id === e.id) : city.byId[e.id]; if (!b) continue;
+        if (!e || e.sid !== K.sid || (e.kind !== 'building' && e.kind !== 'repo' && e.kind !== 'landmark' && e.kind !== 'control')) continue;
+        const b = e.kind === 'landmark' || e.kind === 'control' ? city.landmarks.find((m) => m.id === e.id) : city.byId[e.id]; if (!b) continue;
         const p = S(ox + b.x, oy + b.y, k);
         c.shadowColor = CA.CPAL.cyan; c.shadowBlur = 8 * D;
         rr(c, p.x, p.y, b.w * k, b.h * k, 6 * D, null, e === selected ? '#ffffff' : 'rgba(62,240,255,0.9)', 1.5 * D);
@@ -897,6 +954,7 @@ export function createWorld(env) {
         placeLabel(plaques, { x: p.x - w / 2, y: p.y - sfs * 0.65, w, h: sfs * 1.3 }, { keep: true });
       }
       quarterSigns(c, K, s, k, D, plaques);
+      boardPlaque(c, K, k, D, plaques);
       // Ding! at the gate
       const mail = K.frameInfo.mail;
       if (mail && mail.age > 850 && mail.age < 2200) {
@@ -933,6 +991,7 @@ export function createWorld(env) {
     }
     countryBanners(c, t, k, D, shown);
     hud(c, nowMs, D);
+    drawCompass(c);
     minimap(c, D);
     if (nowMs < hintUntil) {
       c.font = font(Math.round(11 * D), 600); c.textAlign = 'left';
@@ -1005,6 +1064,8 @@ export function createWorld(env) {
       const w = fw + c.measureText(txt).width + bfs * 1.4, h = bfs * 1.6;
       const box = { x: Math.max(2 * D, p.x), y: Math.max(2 * D, p.y - h), w, h };
       if (hudBox && box.x < hudBox.x + hudBox.w && box.y < hudBox.y + hudBox.h) box.y = Math.max(box.y, hudBox.y + hudBox.h + 4 * D); // not under the herald board
+      const cb = compassBox();
+      if (box.x < cb.x + cb.w && box.y < cb.y + cb.h) box.y = Math.max(box.y, cb.y + cb.h + 4 * D, hudBox ? hudBox.y + hudBox.h + 4 * D : 0); // nor under the compass
       const hot = isHot('flag', K.sid, K.sid) || flySid === K.sid;
       rr(c, box.x, box.y, w, h, h * 0.3, 'rgba(8,11,24,0.85)', hot ? '#ffffff' : K.wc.color, D);
       const fx0 = box.x + bfs * 0.5, fy0 = box.y + (h - fh) / 2;
@@ -1132,12 +1193,13 @@ export function createWorld(env) {
     const lh = lf * 1.35;
     const w = Math.min(maxWpx, Math.max(...lines.map((segs) => c.measureText(segs.map(([x]) => x).join('')).width)) + lf);
     const h = lines.length * lh + lf * 0.5;
-    hudBox = { x: 8 * D, y: 8 * D, w, h };
-    rr(c, 8 * D, 8 * D, w, h, 6 * D, 'rgba(3,12,10,0.78)', 'rgba(125,255,154,0.35)', D);
-    c.save(); c.beginPath(); c.rect(8 * D, 8 * D, w, h); c.clip();
+    const top = compassBottom() + 6 * D; // under the holo-compass
+    hudBox = { x: 8 * D, y: top, w, h };
+    rr(c, 8 * D, top, w, h, 6 * D, 'rgba(3,12,10,0.78)', 'rgba(125,255,154,0.35)', D);
+    c.save(); c.beginPath(); c.rect(8 * D, top, w, h); c.clip();
     c.textAlign = 'left';
     lines.forEach((segs, i) => {
-      let x = 8 * D + lf / 2; const y = 8 * D + lf * 0.25 + lh * (i + 0.5);
+      let x = 8 * D + lf / 2; const y = top + lf * 0.25 + lh * (i + 0.5);
       for (const [text, color] of segs) {
         c.fillStyle = color;
         if (/^[▓░]+$/.test(text)) {
@@ -1148,6 +1210,65 @@ export function createWorld(env) {
       }
     });
     c.restore(); c.textAlign = 'center';
+  }
+
+  // ---------------------------------------------------------- holo-compass (screen space, top left)
+  // Three glyph buttons (btop, guide, panel), COMPASS_PX CSS px each, so the controls work from any
+  // camera position, also when no landmark is on screen.
+  function compassRects() {
+    const D = dpr(), s = COMPASS_PX * D, g = 4 * D, x0 = 8 * D, y0 = 8 * D;
+    return COMPASS_ACTS.map((act, i) => ({ act, x: x0 + i * (s + g), y: y0, w: s, h: s }));
+  }
+  function compassBox() { const r = compassRects(); const a = r[0], b = r[r.length - 1]; return { x: a.x, y: a.y, w: b.x + b.w - a.x, h: a.h }; }
+  function compassBottom() { const b = compassBox(); return b.y + b.h; }
+  /** The compass act under canvas point p, or null. */
+  function compassAt(p) {
+    if (!p) return null;
+    for (const r of compassRects()) if (p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h) return r.act;
+    return null;
+  }
+  function drawCompass(c = vctx) {
+    const D = dpr(), box = compassBox();
+    const on = controlState() || {};
+    const t = tSec;
+    rr(c, box.x - 3 * D, box.y - 3 * D, box.w + 6 * D, box.h + 6 * D, 10 * D, 'rgba(6,10,26,0.72)', 'rgba(62,240,255,0.35)', D);
+    for (const r of compassRects()) {
+      const hot = hovered && hovered.kind === 'control' && hovered.ui && hovered.act === r.act;
+      const col = GLYPH_COLOR[r.act];
+      const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rad = r.w / 2 - 2 * D;
+      // holo ring with a slowly turning compass tick
+      c.beginPath(); c.arc(cx, cy, rad, 0, Math.PI * 2);
+      c.fillStyle = on[r.act] ? A.hexA(col, 0.28) : 'rgba(18,26,46,0.9)'; c.fill();
+      c.strokeStyle = hot ? '#ffffff' : A.hexA(col, on[r.act] ? 0.95 : 0.6); c.lineWidth = (hot ? 2 : 1.4) * D; c.stroke();
+      const ang = t * 0.6 + COMPASS_ACTS.indexOf(r.act) * 2.1;
+      c.fillStyle = A.hexA(col, 0.8);
+      c.fillRect(cx + Math.cos(ang) * rad - D, cy + Math.sin(ang) * rad - D, 2 * D, 2 * D);
+      // the glyph sprite
+      const rows = GLYPHS[r.act], cell = Math.max(1, Math.floor((r.w * 0.5) / rows[0].length));
+      const gx = Math.round(cx - (rows[0].length * cell) / 2), gy = Math.round(cy - (rows.length * cell) / 2);
+      c.fillStyle = hot || on[r.act] ? '#ffffff' : col;
+      for (let j = 0; j < rows.length; j++) for (let i = 0; i < rows[j].length; i++) if (rows[j][i] === '#') c.fillRect(gx + i * cell, gy + j * cell, cell, cell);
+    }
+  }
+
+  /** The mode / subtitle line on the notice board (the old page header), when the board is big enough. */
+  function boardPlaque(c, K, k, D, plaques) {
+    const m = K.city.landmarks.find((x) => x.id === 'board');
+    const info = boardInfo();
+    if (!m || !info || m.w * k < 90 * D) return;
+    const face = { x: K.wc.x + m.base.x - 19, y: K.wc.y + m.base.y - 33, w: 38, h: 20 };
+    if (!C.inView(cam, face, 0, aspect())) return;
+    const p = S(face.x, face.y, k), w = face.w * k, h = face.h * k;
+    const fs1 = Math.max(Math.round(8 * D), Math.min(Math.round(12 * D), Math.round(h / 3.2)));
+    rr(c, p.x, p.y, w, h, 3 * D, 'rgba(20,12,8,0.86)', 'rgba(255,194,71,0.55)', D);
+    c.textAlign = 'center';
+    const lines = [[info.subtitle || '', '#ffe9c8', 700], [info.mode || '', '#9ff6ff', 600]].filter((x) => x[0]);
+    lines.forEach(([txt, col, wt], i) => {
+      c.font = font(fs1, wt);
+      c.fillStyle = col;
+      c.fillText(clip(c, txt, w - fs1), p.x + w / 2, p.y + (h * (i + 1)) / (lines.length + 1));
+    });
+    plaques.push({ x: p.x, y: p.y, w, h });
   }
 
   function miniRect() {
@@ -1233,7 +1354,7 @@ export function createWorld(env) {
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${tools || tok ? `<div class="chips">${tools} ${tok}</div>` : ''}
-        <div class="btns">${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}${closeBtn()}</div>`;
+        <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}${closeBtn()}</div>`;
     } else if (selected.kind === 'building' || selected.kind === 'repo') {
       const b = K.city.byId[selected.id];
       if (!b) { selected = null; card.hidden = true; return; }
@@ -1258,12 +1379,7 @@ export function createWorld(env) {
       html = `<div class="row"><b>${esc(K.wc.name)}</b>${K.sleeping ? `<span class="type">${esc(T.city.asleep)}</span>` : ''}</div>
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button>${closeBtn()}</div>`;
-    } else if (selected.kind === 'landmark') {
-      const [name, meaning] = T.city.legend[LM_LEGEND[selected.id] || selected.id] || [selected.id, ''];
-      const label = (T.city.acts && T.city.acts[selected.act]) || selected.act;
-      html = `<div class="row"><b>${esc(name)}</b></div><div class="sub">${esc(meaning)}</div>
-        <div class="btns"><button type="button" data-act="lm">${esc(label)}</button>${closeBtn()}</div>`;
-    }
+    } else { selected = null; card.hidden = true; return; }
     if (html !== cardSig) { card.innerHTML = html; cardSig = html; }
     if (time !== null) { const el = card.querySelector('.time'); if (el && el.textContent !== time) el.textContent = time; }
     card.hidden = false;
@@ -1304,6 +1420,10 @@ export function createWorld(env) {
     reset() { countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
     onKey,
     flyTo,
+    /** The holo-compass act under a pointer event (the app uses it while btop covers the canvas). */
+    compassAtEvent(e) { return compassAt(local(e)); },
+    /** Draw the holo-compass on top of whatever is on the canvas (the btop view). */
+    drawCompass() { vctx.setTransform(1, 0, 0, 1, 0, 0); drawCompass(vctx); },
     overview,
     get focusSid() { return focusSid; },
     /** Select (and follow) an agent from the side panel. */

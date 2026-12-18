@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, cityMembers, buildCity, spotAt, findPath, pathLength, lineClear, walkable, laneWaypoints, pathClear,
-  camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, personBox, boundsOf,
+  camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, touchSlop, personBox, boundsOf,
   HOUSES_PER_ROW, CELL, ASPECT, REPO_BLOCKS_MAX,
 } from '../lib/city.mjs';
 import { STATIONS } from '../lib/mapping.mjs';
@@ -249,6 +249,16 @@ test('hitTest: agents win over the building behind them; the one in front wins; 
   assert.equal(hitTest(ents, 300, 300), null);
   assert.equal(hitTest(ents, 61, 35), null);
   assert.equal(hitTest(ents, 61, 35, { slop: 4 }).kind, 'agent');
+  // touch: slop per axis = max(0, touchPx − half the box), nearest box wins within a rank
+  assert.deepEqual(touchSlop({ w: 14, h: 30 }, 22), { sx: 15, sy: 7 });
+  assert.deepEqual(touchSlop({ w: 200, h: 200 }, 22), { sx: 0, sy: 0 }, 'big boxes get none');
+  assert.deepEqual(touchSlop({ w: 14, h: 30 }, 0), { sx: 0, sy: 0 });
+  assert.equal(hitTest(ents, 70, 35, { touchPx: 22 }).id, 'b', 'zoomed out: a finger next to an agent still gets it');
+  assert.equal(hitTest(ents, 70, 35, { touchPx: 5 }), null, 'zoomed in: no slop needed, none given');
+  const two = [{ kind: 'agent', id: 'L', ...personBox(0, 40) }, { kind: 'agent', id: 'R', ...personBox(40, 40) }];
+  assert.equal(hitTest(two, 12, 30, { touchPx: 30 }).id, 'L', 'the nearer of two slopped agents');
+  assert.equal(hitTest(two, 28, 30, { touchPx: 30 }).id, 'R');
+  assert.equal(hitTest([{ kind: 'control', id: 'rack', x: 0, y: 0, w: 18, h: 46 }, { kind: 'building', id: 'b', x: -50, y: -50, w: 200, h: 200 }], 5, 5).kind, 'control', 'controls win over buildings');
   assert.deepEqual(boundsOf([{ x: 1, y: 2 }, { x: 5, y: -1 }], 1), { x: 0, y: -2, w: 6, h: 5 });
   assert.equal(boundsOf([]), null);
 });
