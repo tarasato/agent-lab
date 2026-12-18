@@ -72,6 +72,7 @@ async fn run() {
         proc_root: opts.proc_root.clone().unwrap_or_else(|| "/proc".into()),
         sys_root: opts.sys_root.clone().unwrap_or_else(|| "/sys".into()),
         sysmon: true,
+        repos: true,
     };
     let mut the_lab = lab::Lab::new(lab_opts, clock.clone());
     let (change_tx, change_rx) = mpsc::unbounded_channel::<()>();

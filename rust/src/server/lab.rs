@@ -4,6 +4,7 @@
 
 use super::sse::{ClientId, Clients, SseBody};
 use crate::clock::SharedClock;
+use crate::event::LabEvent;
 use crate::event::{frame, Assets, Handoff, Hello};
 use crate::js::{js_string, truthy};
 use crate::sources::Transcripts;
@@ -31,12 +32,18 @@ pub const HOOK_EVENTS_MAX: usize = 20;
 /// `sse::MAX_QUEUED_BYTES`, so a flood of never-reading clients stays bounded).
 pub const MAX_STREAM_CLIENTS: usize = 128;
 
+/// `repoLast`: at most one repo resolve per agent every REPO_EVERY_MS, at most REPO_LAST_MAX agents.
+pub const REPO_EVERY_MS: f64 = 500.0;
+pub const REPO_LAST_MAX: usize = 2000;
+/// `p.length <= 4096` for a path the hook / parser sent.
+pub const REPO_PATH_MAX: usize = 4096;
+
 /// What createLabServer(opts) needs (built from cli::Opts by main).
 #[derive(Clone, Debug)]
 pub struct LabOpts {
     pub root: PathBuf,
     pub projects_root: PathBuf,
-    /// Some("default" | "swarm") in demo mode.
+    /// Some("default" | "swarm" | "world") in demo mode.
     pub demo: Option<String>,
     pub tail: bool,
     pub project: Option<String>,
@@ -48,6 +55,9 @@ pub struct LabOpts {
     pub sys_root: PathBuf,
     /// false = no sampler (tests)
     pub sysmon: bool,
+    /// `opts.repos !== false`: repo detection (a test may swap [`Lab::repo_res`] before spawn,
+    /// as Node's `opts.repoResolver`; the resolver reads the lab clock, as `opts.now`)
+    pub repos: bool,
 }
 
 /// Run a closure inside the actor (tests, and anything that needs to read the lab in one step).
@@ -183,11 +193,66 @@ pub struct Lab {
     pub tailer_opts: TailerOpts,
     /// `opts.backfill !== false`
     pub backfill_on_start: bool,
+    /// repo detection (None with `repos: false`)
+    pub repo_res: Option<crate::repos::RepoResolver>,
+    /// sid \0 aid → last resolve time (oldest first)
+    pub repo_last: IndexMap<String, f64>,
+    /// country names: agent-name / custom-title of the main transcripts
+    pub name_cache: crate::xsession::NameCache,
+    /// cross-session messages appended to the main transcripts (`server.scanner`)
+    pub scanner: crate::xsession::Scanner,
+    /// xmsg keys already published
+    pub xseen: crate::xsession::SeenSet,
+    /// session index, built lazily once per publish() batch
+    x_index: Option<crate::xsession::SessionIndex>,
     me: Option<LabHandle>,
     timers: Vec<JoinHandle<()>>,
     sys_timer: Option<JoinHandle<()>>,
     /// batches the tailer emitted during start / poll_all, published right after
     tail_out: Arc<Mutex<Vec<Vec<Value>>>>,
+}
+
+/// An unresolved marker from the parser / scanner: `type: 'xmsg'` with `_xto` or a truthy `_xin`.
+fn is_marker(r: &Value) -> bool {
+    r.get("type").and_then(Value::as_str) == Some("xmsg") && (r.get("_xto").is_some() || truthy(r.get("_xin")))
+}
+
+/// `path.isAbsolute(p)` for a path sent by the hook / parser.
+fn is_abs(p: &str) -> bool {
+    p.starts_with('/')
+        || (cfg!(windows)
+            && (p.starts_with('\\') || {
+                let b = p.as_bytes();
+                b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+            }))
+}
+
+/// `countryFile(sid)` over the lab's fields.
+pub fn country_file(
+    transcripts: &Transcripts,
+    tail_project: Option<&str>,
+    projects_root: &Path,
+    sid: &str,
+) -> Option<PathBuf> {
+    transcripts.get(sid).cloned().or_else(|| tail_project.map(|p| projects_root.join(p).join(format!("{sid}.jsonl"))))
+}
+
+/// `sessionNames()` over the lab's fields.
+fn session_names(
+    state: &State,
+    transcripts: &Transcripts,
+    tail_project: Option<&str>,
+    projects_root: &Path,
+    cache: &mut crate::xsession::NameCache,
+) -> IndexMap<String, crate::xsession::Names> {
+    let mut m = IndexMap::new();
+    for sid in state.sessions.keys() {
+        let Some(f) = country_file(transcripts, tail_project, projects_root, sid) else { continue };
+        if let Some(n) = cache.get(&f) {
+            m.insert(sid.to_string(), n);
+        }
+    }
+    m
 }
 
 /// 12 random hex chars (`crypto.randomBytes(6).toString('hex')`).
@@ -249,7 +314,16 @@ impl Lab {
                 ..Default::default()
             })
         });
+        let repo_res = opts.repos.then(|| crate::repos::RepoResolver::new(clock.clone()));
+        let scanner =
+            crate::xsession::Scanner::new(crate::xsession::SCAN_BUDGET, crate::xsession::SEEN_MAX, clock.clone());
         Self {
+            repo_res,
+            repo_last: IndexMap::new(),
+            name_cache: crate::xsession::NameCache::default(),
+            scanner,
+            xseen: crate::xsession::SeenSet::default(),
+            x_index: None,
             opts,
             clock,
             state: State::new(),
@@ -411,14 +485,47 @@ impl Lab {
     }
 
     /// `publish(events)`: sanitize → apply → pruneSessions → broadcast `ev` (never empty) → onChange.
+    /// Unresolved xmsg markers become `xmsg` events (or nothing); `_paths` add `repo` events and a
+    /// message to another session adds its `xmsg`, both applied before the event itself.
     pub fn publish(&mut self, raw: Vec<Value>) {
         let now = self.clock.now_ms();
         let mut out = Vec::new();
+        self.x_index = None;
         for r in &raw {
-            if let Some(ev) = crate::mapping::sanitize(r, now) {
-                crate::state::apply(&mut self.state, &ev, now);
-                out.push(ev);
+            if is_marker(r) {
+                // unresolved marker from the parser / scanner: becomes an xmsg event or nothing
+                let mut t = r.clone();
+                if let Some(o) = t.as_object_mut() {
+                    o.insert("type".into(), "think".into());
+                }
+                let x = crate::mapping::sanitize(&t, now).and_then(|base| self.xmsg_of(r, &base, now));
+                if let Some(x) = x {
+                    crate::state::apply(&mut self.state, &x, now);
+                    out.push(x);
+                }
+                continue;
             }
+            let Some(ev) = crate::mapping::sanitize(r, now) else { continue };
+            if let Some(paths) = r.get("_paths").filter(|p| truthy(Some(p))) {
+                for re in self.repo_events(&ev, paths) {
+                    if let Some(re) = crate::mapping::sanitize(&re, now) {
+                        crate::state::apply(&mut self.state, &re, now);
+                        out.push(re);
+                    }
+                }
+            }
+            // a message to another session: its link goes in first (the reducer then keeps the
+            // tool call's own in-session link out, same key)
+            if ev.kind == "tool_start"
+                && (ev.talk_kind.as_deref().is_some_and(|k| !k.is_empty()) || truthy(r.get("_xto")))
+            {
+                if let Some(x) = self.xmsg_of(r, &ev, now) {
+                    crate::state::apply(&mut self.state, &x, now);
+                    out.push(x);
+                }
+            }
+            crate::state::apply(&mut self.state, &ev, now);
+            out.push(ev);
         }
         self.prune_sessions();
         if out.is_empty() {
@@ -427,6 +534,152 @@ impl Lab {
         self.changed();
         let data = frame::event("ev", &out);
         self.broadcast(&data);
+    }
+
+    /// `countryFile(sid)`: the learnt main transcript, else (tail mode) `<root>/<tailed project>/<sid>.jsonl`.
+    pub fn country_file(&self, sid: &str) -> Option<PathBuf> {
+        country_file(&self.transcripts, self.tail_project.as_deref(), &self.opts.projects_root, sid)
+    }
+
+    /// `repoEvents(ev, paths)`: `repo` events for an event's absolute paths (tool paths first, the
+    /// session cwd last). Home = the head's cwd; the first tool path in a repo moves the agent; the
+    /// cwd alone only places an agent that has no repo yet. Throttled per agent (REPO_EVERY_MS).
+    pub fn repo_events(&mut self, ev: &LabEvent, paths: &Value) -> Vec<Value> {
+        let Some(res) = self.repo_res.as_mut() else { return Vec::new() };
+        let Some(arr) = paths.as_array() else { return Vec::new() };
+        let list: Vec<&str> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|p| crate::js::utf16_len(p) <= REPO_PATH_MAX && is_abs(p))
+            .take(crate::repos::PATHS_MAX)
+            .collect();
+        let Some(&cwd) = list.last() else { return Vec::new() };
+        let k = format!("{}\0{}", ev.sid, ev.aid);
+        let t = self.clock.now_ms();
+        // `repoLast.get(k) || -Infinity`
+        let last = self.repo_last.get(&k).copied().filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(f64::NEG_INFINITY);
+        if t - last < REPO_EVERY_MS {
+            return Vec::new();
+        }
+        self.repo_last.shift_remove(&k);
+        self.repo_last.insert(k, t);
+        if self.repo_last.len() > REPO_LAST_MAX {
+            self.repo_last.shift_remove_index(0);
+        }
+        let ses = self.state.sessions.get(&ev.sid);
+        let known = |r: &crate::repos::RepoInfo| {
+            ses.and_then(|s| s.repos.get(&r.key)).is_some_and(|e| e.branch == r.branch && e.kind == r.kind)
+        };
+        let a = ses.and_then(|s| s.agents.get(&ev.aid));
+        let cwd_repo = res.repo_of(cwd);
+        let mut first = None;
+        for p in &list[..list.len() - 1] {
+            first = res.repo_of(p);
+            if first.is_some() {
+                break;
+            }
+        }
+        if first.is_none() && a.is_none_or(|a| a.repo.is_empty()) {
+            first = cwd_repo.clone();
+        }
+        let mut out = Vec::new();
+        let base = |repo: &crate::repos::RepoInfo, home: bool| {
+            let mut o = Map::new();
+            o.insert("ts".into(), json!(ev.ts.0));
+            o.insert("sid".into(), json!(ev.sid));
+            o.insert("aid".into(), json!(ev.aid));
+            o.insert("type".into(), json!("repo"));
+            o.insert("repo".into(), json!(repo));
+            if home {
+                o.insert("home".into(), json!(true));
+            }
+            Value::Object(o)
+        };
+        if ev.aid == "main" {
+            if let Some(home) = &cwd_repo {
+                if ses.is_none_or(|s| s.home_repo != home.key) || !known(home) {
+                    out.push(base(home, true));
+                }
+            }
+        }
+        if let Some(f) = &first {
+            if a.is_none_or(|a| a.repo != f.key) || !known(f) {
+                out.push(base(f, false));
+            }
+        }
+        out
+    }
+
+    /// `sessionNames()`: sid → names of every session whose main transcript is known.
+    pub fn session_names(&mut self) -> IndexMap<String, crate::xsession::Names> {
+        session_names(
+            &self.state,
+            &self.transcripts,
+            self.tail_project.as_deref(),
+            &self.opts.projects_root,
+            &mut self.name_cache,
+        )
+    }
+
+    /// `xmsgOf(raw, ev)`: the `xmsg` event of a marker (or of a tool_start talking to another
+    /// session), sanitized, once per key; None otherwise.
+    fn xmsg_of(&mut self, raw: &Value, ev: &LabEvent, now: f64) -> Option<LabEvent> {
+        let mut m = if is_marker(raw) {
+            raw.clone()
+        } else if ev.kind == "tool_start" && ev.tool_use_id.as_deref().is_some_and(|t| !t.is_empty()) {
+            let to = match raw.get("_xto") {
+                Some(Value::String(x)) => x.clone(),
+                _ if ev.talk_kind.as_deref() == Some("task") => ev.talk_to.clone().unwrap_or_default(),
+                _ => String::new(),
+            };
+            if to.is_empty() {
+                return None;
+            }
+            json!({ "ts": ev.ts.0, "sid": ev.sid, "aid": ev.aid, "type": "xmsg", "_xto": to, "k": ev.tool_use_id })
+        } else {
+            return None;
+        };
+        let k = if truthy(m.get("k")) { js_string(&m["k"]) } else { String::new() };
+        let o = m.as_object_mut()?;
+        o.insert("sid".into(), json!(ev.sid));
+        o.insert("aid".into(), json!(ev.aid));
+        o.insert("ts".into(), json!(ev.ts.0));
+        o.insert("k".into(), json!(k));
+        // lazily: a message to an agent of the sender's own session (most of them) needs no index
+        let Lab { state, transcripts, tail_project, opts, name_cache, x_index, .. } = self;
+        let mut build = || {
+            let names = session_names(state, transcripts, tail_project.as_deref(), &opts.projects_root, name_cache);
+            crate::xsession::session_index(state, &names)
+        };
+        let x = crate::xsession::resolve_marker(state, x_index, &mut build, &m)?;
+        let xk = x.get("k").map(js_string).unwrap_or_default();
+        if !self.xseen.add(&xk) {
+            return None;
+        }
+        crate::mapping::sanitize(&x, now)
+    }
+
+    /// `countryEvents(now, only)`: `country` events for sessions whose name / key changed.
+    pub fn country_events(&mut self, now: f64, only: Option<&str>) -> Vec<Value> {
+        let mut out = Vec::new();
+        let ids: Vec<String> = self.state.sessions.keys().into_iter().map(str::to_string).collect();
+        for sid in ids {
+            if only.is_some_and(|o| o != sid) {
+                continue;
+            }
+            let Some(f) = self.country_file(&sid) else { continue };
+            let dir =
+                f.parent().and_then(Path::file_name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+            let names = self.name_cache.get(&f);
+            let Some(s) = self.state.sessions.get(&sid) else { continue };
+            let c = crate::xsession::country_of(&dir, names.as_ref(), &s.label);
+            if s.country.as_ref().is_none_or(|x| x.name != c.name || x.key != c.key) {
+                out.push(
+                    json!({ "ts": now, "sid": sid, "aid": "main", "type": "country", "name": c.name, "key": c.key }),
+                );
+            }
+        }
+        out
     }
 
     /// `opts.onChange()` (dev: cli-dev's hook arms the throttled handoff).
@@ -450,12 +703,27 @@ impl Lab {
 
     /// POST /hook: publish `events.slice(0, 20)`, then hookUsage + learnRoot for `evs[0].sid`.
     /// Divergence: a `null` body (Node throws) is a no-op here.
+    /// Events that are not objects are dropped; `_paths` / `_xin` (and `_xto`, except a string on a
+    /// tool_start) are stripped, then the body's `paths` (≤ PATHS_MAX) go on the first event.
     pub fn on_hook(&mut self, j: Value) {
-        let evs: Vec<Value> = j
+        let mut evs: Vec<Value> = j
             .get("events")
             .and_then(Value::as_array)
-            .map(|a| a.iter().take(HOOK_EVENTS_MAX).cloned().collect())
+            .map(|a| a.iter().take(HOOK_EVENTS_MAX).filter(|e| e.is_object() || e.is_array()).cloned().collect())
             .unwrap_or_default();
+        for e in evs.iter_mut() {
+            let Some(o) = e.as_object_mut() else { continue };
+            o.shift_remove("_paths");
+            let keep = o.get("_xto").is_some_and(Value::is_string)
+                && o.get("type").and_then(Value::as_str) == Some("tool_start");
+            if !keep {
+                o.shift_remove("_xto");
+            }
+            o.shift_remove("_xin");
+        }
+        if let (Some(Value::Object(o)), Some(Value::Array(p))) = (evs.first_mut(), j.get("paths")) {
+            o.insert("_paths".into(), Value::Array(p.iter().take(crate::repos::PATHS_MAX).cloned().collect()));
+        }
         let sid = evs.first().and_then(|e| e.get("sid")).filter(|s| truthy(Some(s))).map(js_string);
         self.publish(evs);
         if let Some(sid) = sid {
@@ -488,6 +756,10 @@ impl Lab {
         let inside = under_root(&p, &self.opts.projects_root);
         if !self.transcripts.contains_key(sid) && inside {
             self.transcripts.insert(sid.to_string(), p.clone());
+            let ce = self.country_events(now, Some(sid));
+            if !ce.is_empty() {
+                self.publish(ce);
+            }
         }
         if now - self.usage_throttle.get(sid).copied().unwrap_or(0.0) < USAGE_THROTTLE_MS {
             return;
@@ -600,6 +872,19 @@ impl Lab {
         let n = out.len();
         if n > 0 {
             self.publish(out);
+        }
+        // country names (agent-name / custom-title can change) + messages appended since the last tick
+        let mut extra = self.country_events(now, None);
+        let list: Vec<(String, PathBuf)> = self
+            .state
+            .sessions
+            .keys()
+            .into_iter()
+            .filter_map(|sid| self.transcripts.get(sid).map(|f| (sid.to_string(), f.clone())))
+            .collect();
+        extra.extend(self.scanner.scan(&list));
+        if !extra.is_empty() {
+            self.publish(extra);
         }
         n
     }

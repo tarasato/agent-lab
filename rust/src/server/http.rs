@@ -78,6 +78,198 @@ pub fn is_loopback_peer(ip: IpAddr) -> bool {
     }
 }
 
+/// Thought log: at most THOUGHTS_PER_SEC requests per THOUGHTS_WINDOW per connection.
+pub const THOUGHTS_PER_SEC: usize = 5;
+pub const THOUGHTS_WINDOW: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Per-connection state (Node keys it by the socket in a WeakMap).
+#[derive(Default)]
+pub struct Conn {
+    /// recent thought-log request times
+    thought_hits: std::sync::Mutex<Vec<std::time::Instant>>,
+}
+
+impl Conn {
+    /// Count one thought request; false = over the limit (429, not counted).
+    pub fn thought_hit(&self, now: std::time::Instant) -> bool {
+        let mut hits = self.thought_hits.lock().unwrap_or_else(|e| e.into_inner());
+        hits.retain(|t| now.duration_since(*t) < THOUGHTS_WINDOW);
+        if hits.len() >= THOUGHTS_PER_SEC {
+            return false;
+        }
+        hits.push(now);
+        true
+    }
+}
+
+/// `/^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/` on the pathname → (sid, aid), still percent-encoded.
+pub fn thoughts_path(pathname: &str) -> Option<(&str, &str)> {
+    let rest = pathname.strip_prefix("/api/agent/")?.strip_suffix("/thoughts")?;
+    let (sid, aid) = rest.split_once('/')?;
+    (!sid.is_empty() && !aid.is_empty() && !aid.contains('/')).then_some((sid, aid))
+}
+
+/// `/^[\w-]{1,64}$/`.
+pub fn safe_id(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `localOnly(req)`: a loopback socket (127.x, ::ffff:127.x, ::1) AND a loopback Host header
+/// (localhost, [::1], 127.d.d.d; port stripped, lowercased), also with --lan.
+pub fn thoughts_local(peer: IpAddr, host: Option<&str>) -> bool {
+    let loop_ip = match peer {
+        IpAddr::V4(v4) => v4.octets()[0] == 127,
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST || v6.to_ipv4_mapped().is_some_and(|v4| v4.octets()[0] == 127),
+    };
+    if !loop_ip {
+        return false;
+    }
+    let h = host.unwrap_or("");
+    // `.replace(/:\d+$/, '')`
+    let digits = h.trim_end_matches(|c: char| c.is_ascii_digit());
+    let h = match digits.strip_suffix(':') {
+        Some(rest) if digits.len() < h.len() => rest,
+        _ => h,
+    };
+    let h = h.to_lowercase();
+    let dotted = || {
+        let mut parts = h.strip_prefix("127.").map(|r| r.split('.').collect::<Vec<_>>()).unwrap_or_default();
+        parts.len() == 3 && parts.iter_mut().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    h == "localhost" || h == "[::1]" || dotted()
+}
+
+/// `url.searchParams.get(k)` (form-urlencoded: `+` = space, percent-decoded, first match).
+pub fn query_param(query: Option<&str>, k: &str) -> Option<String> {
+    let dec = |x: &str| -> String {
+        let b = x.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() => {
+                    let h = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+                    out.push(h(b[i + 1]) * 16 + h(b[i + 2]));
+                    i += 3;
+                    continue;
+                }
+                c => out.push(c),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    query?.split('&').filter(|p| !p.is_empty()).find_map(|p| {
+        let (n, v) = p.split_once('=').unwrap_or((p, ""));
+        (dec(n) == k).then(|| dec(v))
+    })
+}
+
+/// JSON answer of the thought route: no-store, nosniff, never any CORS header.
+fn thoughts_json(status: StatusCode, body: &serde_json::Value) -> Response<Body> {
+    let mut r = with_type(status, "application/json; charset=utf-8", Bytes::from(crate::js::stringify(body)));
+    let h = r.headers_mut();
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    r
+}
+
+/// What the thought route needs from the lab (read in one actor step; the file is read outside).
+struct ThoughtCtx {
+    main: Option<PathBuf>,
+    projects_root: PathBuf,
+    own_agents: std::collections::HashSet<String>,
+    /// other sessions: (id, country name or '')
+    others: Vec<(String, String)>,
+}
+
+/// GET /api/agent/:sid/:aid/thoughts: the only route that serves message text. Loopback socket
+/// AND loopback Host (also with --lan), ≤ 5 requests per second per connection, no CORS, no-store.
+async fn thoughts_route(
+    req: &Request<Incoming>,
+    peer: SocketAddr,
+    conn: &Conn,
+    lab: &LabHandle,
+    sid: &str,
+    aid: &str,
+) -> Response<Body> {
+    use serde_json::json;
+    if !thoughts_local(peer.ip(), header_str(req, HOST).as_deref()) {
+        return thoughts_json(StatusCode::FORBIDDEN, &json!({ "local": false }));
+    }
+    if !conn.thought_hit(std::time::Instant::now()) {
+        return thoughts_json(StatusCode::TOO_MANY_REQUESTS, &json!({ "error": "slow down" }));
+    }
+    let not_found = || thoughts_json(StatusCode::NOT_FOUND, &json!({ "error": "not found" }));
+    if !safe_id(sid) || !safe_id(aid) {
+        return not_found();
+    }
+    let s = sid.to_string();
+    let ctx = lab
+        .with(move |l| ThoughtCtx {
+            // tail mode: the tailed project's sessions are not in `transcripts`
+            main: l.country_file(&s),
+            projects_root: l.opts.projects_root.clone(),
+            own_agents: l
+                .state
+                .sessions
+                .get(&s)
+                .map(|x| x.agents.keys().into_iter().map(str::to_string).collect())
+                .unwrap_or_default(),
+            others: l
+                .state
+                .sessions
+                .values()
+                .filter(|x| x.id != s)
+                .map(|x| (x.id.clone(), x.country.as_ref().map(|c| c.name.clone()).unwrap_or_default()))
+                .collect(),
+        })
+        .await;
+    let Some(ctx) = ctx else { return not_found() };
+    let Some(main) = ctx.main.clone() else { return not_found() };
+    let q = |k: &str| query_param(req.uri().query(), k).filter(|v| !v.is_empty());
+    let (before, after, limit) = (q("before"), q("after"), q("limit"));
+    let (sid, aid) = (sid.to_string(), aid.to_string());
+    let out = tokio::task::spawn_blocking(move || {
+        let dir = main.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        let topts = crate::thoughts::TranscriptOpts { root: ctx.projects_root.clone(), main: Some(main.clone()) };
+        let file = crate::thoughts::agent_transcript(&dir, &sid, &aid, &topts)?;
+        let mut cur = [None, None, None];
+        for (i, v) in [before, after, limit].into_iter().enumerate() {
+            if let Some(v) = v {
+                if !(1..=15).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return Some(Err(()));
+                }
+                cur[i] = v.parse::<u64>().ok();
+            }
+        }
+        let peer_name = |to: &str| -> Option<String> {
+            if crate::js::utf16_len(to) < 8 || to == sid || ctx.own_agents.contains(to) {
+                return None;
+            }
+            let (id, name) = ctx.others.iter().find(|(id, _)| id == to || id.starts_with(to))?;
+            Some(if name.is_empty() { crate::js::utf16_prefix(id, 8).to_string() } else { name.clone() })
+        };
+        let opts = crate::thoughts::ThoughtsOpts {
+            before: cur[0],
+            after: cur[1],
+            limit: cur[2],
+            main: aid == "main",
+            peer_name: Some(&peer_name),
+        };
+        Some(Ok(crate::thoughts::read_thoughts(&file, &opts)))
+    })
+    .await
+    .ok()
+    .flatten();
+    match out {
+        None => not_found(),
+        Some(Err(())) => thoughts_json(StatusCode::BAD_REQUEST, &json!({ "error": "bad cursor" })),
+        Some(Ok(v)) => thoughts_json(StatusCode::OK, &v),
+    }
+}
+
 /// Where a GET path resolves (`/` → `/index.html`; query already stripped; no percent-decoding).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StaticTarget {
@@ -205,6 +397,7 @@ fn header_str<B>(req: &Request<B>, name: hyper::header::HeaderName) -> Option<St
 pub async fn handle(
     req: Request<Incoming>,
     peer: SocketAddr,
+    conn: &Conn,
     lab: LabHandle,
     opts: &HttpOpts,
 ) -> Result<Response<Body>, DestroySocket> {
@@ -254,6 +447,10 @@ pub async fn handle(
 
     if req.method() != Method::GET {
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
+    }
+
+    if let Some((sid, aid)) = thoughts_path(&pathname) {
+        return Ok(thoughts_route(&req, peer, conn, &lab, sid, aid).await);
     }
 
     if pathname == "/stream" {
@@ -318,11 +515,13 @@ pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr
             };
             let lab = lab.clone();
             let opts = opts.clone();
+            let conn = std::sync::Arc::new(Conn::default());
             tokio::spawn(async move {
                 let svc = hyper::service::service_fn(move |req| {
                     let lab = lab.clone();
                     let opts = opts.clone();
-                    async move { handle(req, peer, lab, &opts).await }
+                    let conn = conn.clone();
+                    async move { handle(req, peer, &conn, lab, &opts).await }
                 });
                 // The timer turns on hyper's header read timeout, which also bounds the idle wait
                 // between keep-alive requests (Node: headersTimeout 60 s, keepAliveTimeout 5 s).
