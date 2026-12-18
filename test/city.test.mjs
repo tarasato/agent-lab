@@ -168,6 +168,28 @@ test('camera: fit, clamp, zoom around the cursor, pinch, lerp and screen ↔ wor
   assert.ok(inView(cam, { x: 500, y: 50, w: 20, h: 20 }, 60), 'margin');
 });
 
+test('camera keeps the action out from under the herald board / toolbar at the top of the view', () => {
+  const rect = { x: 40, y: 50, w: 300, h: 120 };
+  for (const top of [0, 0.2, 0.4]) {
+    const f = camFit(rect, { pad: 0, top });
+    const h = f.w / ASPECT;
+    assert.ok(rect.y >= f.y + top * h - 1e-9, `top=${top}: the rect starts below the UI band`);
+    assert.ok(rect.y + rect.h <= f.y + h + 1e-9, `top=${top}: and ends inside the view`);
+    assert.ok(Math.abs((rect.y + rect.h / 2) - (f.y + top * h + (h * (1 - top)) / 2)) < 1e-9, 'centred in the free part');
+  }
+  assert.deepEqual(camFit(rect, { pad: 0 }), camFit(rect, { pad: 0, top: 0 }));
+  // the top row of the city (y = 0) can be brought below the UI band; without one it stays clamped at 0
+  const world = { w: 900, h: 700 };
+  const w = 400, h = w / ASPECT;
+  assert.equal(camClamp({ x: 0, y: -500, w }, world).y, 0);
+  assert.ok(Math.abs(camClamp({ x: 0, y: -500, w }, world, { top: 0.25 }).y + 0.25 * h) < 1e-9);
+  assert.ok(Math.abs(camClamp({ x: 0, y: 5000, w }, world, { top: 0.25 }).y - (world.h - h)) < 1e-9, 'the bottom edge is unchanged');
+  // a world smaller than the view: centred in the free part below the band
+  const big = camClamp({ x: 0, y: 0, w: 2000 }, world, { top: 0.3 });
+  const bh = 2000 / ASPECT;
+  assert.ok(Math.abs(world.h / 2 - (big.y + 0.3 * bh + (bh * 0.7) / 2)) < 1e-9);
+});
+
 test('hitTest: agents win over the building behind them; the one in front wins; slop helps fingers', () => {
   const ents = [
     { kind: 'building', id: 'library', x: 0, y: 0, w: 40, h: 60 },
