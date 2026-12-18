@@ -18,7 +18,9 @@
     "hooks:dry-run": "node scripts/install-hooks.mjs --dry-run",
     "hooks:install": "node scripts/install-hooks.mjs --apply",
     "hooks:uninstall": "node scripts/install-hooks.mjs uninstall",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "rs:build": "cargo build --release --manifest-path rust/Cargo.toml",
+    "rs:test": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --features parity -- -D warnings && cargo test --manifest-path rust/Cargo.toml --features parity"
   },
   "engines": { "node": ">=18" }
 }

@@ -1,0 +1,23 @@
+//! Agent Lab server, Rust port. Node (server.mjs + lib/*.mjs) stays the reference; the parity
+//! harness (parity/, scripts/parity.mjs) checks this crate against it.
+//!
+//! Module owners (see the port spec): core = js/event/clock · model = redact/mapping/state ·
+//! files = meta/workflow/transcript/sources · server = server/* · sys = sysparse/sysmon ·
+//! demo = demo · cli-dev = cli/dev + main.rs.
+
+pub mod cli;
+pub mod clock;
+pub mod demo;
+pub mod dev;
+pub mod event;
+pub mod js;
+pub mod mapping;
+pub mod meta;
+pub mod redact;
+pub mod server;
+pub mod sources;
+pub mod state;
+pub mod sysmon;
+pub mod sysparse;
+pub mod transcript;
+pub mod workflow;
