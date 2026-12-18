@@ -222,8 +222,8 @@ export function createCity(env) {
     };
   }
 
-  /** A* path with the agent's lane offset on the waypoints (the last point is exact). */
-  const walkTo = (a, to) => C.findPath(city.grid, a, to).map((p, i, arr) => (i < arr.length - 1 && a.lane ? { x: p.x + a.lane, y: p.y + a.lane / 2 } : p));
+  /** A* path with the agent's lane offset on the waypoints where it stays clear of buildings (the last point is exact). */
+  const walkTo = (a, to) => C.laneWaypoints(city.grid, a, C.findPath(city.grid, a, to), a.lane);
 
   function leave(act, walk) {
     releaseSpot(act);
