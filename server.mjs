@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
-import { findAgentMeta } from './lib/meta.mjs';
+import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -35,6 +35,7 @@ export function parseArgs(argv) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs']);
 const MAX_SESSIONS = 12;
+const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
 
 export function createLabServer(opts) {
   const state = createState();
@@ -143,15 +144,39 @@ export function createLabServer(opts) {
     });
   });
 
+  const journals = new JournalCache();
+  const synced = new Set(); // sessions whose plain sub-agents were backfilled once
+
+  // Sub-agents from the files (read-only): start the ones still running that the lab does not know
+  // (after a restart, or workflow agents whose SubagentStart hook never came) and stop the ones whose
+  // workflow journal / run / transcript says they finished. Plain sub-agents are backfilled once per
+  // session; afterwards their hooks drive them.
+  function sync(now = Date.now()) {
+    const out = [];
+    for (const ses of Object.values(state.sessions)) {
+      const tp = transcripts.get(ses.id);
+      if (!tp) continue;
+      const first = !synced.has(ses.id);
+      synced.add(ses.id);
+      for (const rec of sessionAgents(path.dirname(tp), ses.id, { journals, idleMs: AGENT_IDLE_MS, now, plain: first })) {
+        const a = ses.agents[rec.aid];
+        if (!a) { if (!rec.done && !rec.stale) out.push(startEvent(ses.id, rec, Math.min(now, rec.birth))); }
+        else if (a.status !== 'done' && rec.done) out.push({ ts: now, sid: ses.id, aid: rec.aid, type: 'agent_stop' });
+      }
+    }
+    if (synced.size > 200) synced.clear();
+    if (out.length) publish(out.sort((x, y) => x.ts - y.ts));
+    return out.length;
+  }
+
   // Close researchers whose stop event was missed (e.g. they started before the lab ran).
   function sweep(now = Date.now()) {
     const out = [];
     for (const ses of Object.values(state.sessions)) {
       for (const a of Object.values(ses.agents)) {
         if (a.id === 'main' || a.status === 'done') continue;
-        let finished = false;
         const tp = transcripts.get(ses.id);
-        if (tp) { const m = findAgentMeta(path.dirname(tp), ses.id, a.id); finished = !!(m && m.finished); }
+        const finished = !!tp && agentFinished(path.dirname(tp), ses.id, a.id, { journals });
         if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop' });
       }
     }
@@ -159,12 +184,41 @@ export function createLabServer(opts) {
     return out.length;
   }
   const sweeper = setInterval(sweep, 10000);
+  const syncer = opts.demo ? null : setInterval(sync, opts.syncMs || 5000);
+
+  // After a restart: rebuild recent sessions (head + running sub-agents) from the transcript files,
+  // so the lab does not show just an idle head until the next hook arrives. Read-only.
+  function backfill(now = Date.now(), skipProject = null) {
+    const found = [];
+    let dirs = [];
+    try { dirs = fs.readdirSync(opts.projectsRoot); } catch { return 0; }
+    for (const d of dirs) {
+      if (d === skipProject) continue;
+      const pd = path.join(opts.projectsRoot, d);
+      for (const r of recentSessions(pd, BACKFILL_WINDOW_MS, now)) found.push(r);
+    }
+    found.sort((a, b) => b.mtime - a.mtime);
+    const evs = [];
+    for (const r of found.slice(0, MAX_SESSIONS)) {
+      if (!transcripts.has(r.sid)) transcripts.set(r.sid, path.resolve(r.file));
+      if (state.sessions[r.sid]) continue;
+      const u = readLatestUsage(r.file) || { ctx: 0 };
+      const ev = { ts: Math.min(now, r.mtime), sid: r.sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx } };
+      if (u.model) ev.model = u.model;
+      if (u.branch) ev.branch = u.branch;
+      if (u.cwd) ev.cwd = u.cwd;
+      evs.push(ev);
+    }
+    if (evs.length) publish(evs);
+    sync(now);
+    return evs.length;
+  }
 
   const heartbeat = setInterval(() => { for (const r of clients) r.write(': hb\n\n'); }, 15000);
   const stoppers = [];
 
   return {
-    server, state, publish, modes, sweep, transcripts,
+    server, state, publish, modes, sweep, sync, backfill, transcripts,
     listen() {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -172,6 +226,9 @@ export function createLabServer(opts) {
       });
     },
     startSources() {
+      if (!opts.demo && opts.backfill !== false) {
+        try { backfill(Date.now(), opts.tail ? (opts.project || latestProject(opts.projectsRoot)) : null); } catch { /* best effort */ }
+      }
       if (opts.demo) stoppers.push(startDemo((evs) => publish(evs), { scenario: opts.demo === true ? 'default' : opts.demo }));
       if (opts.tail) {
         const project = opts.project || latestProject(opts.projectsRoot);
@@ -186,6 +243,7 @@ export function createLabServer(opts) {
     close() {
       clearInterval(heartbeat);
       clearInterval(sweeper);
+      if (syncer) clearInterval(syncer);
       for (const s of stoppers) s();
       for (const r of clients) r.end();
       return new Promise((r) => server.close(() => r()));
