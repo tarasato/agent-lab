@@ -7,8 +7,9 @@
 
 | | |
 |---|---|
-| ![team](docs/screens/desktop-th-team-working.png) | ![approval](docs/screens/desktop-th-waiting-approval.png) |
-| ![rocket](docs/screens/desktop-th-rocket-launch.png) | ![phone](docs/screens/phone-th.png) |
+| ![team](docs/screens/desktop-th-team-working.png) | ![talking](docs/screens/desktop-th-talking.png) |
+| ![coffee](docs/screens/desktop-th-coffee-sofa.png) | ![guide](docs/screens/desktop-th-guide.png) |
+| ![approval](docs/screens/desktop-th-waiting-approval.png) | ![phone](docs/screens/phone-th.png) |
 
 ภาพทั้งหมดในโฟลเดอร์ `docs/screens/` มาจากโหมดเดโม (ข้อมูลสังเคราะห์)
 
@@ -23,13 +24,16 @@
 | Edit / Write | พิมพ์คอมพิวเตอร์ (จดบันทึก) |
 | Bash ทั่วไป | ขวดทดลองเดือดปุด ๆ |
 | Bash ที่เป็น test / build | เครื่องปั่นเหวี่ยง: ไฟเขียวถ้าผ่าน ควันดำถ้าล้ม |
-| `git push` / deploy | จรวดจิ๋วออกตัว |
+| push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `firebase deploy`, `supabase functions deploy`, `docker push` … ดูรายการเต็มในปุ่ม "คู่มือ" หรือ `ROCKET_TRIGGERS` ใน `lib/mapping.mjs`) | จรวดจิ๋วออกตัว (พุ่งขึ้น = สำเร็จ · เอียงมีควัน = ล้ม) |
 | WebSearch / WebFetch | จานดาวเทียมส่งสัญญาณ |
 | เครื่องมือ MCP | แขนกล |
-| Agent / Task (เรียก sub-agent) | ประตูเรืองแสง + หัวหน้าชี้สั่ง |
+| Agent / Task (เรียก sub-agent) | ประตูเรืองแสง · นักวิจัยใหม่เดินมารับคลิปบอร์ดจากหัวหน้าก่อนไปโต๊ะ |
+| SendMessage / sub-agent ส่งรายงานตอนจบ | เดินมาหากันแล้วคุยสลับบอลลูน ("ส่งงานใหม่" / "ส่งรายงาน" — ไม่แสดงเนื้อหาข้อความ) |
 | รออนุมัติ (permission) | ยกมือ + บอลลูน "!" สีเหลือง |
-| ว่าง / จบรอบ | จิบกาแฟ |
+| ว่าง / จบรอบ | ไปนั่งโซฟามุมกาแฟ จิบกาแฟ |
 | อัดย่อบริบท (compaction) | กวาดของลงถังรีไซเคิล |
+
+ปุ่ม **คู่มือ** มุมขวาบน: อธิบายทุกสัญลักษณ์พร้อมไอคอนพิกเซล (ไทย / EN) สร้างจากตารางเดียวกับที่ใช้วาดฉาก จึงตรงกับของจริงเสมอ
 
 แผงด้านข้าง: รายชื่อทีม · เวลาที่ใช้ของแต่ละตัว · จำนวนครั้งของแต่ละเครื่องมือ · โทเคน (ถ้าอ่านได้จาก transcript) · บันทึกเหตุการณ์สด · สลับภาษาไทย / English (ค่าเริ่มต้นภาษาไทย) · เลือกเซสชันได้
 
@@ -46,7 +50,7 @@ node server.mjs --lan  # เปิดให้มือถือในวง LAN
 npm test           # unit test (node:test)
 ```
 
-ตัวเลือก: `--port <n>` (หรือตัวแปร `AGENT_LAB_PORT`) · `--projects-root <dir>` · ใช้ `--tail` ร่วมกับโหมด hook ได้
+พอร์ตเริ่มต้น **6767** (เดิม 4777) · ตัวเลือก: `--port <n>` (หรือตัวแปร `AGENT_LAB_PORT`) · `--projects-root <dir>` · ใช้ `--tail` ร่วมกับโหมด hook ได้
 
 ### โหมด tail (ไม่ต้องตั้ง hook)
 
@@ -64,6 +68,7 @@ node scripts/install-hooks.mjs uninstall   # สำรองไฟล์ แล�
 - เขียนลง `~/.claude/settings.json` (user scope) แบบ **รวม** — hook / permission / ค่าเดิมทั้งหมดอยู่ครบ ไฟล์เดิมไม่ใช่ JSON ที่ถูกต้อง = ไม่แตะ
 - hook ที่เพิ่ม: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`
 - ตัว hook (`hooks/agent-lab-hook.mjs`) ส่งแบบยิงแล้วลืม: timeout สั้น (0.8 วินาที, ตัดเองที่ 1.5 วินาที), ไม่พิมพ์อะไรออก stdout, ออกด้วย exit 0 เสมอ — ถ้าเซิร์ฟเวอร์ไม่ได้เปิด Claude Code ก็ทำงานต่อตามปกติ
+- hook ส่งไปที่ `127.0.0.1:6767` ถ้าไม่มีใครฟังจะลอง 4777 (พอร์ตเดิม) ให้อีกครั้ง · เปลี่ยนได้ด้วย `AGENT_LAB_PORT` หรือ `AGENT_LAB_URL` (รับเฉพาะ localhost)
 - ค่าใช้จ่าย: เปิด node หนึ่งครั้งต่อเหตุการณ์ (ราว 50–100 ms ต่อครั้ง)
 
 ### เปิดเซิร์ฟเวอร์อัตโนมัติตอนล็อกอิน Windows (ไม่บังคับ)
