@@ -2,6 +2,7 @@
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
+import { btopPlan } from '/lib/touch.mjs';
 
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
 
@@ -44,28 +45,37 @@ export function drawBtop(c, box, h, info) {
   const dpr = info.dpr || 1;
   c.save();
   c.fillStyle = BG; c.fillRect(box.x, box.y, box.w, box.h);
-  // pick a font so the screen holds ~100 columns (fewer on a phone, never unreadably small)
-  const fs = Math.max(Math.round(8 * dpr), Math.min(Math.round(15 * dpr), Math.floor(box.w / 100 / 0.6)));
+  // pick a font so the screen holds ~100 columns (~56 in portrait, never unreadably small)
+  const d = h.last;
+  const agentRows = d ? agentSummary(d, info) : [];
+  const plan = btopPlan(box.w, box.h, dpr, agentRows.length > 0);
+  const fs = plan.fs;
   const mono = (w = 500) => `${w} ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Menlo", monospace`;
   c.font = mono(); c.textBaseline = 'middle'; c.textAlign = 'left';
   const cw = c.measureText('0').width, lh = Math.round(fs * 1.25);
   const ctx = { c, fs, cw, lh, mono, dpr };
   const pad = Math.round(fs * 0.5);
   const X = box.x + pad, Y = box.y + pad, W = box.w - 2 * pad, H = box.h - 2 * pad;
-  const d = h.last;
   if (!d) {
     c.fillStyle = DIM; c.fillText('btop · waiting for the first sample…', X + cw, Y + lh);
     c.restore(); return;
   }
-  const cols = Math.floor(W / cw);
-  const narrow = cols < 70;
-  const cpuH = Math.round(H * (narrow ? 0.34 : 0.4));
+  const cpuH = Math.round(H * plan.cpuShare);
   drawCpu(ctx, X, Y, W, cpuH, h, d);
   const by = Y + cpuH + Math.round(pad * 0.6), bh = Y + H - by;
-  if (narrow) {
-    const mh = Math.round(bh * 0.36);
-    drawMem(ctx, X, by, W, mh, h, d);
-    drawProcs(ctx, X, by + mh + pad * 0.6, W, bh - mh - pad * 0.6, d, info);
+  if (plan.narrow) {
+    // phone / portrait: every pane stacked, full width
+    const gap = pad * 0.6;
+    let yy = by;
+    plan.stack.forEach(([pane, share], i) => {
+      const ph = i === plan.stack.length - 1 ? Y + H - yy : Math.round(bh * share) - gap;
+      if (pane === 'mem') drawMem(ctx, X, yy, W, ph, h, d);
+      else if (pane === 'net') drawIo(ctx, X, yy, W, ph, 'net', COL.net, [['▲ up', h.tx, d.net && d.net.tx], ['▼ down', h.rx, d.net && d.net.rx]], d.net);
+      else if (pane === 'disk') drawIo(ctx, X, yy, W, ph, 'disk', COL.disk, [['R read', h.read, d.disk && d.disk.read], ['W write', h.write, d.disk && d.disk.write]], d.disk);
+      else if (pane === 'agents') drawAgents(ctx, X, yy, W, ph, agentRows);
+      else drawProcs(ctx, X, yy, W, ph, d, info);
+      yy += ph + gap;
+    });
   } else {
     const lw = Math.round(W * 0.4);
     const memH = Math.round(bh * 0.44), netH = Math.round((bh - memH) / 2);
@@ -73,7 +83,6 @@ export function drawBtop(c, box, h, info) {
     drawIo(ctx, X, by + memH, lw, netH - pad * 0.3, 'net', COL.net, [['▲ up', h.tx, d.net && d.net.tx], ['▼ down', h.rx, d.net && d.net.rx]], d.net);
     drawIo(ctx, X, by + memH + netH, lw, bh - memH - netH, 'disk', COL.disk, [['R read', h.read, d.disk && d.disk.read], ['W write', h.write, d.disk && d.disk.write]], d.disk);
     const rx = X + lw + pad * 0.6, rw = W - lw - pad * 0.6;
-    const agentRows = agentSummary(d, info);
     let ph = 0;
     if (agentRows.length) {
       ph = Math.min(Math.round(bh * 0.42), lh * (agentRows.length + 2) + pad);
@@ -146,8 +155,9 @@ function drawCpu(ctx, x, y, w, h, hist, d) {
   const inner = { x: x + cw, y: y + lh * 0.8, w: w - 2 * cw, h: h - lh * 1.4 };
   // per-core list on the right: "C0 ▮▮▮▮▮▯▯ 45%" in as many columns as fit the height
   const rowsFit = Math.max(1, Math.floor((inner.h - lh) / lh));
-  const ncol = Math.max(1, Math.ceil(cores.length / rowsFit));
   const meterCells = 6, colChars = 4 + meterCells + 5;
+  // as many core columns as the height needs, but never wider than the box (short phone panes)
+  const ncol = Math.max(1, Math.min(Math.ceil(cores.length / rowsFit), Math.floor((inner.w * 0.55) / (colChars * cw))));
   const coresW = Math.min(inner.w * 0.55, ncol * colChars * cw);
   const gx = inner.x, gw = inner.w - coresW - cw;
   // total line + graph on the left
