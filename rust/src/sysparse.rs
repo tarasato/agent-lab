@@ -1,9 +1,173 @@
 //! /proc + /sys text parsers and the process linker (owner: sys). Server half of lib/sysparse.mjs
 //! (fmtBytes / sparkline stay browser-only JS).
+//!
+//! Privacy: process command lines never leave the server; only a short process name (first word
+//! of the kernel comm, e.g. "node") and numbers are sent to browsers.
 
-use indexmap::IndexMap;
+use crate::js::{self, JsNum};
+use indexmap::{IndexMap, IndexSet};
+use regex::Regex;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+// ------------------------------------------------------------------------------ JS coercion
+
+/// JS WhiteSpace + LineTerminator (what `trim()` and `/\s/` use).
+pub(crate) fn is_js_ws(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+/// `s.trim()`.
+pub(crate) fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_ws)
+}
+
+/// `s.split(/\s+/)` (a leading / trailing run gives an empty first / last item, like JS).
+pub(crate) fn js_split_ws(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut in_ws = false;
+    let mut ws_start = 0;
+    for (i, c) in s.char_indices() {
+        if is_js_ws(c) {
+            if !in_ws {
+                in_ws = true;
+                ws_start = i;
+            }
+        } else if in_ws {
+            out.push(&s[start..ws_start]);
+            start = i;
+            in_ws = false;
+        }
+    }
+    out.push(if in_ws { &s[start..ws_start] } else { &s[start..] });
+    if in_ws {
+        out.push("");
+    }
+    out
+}
+
+/// `Number(s)` for a string (StringToNumber: decimal, 0x / 0o / 0b, Infinity, "" → 0, else NaN).
+pub(crate) fn js_to_number(s: &str) -> f64 {
+    let t = js_trim(s);
+    if t.is_empty() {
+        return 0.0;
+    }
+    match t {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    let b = t.as_bytes();
+    if b.len() > 2 && b[0] == b'0' {
+        let radix = match b[1] {
+            b'x' | b'X' => 16,
+            b'o' | b'O' => 8,
+            b'b' | b'B' => 2,
+            _ => 0,
+        };
+        if radix > 0 {
+            let mut v = 0.0f64;
+            for &c in &b[2..] {
+                match (c as char).to_digit(radix) {
+                    Some(d) => v = v * radix as f64 + d as f64,
+                    None => return f64::NAN,
+                }
+            }
+            return v;
+        }
+    }
+    // StrDecimalLiteral: [+-]? (digits [. digits?] | . digits) ([eE] [+-]? digits)?
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let int_digits = i - int_start;
+    let mut frac_digits = 0;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        let f = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        frac_digits = i - f;
+    }
+    if int_digits + frac_digits == 0 {
+        return f64::NAN;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let e = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == e {
+            return f64::NAN;
+        }
+    }
+    if i != b.len() {
+        return f64::NAN;
+    }
+    // Rust's parser does not take "1." / ".5" forms everywhere: normalise.
+    let mut norm = t.to_string();
+    if let Some(p) = norm.find('.') {
+        let after = norm.as_bytes().get(p + 1).copied();
+        if !after.is_some_and(|c| c.is_ascii_digit()) {
+            norm.insert(p + 1, '0');
+        }
+        let before = if p == 0 { None } else { norm.as_bytes().get(p - 1).copied() };
+        if !before.is_some_and(|c| c.is_ascii_digit()) {
+            norm.insert(p, '0');
+        }
+    }
+    norm.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `Number(s) || 0`.
+fn num_or0(s: Option<&str>) -> f64 {
+    let x = s.map(js_to_number).unwrap_or(f64::NAN);
+    if x.is_nan() {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// `Math.min` / `Math.max` (NaN wins).
+fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// A JS number as a JSON value (integers stay integers, non-finite → null).
+pub(crate) fn jn(x: f64) -> Value {
+    serde_json::to_value(JsNum(x)).unwrap_or(Value::Null)
+}
+
+// ------------------------------------------------------------------------------ /proc text
 
 /// One `cpuN` line: jiffies `{id, total, idle}`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,8 +185,20 @@ pub struct ProcStat {
 }
 
 pub fn parse_proc_stat(text: &str) -> ProcStat {
-    let _ = text;
-    ProcStat::default()
+    let mut cpus = Vec::new();
+    let mut btime = 0.0;
+    for line in text.split('\n') {
+        if line.starts_with("cpu") {
+            let p = js_split_ws(js_trim(line));
+            // user nice system idle iowait irq softirq steal
+            let v: Vec<f64> = p.iter().skip(1).take(8).map(|x| num_or0(Some(x))).collect();
+            let idle = v.get(3).copied().unwrap_or(f64::NAN) + v.get(4).copied().unwrap_or(f64::NAN);
+            cpus.push(CpuTimes { id: p[0].to_string(), total: v.iter().sum(), idle });
+        } else if let Some(rest) = line.strip_prefix("btime ") {
+            btime = num_or0(Some(rest));
+        }
+    }
+    ProcStat { cpus, btime }
 }
 
 /// `cpuPercents(prev, cur)` → `{total, cores}` (one decimal).
@@ -33,8 +209,20 @@ pub struct CpuPercents {
 }
 
 pub fn cpu_percents(prev: &[CpuTimes], cur: &[CpuTimes]) -> CpuPercents {
-    let _ = (prev, cur);
-    CpuPercents::default()
+    let pct = |a: Option<&CpuTimes>, b: &CpuTimes| -> f64 {
+        let Some(a) = a else { return 0.0 };
+        let dt = b.total - a.total;
+        let di = b.idle - a.idle;
+        if dt > 0.0 {
+            js::js_round(js_max(0.0, js_min(1.0, 1.0 - di / dt)) * 1000.0) / 10.0
+        } else {
+            0.0
+        }
+    };
+    let by_id: HashMap<&str, &CpuTimes> = prev.iter().map(|c| (c.id.as_str(), c)).collect();
+    let all: Vec<f64> = cur.iter().map(|c| pct(by_id.get(c.id.as_str()).copied(), c)).collect();
+    let total = all.first().copied().filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
+    CpuPercents { total, cores: all.iter().skip(1).copied().collect() }
 }
 
 /// `parseMeminfo(text)` (bytes).
@@ -48,34 +236,98 @@ pub struct Mem {
     pub swap_used: f64,
 }
 
+impl Mem {
+    /// `{total, used, avail, swapTotal, swapUsed}` with JS numbers.
+    pub fn to_value(&self) -> Value {
+        json!({
+            "total": jn(self.total), "used": jn(self.used), "avail": jn(self.avail),
+            "swapTotal": jn(self.swap_total), "swapUsed": jn(self.swap_used),
+        })
+    }
+}
+
+static MEMINFO_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(\w+(?:\(\w+\))?):\s+(\d+)", ""));
+
 pub fn parse_meminfo(text: &str) -> Mem {
-    let _ = text;
-    Mem::default()
+    let mut kv: HashMap<String, f64> = HashMap::new();
+    for line in text.split('\n') {
+        if let Some(m) = MEMINFO_RE.captures(line) {
+            kv.insert(m[1].to_string(), js_to_number(&m[2]) * 1024.0);
+        }
+    }
+    let or0 = |k: &str| kv.get(k).copied().filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
+    let total = or0("MemTotal");
+    let avail = kv.get("MemAvailable").copied().unwrap_or_else(|| or0("MemFree") + or0("Buffers") + or0("Cached"));
+    let swap_total = or0("SwapTotal");
+    Mem {
+        total,
+        used: js_max(0.0, total - avail),
+        avail,
+        swap_total,
+        swap_used: js_max(0.0, swap_total - or0("SwapFree")),
+    }
 }
 
 /// `parseLoadavg(text)` → `[1, 5, 15]` or None.
 pub fn parse_loadavg(text: &str) -> Option<[f64; 3]> {
-    let _ = text;
-    None
+    let p: Vec<f64> = js_split_ws(js_trim(text)).into_iter().take(3).map(js_to_number).collect();
+    if p.len() == 3 && p.iter().all(|x| x.is_finite()) {
+        Some([p[0], p[1], p[2]])
+    } else {
+        None
+    }
 }
+
+/// Interfaces that do not count as network traffic (loopback, containers, VPN-less bridges).
+static SKIP_IF: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(lo|docker\d*|br-|veth|virbr)", ""));
 
 /// `parseNetDev(text)` → total `{rx, tx}` bytes (lo excluded).
 pub fn parse_net_dev(text: &str) -> (f64, f64) {
-    let _ = text;
-    (0.0, 0.0)
+    let (mut rx, mut tx) = (0.0, 0.0);
+    for line in text.split('\n') {
+        let Some(i) = line.find(':') else { continue };
+        let name = js_trim(&line[..i]);
+        if name.is_empty() || SKIP_IF.is_match(name) {
+            continue;
+        }
+        let f: Vec<f64> = js_split_ws(js_trim(&line[i + 1..])).into_iter().map(js_to_number).collect();
+        if f.len() < 9 {
+            continue;
+        }
+        rx += if f[0].is_nan() { 0.0 } else { f[0] };
+        tx += if f[8].is_nan() { 0.0 } else { f[8] };
+    }
+    (rx, tx)
 }
+
+/// Whole disks only (partitions, loop and ram devices would count the same bytes twice).
+static DISK_RE: LazyLock<Regex> =
+    LazyLock::new(|| js::js_regex(r"^(sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)$", ""));
 
 /// `parseDiskstats(text)` → total `{read, write}` bytes (whole disks only).
 pub fn parse_diskstats(text: &str) -> (f64, f64) {
-    let _ = text;
-    (0.0, 0.0)
+    let (mut read, mut write) = (0.0, 0.0);
+    for line in text.split('\n') {
+        let f = js_split_ws(js_trim(line));
+        if f.len() < 10 || !DISK_RE.is_match(f[2]) {
+            continue;
+        }
+        read += num_or0(Some(f[5])) * 512.0;
+        write += num_or0(Some(f[9])) * 512.0;
+    }
+    (read, write)
 }
 
 /// `rate(prev, cur, dtMs)` (per second, rounded, never negative).
 pub fn rate(prev: f64, cur: f64, dt_ms: f64) -> f64 {
-    let _ = (prev, cur, dt_ms);
-    0.0
+    let falsy = |x: f64| x == 0.0 || x.is_nan();
+    if falsy(prev) || falsy(cur) || dt_ms.is_nan() || dt_ms <= 0.0 {
+        return 0.0;
+    }
+    js_max(0.0, js::js_round(((cur - prev) * 1000.0) / dt_ms))
 }
+
+// ------------------------------------------------------------------------------ processes
 
 /// `parsePidStat(text)`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,30 +340,94 @@ pub struct PidStat {
     pub start: f64,
 }
 
+/// /proc/<pid>/stat → `{pid, comm, state, ppid, ticks, start}` (ticks = utime + stime, start in
+/// jiffies after boot). The comm may contain spaces and parentheses: it ends at the LAST ')'.
 pub fn parse_pid_stat(text: &str) -> Option<PidStat> {
-    let _ = text;
-    None
+    let a = text.find('(')?;
+    let b = text.rfind(')')?;
+    if b < a {
+        return None;
+    }
+    let pid = js_to_number(js_trim(&text[..a]));
+    // s.slice(b + 2): skip the one character after ')'
+    let rest = text[b + 1..].chars().next().map(|c| &text[b + 1 + c.len_utf8()..]).unwrap_or("");
+    let f: Vec<&str> = rest.split(' ').collect(); // f[0] = state (field 3)
+    if !pid.is_finite() || f.len() < 20 {
+        return None;
+    }
+    Some(PidStat {
+        pid: pid as i64,
+        comm: text[a + 1..b].to_string(),
+        state: f[0].to_string(),
+        ppid: num_or0(Some(f[1])) as i64,
+        ticks: num_or0(Some(f[11])) + num_or0(Some(f[12])),
+        start: num_or0(Some(f[19])),
+    })
 }
 
-/// `procName(comm)`.
+/// `procName(comm)`: first word only ("npm test" → "npm"), thread-name suffixes dropped
+/// ("node-MainThread" → "node"), safe characters, at most 15.
 pub fn proc_name(comm: &str) -> String {
-    let _ = comm;
-    "?".into()
+    let first = js_split_ws(js_trim(comm)).into_iter().next().unwrap_or("");
+    let first = first.strip_suffix("-MainThread").unwrap_or(first);
+    let n: String = first
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '@' | ':' | '-'))
+        .take(15)
+        .collect();
+    if n.is_empty() {
+        "?".into()
+    } else {
+        n
+    }
 }
 
-/// RUNNER_NAMES (copy from lib/sysparse.mjs).
-pub const RUNNER_NAMES: &[&str] = &[];
+/// Process names highlighted as dev tooling / test runners even outside Claude Code.
+pub const RUNNER_NAMES: &[&str] = &[
+    "node",
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "deno",
+    "bun",
+    "flutter",
+    "dart",
+    "flutter_tester",
+    "chromium",
+    "chrome",
+    "headless_shell",
+    "pytest",
+    "jest",
+    "vitest",
+    "playwright",
+    "cargo",
+    "rustc",
+    "go",
+    "gradle",
+    "java",
+    "python",
+    "python3",
+    "tsc",
+    "esbuild",
+];
 
-/// `looksLikeTest(comm)`.
+static TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    js::js_regex(r"(^|[\s/_-])(test|tests|jest|vitest|mocha|pytest|playwright|flutter_tester)(\b|_|$)", "i")
+});
+
+/// `looksLikeTest(comm)`: a kernel comm / title that looks like a test run.
 pub fn looks_like_test(comm: &str) -> bool {
-    let _ = comm;
-    false
+    TEST_RE.is_match(comm)
 }
 
-/// `isClaudeProc(comm, cmdline)`.
+static CLAUDE_CMD_RE: LazyLock<Regex> =
+    LazyLock::new(|| js::js_regex(r"claude-code|@anthropic-ai[\\/]claude|[\\/]claude(\.m?js)?(\s|$)", ""));
+
+/// `isClaudeProc(comm, cmdline)`: native "claude", or node running the claude-code package.
 pub fn is_claude_proc(comm: &str, cmdline: &str) -> bool {
-    let _ = (comm, cmdline);
-    false
+    let n = proc_name(comm);
+    n == "claude" || (n == "node" && CLAUDE_CMD_RE.is_match(cmdline))
 }
 
 /// Input row for [`classify_procs`] (a scanned process).
@@ -135,15 +451,71 @@ pub struct ProcTag {
 }
 
 /// `classifyProcs(procs)` → pid → tag (input order).
+/// - claude: Claude Code itself (root = its pid)
+/// - agent: a descendant of Claude Code; shell = the ancestor that is a direct child of Claude
+///   Code, i.e. one tool call
+/// - runner: a known dev / test tool name outside Claude Code
+///
+/// test = this process or an ancestor up to the shell looks like a test run.
 pub fn classify_procs(procs: &[ProcInfo]) -> IndexMap<i64, ProcTag> {
-    let _ = procs;
-    IndexMap::new()
+    let by_pid: HashMap<i64, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mut out = IndexMap::new();
+    for p in procs {
+        if p.claude {
+            out.insert(p.pid, ProcTag { role: "claude".into(), root: p.pid, shell: 0, test: false });
+            continue;
+        }
+        let mut test = looks_like_test(&p.comm);
+        let (mut cur, mut child, mut root) = (p, p, 0);
+        for _ in 0..64 {
+            let Some(&par) = by_pid.get(&cur.ppid) else { break };
+            if par.pid == cur.pid {
+                break;
+            }
+            if par.claude {
+                root = par.pid;
+                child = cur;
+                break;
+            }
+            if !test && looks_like_test(&par.comm) {
+                test = true;
+            }
+            cur = par;
+        }
+        let tag = if root != 0 {
+            ProcTag { role: "agent".into(), root, shell: child.pid, test }
+        } else {
+            let role = if RUNNER_NAMES.contains(&proc_name(&p.comm).as_str()) { "runner" } else { "" };
+            ProcTag { role: role.into(), root: 0, shell: 0, test }
+        };
+        out.insert(p.pid, tag);
+    }
+    out
 }
 
-/// `cmdMatches(summary, cmd)`.
+/// Shell / test stations: an agent there is running a Bash command right now.
+const BASH_STATIONS: &[&str] = &["flask", "centrifuge", "rocket"];
+
+/// `cmdMatches(summary, cmd)`: does a shell command line (server-side only) run what the lab
+/// shows as the agent's summary? Every word of the summary must appear as a word.
 pub fn cmd_matches(summary: &str, cmd: &str) -> bool {
-    let _ = (summary, cmd);
-    false
+    let word_ok = |w: &str| {
+        !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '+' | '-'))
+    };
+    let words: Vec<&str> = js_split_ws(summary).into_iter().filter(|w| word_ok(w)).collect();
+    if words.is_empty() || cmd.is_empty() {
+        return false;
+    }
+    let c: String = format!(" {} ", cmd.replace(['"', '\'', '(', ')'], " "));
+    // new RegExp(`[\s/]${w}[\s;&|]`) with w a literal ([\w:.+-] only)
+    words.iter().all(|w| {
+        c.match_indices(w).any(|(i, _)| {
+            let before = c[..i].chars().next_back();
+            let after = c[i + w.len()..].chars().next();
+            before.is_some_and(|b| is_js_ws(b) || b == '/')
+                && after.is_some_and(|a| is_js_ws(a) || matches!(a, ';' | '&' | '|'))
+        })
+    })
 }
 
 /// A tool-call shell: `{shell, root, startMs, cmd}`.
@@ -170,8 +542,16 @@ pub struct StickyLink {
     pub at: f64,
 }
 
+fn agent_key(sid: &str, aid: &str) -> String {
+    format!("{sid}\u{0}{aid}")
+}
+
 /// `linkShells(shells, agents, {sidRoot, sticky, before = 2000, after = 5000})` → shell pid → link.
 /// `sticky` is updated in place.
+///
+/// Ties tool-call shells (direct children of Claude Code) to the working agent whose current Bash
+/// activity began closest to the shell's start, in the session that belongs to that Claude Code
+/// process when known. Parallel agents are told apart by the command head (see [`cmd_matches`]).
 pub fn link_shells(
     shells: &[Shell],
     agents: &[crate::sources::LabAgent],
@@ -180,8 +560,83 @@ pub fn link_shells(
     before: f64,
     after: f64,
 ) -> IndexMap<i64, Link> {
-    let _ = (shells, agents, sid_root, sticky, before, after);
-    IndexMap::new()
+    let mut out: IndexMap<i64, Link> = IndexMap::new();
+    // An agent is "taken" only by the tool call it is in right now.
+    let mut taken: IndexSet<String> = IndexSet::new();
+    let since_of: HashMap<String, f64> = agents.iter().map(|a| (agent_key(&a.sid, &a.aid), a.since)).collect();
+    for s in shells {
+        let Some(st) = sticky.get(&s.shell) else { continue };
+        out.insert(s.shell, Link { sid: st.sid.clone(), aid: st.aid.clone() });
+        let k = agent_key(&st.sid, &st.aid);
+        if since_of.get(&k).is_some_and(|x| *x == st.at) {
+            taken.insert(k);
+        }
+    }
+    struct Pair {
+        s: usize,
+        a: usize,
+        d: f64,
+        m: u8,
+    }
+    let mut pairs: Vec<Pair> = Vec::new();
+    let mut cands: IndexMap<i64, Vec<(usize, u8)>> = IndexMap::new(); // shell pid → (agent, m)
+    for (si, s) in shells.iter().enumerate() {
+        if out.contains_key(&s.shell) {
+            continue;
+        }
+        for (ai, a) in agents.iter().enumerate() {
+            if a.status == "done" || a.status == "idle" {
+                continue;
+            }
+            if a.tool != "Bash" && !BASH_STATIONS.contains(&a.station.as_str()) {
+                continue;
+            }
+            let r = sid_root.get(&a.sid).copied().unwrap_or(0);
+            if r != 0 && s.root != 0 && r != s.root {
+                continue;
+            }
+            let dt = s.start_ms - a.since;
+            if dt < -before || dt > after {
+                continue;
+            }
+            let m = if cmd_matches(&a.summary, &s.cmd) { 0 } else { 1 };
+            pairs.push(Pair { s: si, a: ai, d: dt.abs(), m });
+            cands.entry(s.shell).or_default().push((ai, m));
+        }
+    }
+    let mut put =
+        |out: &mut IndexMap<i64, Link>, taken: &mut IndexSet<String>, s: &Shell, a: &crate::sources::LabAgent| {
+            out.insert(s.shell, Link { sid: a.sid.clone(), aid: a.aid.clone() });
+            sticky.insert(s.shell, StickyLink { sid: a.sid.clone(), aid: a.aid.clone(), at: a.since });
+            taken.insert(agent_key(&a.sid, &a.aid));
+        };
+    // one shell per agent first (this is what tells parallel agents apart) ...
+    pairs.sort_by(|p, q| p.m.cmp(&q.m).then_with(|| p.d.partial_cmp(&q.d).unwrap_or(std::cmp::Ordering::Equal)));
+    for p in &pairs {
+        let (s, a) = (&shells[p.s], &agents[p.a]);
+        if !out.contains_key(&s.shell) && !taken.contains(&agent_key(&a.sid, &a.aid)) {
+            put(&mut out, &mut taken, s, a);
+        }
+    }
+    // ... then parallel calls of one agent: a leftover shell goes to its agent when no other
+    // agent could have started it, or when exactly one candidate runs this command head.
+    for s in shells {
+        if out.contains_key(&s.shell) {
+            continue;
+        }
+        let Some(c) = cands.get(&s.shell) else { continue };
+        let ids: IndexSet<String> = c.iter().map(|(ai, _)| agent_key(&agents[*ai].sid, &agents[*ai].aid)).collect();
+        let hit: Vec<usize> = c.iter().filter(|(_, m)| *m == 0).map(|(ai, _)| *ai).collect();
+        if ids.len() == 1 {
+            put(&mut out, &mut taken, s, &agents[c[0].0]);
+        } else if hit.len() == 1 {
+            put(&mut out, &mut taken, s, &agents[hit[0]]);
+        }
+    }
+    // forget shells that are gone
+    let alive: IndexSet<i64> = shells.iter().map(|s| s.shell).collect();
+    sticky.retain(|k, _| alive.contains(k));
+    out
 }
 
 /// A process row sent to browsers: `{pid, name, cpu, role, test, link}`.
@@ -195,14 +650,245 @@ pub struct ProcRow {
     pub link: Option<Link>,
 }
 
-/// `pickProcs(rows, {top = 14, max = 24, minAgentCpu = 0.5})`.
+impl ProcRow {
+    /// The wire shape (JS numbers).
+    pub fn to_value(&self) -> Value {
+        json!({
+            "pid": self.pid, "name": self.name, "cpu": jn(self.cpu), "role": self.role, "test": self.test,
+            "link": self.link.as_ref().map(|l| json!({"sid": l.sid, "aid": l.aid})),
+        })
+    }
+}
+
+/// `b.cpu - a.cpu || a.pid - b.pid`
+fn by_cpu_desc(a: &ProcRow, b: &ProcRow) -> std::cmp::Ordering {
+    let d = b.cpu - a.cpu;
+    if d != 0.0 && !d.is_nan() {
+        return if d > 0.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+    }
+    a.pid.cmp(&b.pid)
+}
+
+/// `pickProcs(rows, {top = 14, max = 24, minAgentCpu = 0.5})`: the busiest `top`, plus Claude
+/// Code related ones that are busy or linked, at most `max`.
 pub fn pick_procs(rows: &[ProcRow], top: usize, max: usize, min_agent_cpu: f64) -> Vec<ProcRow> {
-    let _ = (rows, top, max, min_agent_cpu);
-    Vec::new()
+    let mut sorted: Vec<ProcRow> = rows.to_vec();
+    sorted.sort_by(by_cpu_desc);
+    let mut out: Vec<ProcRow> = sorted.iter().take(top).cloned().collect();
+    let mut in_out: IndexSet<i64> = out.iter().map(|r| r.pid).collect();
+    for r in &sorted {
+        if out.len() >= max {
+            break;
+        }
+        if in_out.contains(&r.pid) {
+            continue;
+        }
+        if r.link.is_some() || r.role == "claude" || (r.role == "agent" && r.cpu >= min_agent_cpu) {
+            out.push(r.clone());
+            in_out.insert(r.pid);
+        }
+    }
+    out.sort_by(by_cpu_desc);
+    out
 }
 
 /// `parseGpu(name, {busy, vramUsed, vramTotal})` (sysfs text values; None = missing file).
 pub fn parse_gpu(name: &str, busy: Option<&str>, vram_used: Option<&str>, vram_total: Option<&str>) -> Option<Value> {
-    let _ = (name, busy, vram_used, vram_total);
-    None
+    let n = |v: Option<&str>| -> Option<f64> {
+        let t = js_trim(v.unwrap_or(""));
+        let x = js_to_number(t);
+        (!t.is_empty() && x.is_finite()).then_some(x)
+    };
+    let (b, u, t) = (n(busy), n(vram_used), n(vram_total));
+    if b.is_none() && t.is_none() {
+        return None;
+    }
+    let o = |x: Option<f64>| x.map(jn).unwrap_or(Value::Null);
+    Some(json!({"name": name, "busy": o(b), "vramUsed": o(u), "vramTotal": o(t)}))
+}
+
+// ------------------------------------------------------------------------------ parity
+
+/// L1 parity entry point for the sysparse corpus: `f` = the JS function name, `input` = its
+/// argument array (Maps as `[key, value]` entry arrays). Returns the JS result as JSON (Maps as
+/// entry arrays; `linkShells` → `{out, sticky}`). None = not a sysparse function.
+pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
+    let arg = |i: usize| input.get(i).unwrap_or(&Value::Null);
+    let text = |i: usize| if js::truthy(Some(arg(i))) { js::js_string(arg(i)) } else { String::new() };
+    let numv = |v: &Value| -> f64 {
+        match v {
+            Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+            Value::Null => f64::NAN,
+            v => js_to_number(&js::js_string(v)),
+        }
+    };
+    let cpus = |v: &Value| -> Vec<CpuTimes> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|c| CpuTimes { id: js::js_string(&c["id"]), total: numv(&c["total"]), idle: numv(&c["idle"]) })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let opt_str = |v: &Value| -> Option<String> {
+        if v.is_null() {
+            None
+        } else {
+            Some(js::js_string(v))
+        }
+    };
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    Some(match f {
+        "parseProcStat" => {
+            let p = parse_proc_stat(&text(0));
+            json!({
+                "cpus": p.cpus.iter().map(|c| json!({"id": c.id, "total": jn(c.total), "idle": jn(c.idle)})).collect::<Vec<_>>(),
+                "btime": jn(p.btime),
+            })
+        }
+        "cpuPercents" => {
+            let p = cpu_percents(&cpus(arg(0)), &cpus(arg(1)));
+            json!({"total": jn(p.total), "cores": p.cores.into_iter().map(jn).collect::<Vec<_>>()})
+        }
+        "parseMeminfo" => parse_meminfo(&text(0)).to_value(),
+        "parseLoadavg" => parse_loadavg(&text(0)).map(|l| json!([jn(l[0]), jn(l[1]), jn(l[2])])).unwrap_or(Value::Null),
+        "parseNetDev" => {
+            let (rx, tx) = parse_net_dev(&text(0));
+            json!({"rx": jn(rx), "tx": jn(tx)})
+        }
+        "parseDiskstats" => {
+            let (r, w) = parse_diskstats(&text(0));
+            json!({"read": jn(r), "write": jn(w)})
+        }
+        "rate" => jn(rate(numv(arg(0)), numv(arg(1)), numv(arg(2)))),
+        "parsePidStat" => parse_pid_stat(&text(0))
+            .map(|p| {
+                json!({"pid": p.pid, "comm": p.comm, "state": p.state, "ppid": p.ppid, "ticks": jn(p.ticks), "start": jn(p.start)})
+            })
+            .unwrap_or(Value::Null),
+        "procName" => json!(proc_name(&text(0))),
+        "looksLikeTest" => json!(looks_like_test(&text(0))),
+        "isClaudeProc" => json!(is_claude_proc(&text(0), &text(1))),
+        "cmdMatches" => json!(cmd_matches(&text(0), &text(1))),
+        "classifyProcs" => {
+            let procs: Vec<ProcInfo> = arg(0)
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|p| ProcInfo {
+                            pid: numv(&p["pid"]) as i64,
+                            ppid: numv(&p["ppid"]) as i64,
+                            comm: s(&p["comm"]),
+                            claude: js::truthy(p.get("claude")),
+                            ..Default::default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let t = classify_procs(&procs);
+            Value::Array(
+                t.iter()
+                    .map(|(pid, g)| json!([pid, {"role": g.role, "root": g.root, "shell": g.shell, "test": g.test}]))
+                    .collect(),
+            )
+        }
+        "linkShells" => {
+            let shells: Vec<Shell> = arg(0)
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|x| Shell {
+                            shell: numv(&x["shell"]) as i64,
+                            root: numv(&x["root"]) as i64,
+                            start_ms: numv(&x["startMs"]),
+                            cmd: s(&x["cmd"]),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let agents: Vec<crate::sources::LabAgent> = arg(1)
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|x| crate::sources::LabAgent {
+                            sid: s(&x["sid"]),
+                            aid: s(&x["aid"]),
+                            tool: s(&x["tool"]),
+                            station: s(&x["station"]),
+                            status: s(&x["status"]),
+                            since: numv(&x["since"]),
+                            summary: s(&x["summary"]),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let o = arg(2);
+            let entries = |v: &Value| v.as_array().cloned().unwrap_or_default();
+            let sid_root: IndexMap<String, i64> =
+                entries(&o["sidRoot"]).iter().map(|e| (s(&e[0]), numv(&e[1]) as i64)).collect();
+            let mut sticky: IndexMap<i64, StickyLink> = entries(&o["sticky"])
+                .iter()
+                .map(|e| (numv(&e[0]) as i64, StickyLink { sid: s(&e[1]["sid"]), aid: s(&e[1]["aid"]), at: numv(&e[1]["at"]) }))
+                .collect();
+            let before = o.get("before").map(numv).unwrap_or(2000.0);
+            let after = o.get("after").map(numv).unwrap_or(5000.0);
+            let out = link_shells(&shells, &agents, &sid_root, &mut sticky, before, after);
+            json!({
+                "out": out.iter().map(|(k, l)| json!([k, {"sid": l.sid, "aid": l.aid}])).collect::<Vec<_>>(),
+                "sticky": sticky.iter().map(|(k, l)| json!([k, {"sid": l.sid, "aid": l.aid, "at": jn(l.at)}])).collect::<Vec<_>>(),
+            })
+        }
+        "pickProcs" => {
+            let rows: Vec<ProcRow> = arg(0)
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|r| ProcRow {
+                            pid: numv(&r["pid"]) as i64,
+                            name: s(&r["name"]),
+                            cpu: numv(&r["cpu"]),
+                            role: s(&r["role"]),
+                            test: js::truthy(r.get("test")),
+                            link: r
+                                .get("link")
+                                .filter(|l| js::truthy(Some(l)))
+                                .map(|l| Link { sid: s(&l["sid"]), aid: s(&l["aid"]) }),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let o = arg(1);
+            let get = |k: &str, d: f64| o.get(k).filter(|v| !v.is_null()).map(numv).unwrap_or(d);
+            let out = pick_procs(&rows, get("top", 14.0) as usize, get("max", 24.0) as usize, get("minAgentCpu", 0.5));
+            Value::Array(out.iter().map(ProcRow::to_value).collect())
+        }
+        "parseGpu" => {
+            let o = arg(1);
+            let (b, u, t) = (opt_str(&o["busy"]), opt_str(&o["vramUsed"]), opt_str(&o["vramTotal"]));
+            parse_gpu(&js::js_string(arg(0)), b.as_deref(), u.as_deref(), t.as_deref()).unwrap_or(Value::Null)
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn js_number_coercion() {
+        for (s, x) in
+            [("", 0.0), (" 12 ", 12.0), ("0x10", 16.0), ("1e3", 1000.0), ("1.", 1.0), (".5", 0.5), ("-2", -2.0)]
+        {
+            assert_eq!(js_to_number(s), x, "{s:?}");
+        }
+        for s in ["abc", "1x", "inf", "nan", ".", "-", "0x", "1e", "--1", "0x-1"] {
+            assert!(js_to_number(s).is_nan(), "{s:?}");
+        }
+        assert_eq!(js_to_number("-Infinity"), f64::NEG_INFINITY);
+        assert_eq!(js_split_ws(" a  b "), vec!["", "a", "b", ""]);
+        assert_eq!(js_split_ws(""), vec![""]);
+        assert_eq!(js_split_ws("a"), vec!["a"]);
+    }
 }

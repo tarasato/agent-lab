@@ -1,12 +1,19 @@
 //! Machine sampler for the btop view (owner: sys). Port of lib/sysmon.mjs.
 //! Linux reads `proc_root` / `sys_root` (injectable for fixtures); elsewhere CPU, memory and load only.
-//! Command lines never leave the server.
+//! Command lines never leave the server: they are read only for [`is_claude_proc`] and
+//! [`crate::sysparse::cmd_matches`].
 
+use crate::js;
 use crate::sources::LabAgent;
-use crate::sysparse::StickyLink;
+use crate::sysparse::{
+    classify_procs, cpu_percents, is_claude_proc, jn, link_shells, parse_diskstats, parse_gpu, parse_loadavg,
+    parse_meminfo, parse_net_dev, parse_pid_stat, parse_proc_stat, pick_procs, proc_name, rate, CpuTimes, Link,
+    ProcInfo, ProcRow, Shell, StickyLink,
+};
 use indexmap::IndexMap;
-use serde_json::Value;
-use std::path::PathBuf;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 pub const CLK_TCK: f64 = 100.0;
 pub const PID_SCAN_MAX: usize = 6000;
@@ -31,6 +38,66 @@ impl Default for SamplerOpts {
     }
 }
 
+/// `fs.readFileSync(f, 'utf8')` or None.
+fn read(f: &Path) -> Option<String> {
+    std::fs::read(f).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// `fs.readdirSync(dir)` (libuv returns names sorted byte-wise).
+fn read_dir_sorted(dir: &Path) -> Option<Vec<String>> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    Some(names)
+}
+
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Command line with NULs as spaces (server-side only).
+fn read_cmdline(proc_root: &Path, pid: i64) -> String {
+    read(&proc_root.join(pid.to_string()).join("cmdline")).unwrap_or_default().replace('\0', " ")
+}
+
+/// Cards with amdgpu-style sysfs files (gpu_busy_percent, mem_info_vram_*).
+fn read_gpus(sys_root: &Path) -> Vec<Value> {
+    let dir = sys_root.join("class").join("drm");
+    let Some(names) = read_dir_sorted(&dir) else { return Vec::new() };
+    let cards = names.into_iter().filter(|n| n.strip_prefix("card").is_some_and(all_digits));
+    let mut out = Vec::new();
+    for n in cards.take(4) {
+        let d = dir.join(&n).join("device");
+        let f = |x: &str| read(&d.join(x));
+        let (b, u, t) = (f("gpu_busy_percent"), f("mem_info_vram_used"), f("mem_info_vram_total"));
+        if let Some(g) = parse_gpu(&n, b.as_deref(), u.as_deref(), t.as_deref()) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// One scanned process (`{...parsePidStat, claude}`).
+#[derive(Clone, Debug)]
+struct Proc {
+    pid: i64,
+    ppid: i64,
+    comm: String,
+    ticks: f64,
+    start: f64,
+    claude: bool,
+}
+
+/// One sample's raw counters.
+#[derive(Clone, Debug)]
+struct Cur {
+    t: f64,
+    cpus: Vec<CpuTimes>,
+    net: (f64, f64),
+    disk: (f64, f64),
+    procs: Vec<Proc>,
+}
+
 /// `createSampler()`.
 #[derive(Debug)]
 pub struct Sampler {
@@ -38,24 +105,441 @@ pub struct Sampler {
     /// `platform === 'linux' && exists(procRoot/stat)`
     pub linux: bool,
     pub sticky: IndexMap<i64, StickyLink>,
+    prev: Option<Cur>,
+    /// pid → (ticks, start)
+    pid_prev: HashMap<i64, (f64, f64)>,
+    /// (pid, start bits) → is Claude Code (cmdline read once per process)
+    claude_cache: HashMap<(i64, u64), bool>,
+    /// (pid, start bits) → shell command line (server-side only, for matching)
+    cmd_cache: HashMap<(i64, u64), String>,
+    boot_ms: f64,
 }
 
 impl Sampler {
     pub fn new(opts: SamplerOpts) -> Self {
         let linux = opts.platform == "linux" && opts.proc_root.join("stat").exists();
-        Self { opts, linux, sticky: IndexMap::new() }
+        Self {
+            opts,
+            linux,
+            sticky: IndexMap::new(),
+            prev: None,
+            pid_prev: HashMap::new(),
+            claude_cache: HashMap::new(),
+            cmd_cache: HashMap::new(),
+            boot_ms: 0.0,
+        }
     }
+
+    fn scan_procs(&mut self) -> Vec<Proc> {
+        let root = self.opts.proc_root.clone();
+        let Some(names) = read_dir_sorted(&root) else { return Vec::new() };
+        let mut out = Vec::new();
+        for n in names.into_iter().filter(|n| all_digits(n)).take(PID_SCAN_MAX) {
+            let Some(st) = read(&root.join(&n).join("stat")).and_then(|t| parse_pid_stat(&t)) else { continue };
+            let ck = (st.pid, st.start.to_bits());
+            let claude = match self.claude_cache.get(&ck) {
+                Some(c) => *c,
+                None => {
+                    let nm = proc_name(&st.comm);
+                    let c = nm == "claude"
+                        || (nm == "node"
+                            && is_claude_proc(
+                                &st.comm,
+                                &read(&root.join(&n).join("cmdline")).unwrap_or_default().replace('\0', " "),
+                            ));
+                    self.claude_cache.insert(ck, c);
+                    c
+                }
+            };
+            out.push(Proc { pid: st.pid, ppid: st.ppid, comm: st.comm, ticks: st.ticks, start: st.start, claude });
+        }
+        out
+    }
+
     /// `sample()`: None on the first call (baseline), then
     /// `{t, platform, cpu{total,cores}, cores, load, mem, net, disk, gpu, uptime, procs, nproc}`.
     /// `agents` = labAgents(state), `sid_root` = sid → Claude Code pid.
     pub fn sample(&mut self, now: f64, agents: &[LabAgent], sid_root: &IndexMap<String, i64>) -> Option<Value> {
-        let _ = (now, agents, sid_root);
-        None
+        let pr = self.opts.proc_root.clone();
+        let cur = if self.linux {
+            let ps = parse_proc_stat(&read(&pr.join("stat")).unwrap_or_default());
+            // boot time from /proc/uptime (10 ms precision; btime in /proc/stat is whole seconds)
+            let up_text = read(&pr.join("uptime")).unwrap_or_default();
+            let up = crate::sysparse::js_to_number(crate::sysparse::js_split_ws(&up_text)[0]);
+            self.boot_ms = if up.is_finite() && up > 0.0 { now - up * 1000.0 } else { ps.btime * 1000.0 };
+            Cur {
+                t: now,
+                cpus: ps.cpus,
+                net: parse_net_dev(&read(&pr.join("net").join("dev")).unwrap_or_default()),
+                disk: parse_diskstats(&read(&pr.join("diskstats")).unwrap_or_default()),
+                procs: self.scan_procs(),
+            }
+        } else {
+            Cur { t: now, cpus: os::cpus(), net: (0.0, 0.0), disk: (0.0, 0.0), procs: Vec::new() }
+        };
+        let Some(p) = self.prev.take() else {
+            for x in &cur.procs {
+                self.pid_prev.insert(x.pid, (x.ticks, x.start));
+            }
+            self.prev = Some(cur);
+            return None;
+        };
+        let dt = cur.t - p.t;
+        let cpu = cpu_percents(&p.cpus, &cur.cpus);
+        let mut out = Map::new();
+        out.insert("t".into(), jn(now));
+        out.insert("platform".into(), json!(self.opts.platform));
+        out.insert(
+            "cpu".into(),
+            json!({"total": jn(cpu.total), "cores": cpu.cores.iter().map(|x| jn(*x)).collect::<Vec<_>>()}),
+        );
+        if self.linux {
+            let cores = cur.cpus.iter().filter(|c| c.id.strip_prefix("cpu").is_some_and(all_digits)).count();
+            out.insert("cores".into(), json!(cores));
+            let load = parse_loadavg(&read(&pr.join("loadavg")).unwrap_or_default());
+            out.insert("load".into(), load.map(|l| json!([jn(l[0]), jn(l[1]), jn(l[2])])).unwrap_or(Value::Null));
+            out.insert("mem".into(), parse_meminfo(&read(&pr.join("meminfo")).unwrap_or_default()).to_value());
+            out.insert(
+                "net".into(),
+                json!({"rx": jn(rate(p.net.0, cur.net.0, dt)), "tx": jn(rate(p.net.1, cur.net.1, dt))}),
+            );
+            out.insert(
+                "disk".into(),
+                json!({"read": jn(rate(p.disk.0, cur.disk.0, dt)), "write": jn(rate(p.disk.1, cur.disk.1, dt))}),
+            );
+            out.insert("gpu".into(), Value::Array(read_gpus(&self.opts.sys_root)));
+            let uptime = if self.boot_ms != 0.0 && !self.boot_ms.is_nan() {
+                jn(js::js_round((now - self.boot_ms) / 1000.0))
+            } else {
+                Value::Null
+            };
+            out.insert("uptime".into(), uptime);
+            let rows = self.proc_rows(&cur.procs, dt, agents, sid_root);
+            out.insert("procs".into(), Value::Array(rows.iter().map(ProcRow::to_value).collect()));
+            out.insert("nproc".into(), json!(cur.procs.len()));
+        } else {
+            // Node fallback order: ... gpu, procs, nproc, uptime
+            out.insert("cores".into(), json!(os::ncpu()));
+            out.insert("load".into(), os::loadavg().map(|l| json!(l.map(jn))).unwrap_or(Value::Null));
+            let (total, free) = os::mem();
+            out.insert(
+                "mem".into(),
+                json!({"total": jn(total), "used": jn(total - free), "avail": jn(free), "swapTotal": 0, "swapUsed": 0}),
+            );
+            out.insert("net".into(), Value::Null);
+            out.insert("disk".into(), Value::Null);
+            out.insert("gpu".into(), json!([]));
+            out.insert("procs".into(), json!([]));
+            out.insert("nproc".into(), Value::Null);
+            out.insert("uptime".into(), jn(js::js_round(os::uptime_s())));
+        }
+        self.prev = Some(cur);
+        Some(Value::Object(out))
+    }
+
+    fn proc_rows(
+        &mut self,
+        procs: &[Proc],
+        dt_ms: f64,
+        agents: &[LabAgent],
+        sid_root: &IndexMap<String, i64>,
+    ) -> Vec<ProcRow> {
+        struct Row {
+            pid: i64,
+            name: String,
+            cpu: f64,
+            role: String,
+            root: i64,
+            shell: i64,
+            test: bool,
+            start: f64,
+        }
+        let infos: Vec<ProcInfo> = procs
+            .iter()
+            .map(|x| ProcInfo {
+                pid: x.pid,
+                ppid: x.ppid,
+                comm: x.comm.clone(),
+                claude: x.claude,
+                ticks: x.ticks,
+                start: x.start,
+            })
+            .collect();
+        let tags = classify_procs(&infos);
+        let mut seen = HashSet::new();
+        let mut rows = Vec::with_capacity(procs.len());
+        for x in procs {
+            seen.insert(x.pid);
+            let d_ticks = match self.pid_prev.get(&x.pid) {
+                Some(&(t, s)) if s == x.start => x.ticks - t,
+                _ => 0.0,
+            };
+            self.pid_prev.insert(x.pid, (x.ticks, x.start));
+            let cpu =
+                if dt_ms > 0.0 { js::js_round(((d_ticks / CLK_TCK) / (dt_ms / 1000.0)) * 1000.0) / 10.0 } else { 0.0 };
+            let tag = tags.get(&x.pid).cloned().unwrap_or_default();
+            rows.push(Row {
+                pid: x.pid,
+                name: proc_name(&x.comm),
+                cpu: if cpu.is_nan() { f64::NAN } else { cpu.max(0.0) },
+                role: tag.role,
+                root: tag.root,
+                shell: tag.shell,
+                test: tag.test,
+                start: x.start,
+            });
+        }
+        self.pid_prev.retain(|k, _| seen.contains(k));
+        if self.claude_cache.len() > 4 * PID_SCAN_MAX {
+            self.claude_cache.clear();
+        }
+        // shells = direct children of Claude Code (one per Bash tool call)
+        let mut shells = Vec::new();
+        for r in rows.iter().filter(|r| r.role == "agent" && r.shell == r.pid) {
+            let ck = (r.pid, r.start.to_bits());
+            let cmd = self
+                .cmd_cache
+                .entry(ck)
+                .or_insert_with(|| js::utf16_prefix(&read_cmdline(&self.opts.proc_root, r.pid), 4000).to_string())
+                .clone();
+            shells.push(Shell {
+                shell: r.pid,
+                root: r.root,
+                start_ms: self.boot_ms + (r.start / CLK_TCK) * 1000.0,
+                cmd,
+            });
+        }
+        if self.cmd_cache.len() > 512 {
+            self.cmd_cache.clear();
+        }
+        let links = link_shells(&shells, agents, sid_root, &mut self.sticky, 2000.0, 5000.0);
+        let mut root_sid: HashMap<i64, &str> = HashMap::new();
+        for (sid, root) in sid_root {
+            root_sid.insert(*root, sid);
+        }
+        let shown: Vec<ProcRow> = rows
+            .into_iter()
+            .map(|r| {
+                let link = match r.role.as_str() {
+                    "agent" => links.get(&r.shell).cloned(),
+                    "claude" => root_sid.get(&r.pid).map(|sid| Link { sid: sid.to_string(), aid: "main".into() }),
+                    _ => None,
+                };
+                ProcRow { pid: r.pid, name: r.name, cpu: r.cpu, role: r.role, test: r.test, link }
+            })
+            .collect();
+        pick_procs(&shown, 14, 24, 0.5)
     }
 }
 
 /// `claudeAncestor(pid, procRoot)`: Claude Code pid above a hook's parent pid (0 when not found).
+/// The hook may run under a shell, so walk up the ppid chain (at most 8 hops).
 pub fn claude_ancestor(pid: i64, proc_root: &std::path::Path) -> i64 {
-    let _ = (pid, proc_root);
+    let mut cur = pid;
+    for _ in 0..8 {
+        if cur <= 1 {
+            break;
+        }
+        let Some(st) = read(&proc_root.join(cur.to_string()).join("stat")).and_then(|t| parse_pid_stat(&t)) else {
+            return 0;
+        };
+        if is_claude_proc(&st.comm, &read_cmdline(proc_root, cur)) {
+            return cur;
+        }
+        cur = st.ppid;
+    }
     0
+}
+
+/// The `os` module fallback for platforms without a readable procfs.
+mod os {
+    use crate::sysparse::CpuTimes;
+
+    pub fn ncpu() -> usize {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    }
+
+    /// `[aggregate, cpu0, cpu1, ...]` times. Only the aggregate is known on Windows; elsewhere
+    /// (no procfs) the counters stay 0, so the percentages read 0.
+    pub fn cpus() -> Vec<CpuTimes> {
+        let n = ncpu();
+        let mut v: Vec<CpuTimes> = std::iter::once("cpu".to_string())
+            .chain((0..n).map(|i| format!("cpu{i}")))
+            .map(|id| CpuTimes { id, total: 0.0, idle: 0.0 })
+            .collect();
+        if let Some((total, idle)) = sys::total_times() {
+            v[0].total = total;
+            v[0].idle = idle;
+        }
+        v
+    }
+
+    /// `os.loadavg()` → None when all zero (Windows).
+    pub fn loadavg() -> Option<[f64; 3]> {
+        let l = sys::loadavg();
+        l.iter().any(|x| *x > 0.0).then(|| l.map(|x| crate::js::js_round(x * 100.0) / 100.0))
+    }
+
+    /// `(os.totalmem(), os.freemem())` in bytes.
+    pub fn mem() -> (f64, f64) {
+        sys::mem()
+    }
+
+    /// `os.uptime()` in seconds.
+    pub fn uptime_s() -> f64 {
+        sys::uptime_s()
+    }
+
+    #[cfg(unix)]
+    mod sys {
+        pub fn total_times() -> Option<(f64, f64)> {
+            None
+        }
+        pub fn loadavg() -> [f64; 3] {
+            let mut l = [0f64; 3];
+            // SAFETY: l has room for 3 doubles.
+            let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
+            if n == 3 {
+                l
+            } else {
+                [0.0; 3]
+            }
+        }
+        fn sysconf(k: libc::c_int) -> f64 {
+            // SAFETY: plain libc query.
+            let v = unsafe { libc::sysconf(k) };
+            if v > 0 {
+                v as f64
+            } else {
+                0.0
+            }
+        }
+        pub fn mem() -> (f64, f64) {
+            let page = sysconf(libc::_SC_PAGESIZE);
+            let total = sysconf(libc::_SC_PHYS_PAGES) * page;
+            (total, free_pages() * page)
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn free_pages() -> f64 {
+            sysconf(libc::_SC_AVPHYS_PAGES)
+        }
+        #[cfg(target_os = "macos")]
+        fn free_pages() -> f64 {
+            let mut v: u32 = 0;
+            let mut len = std::mem::size_of::<u32>();
+            // SAFETY: v / len describe a valid u32 buffer; the name is NUL-terminated.
+            let r = unsafe {
+                libc::sysctlbyname(
+                    c"vm.page_free_count".as_ptr(),
+                    (&mut v as *mut u32).cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if r == 0 {
+                v as f64
+            } else {
+                0.0
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        fn free_pages() -> f64 {
+            0.0
+        }
+        pub fn uptime_s() -> f64 {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let clock = libc::CLOCK_BOOTTIME;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let clock = libc::CLOCK_MONOTONIC;
+            let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: ts is a valid timespec.
+            if unsafe { libc::clock_gettime(clock, &mut ts) } == 0 {
+                ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
+            } else {
+                0.0
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    mod sys {
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileTime {
+            lo: u32,
+            hi: u32,
+        }
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+            fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+            fn GetTickCount64() -> u64;
+        }
+        fn ft(f: &FileTime) -> f64 {
+            ((f.hi as u64) << 32 | f.lo as u64) as f64 / 1e4 // 100 ns → ms
+        }
+        pub fn total_times() -> Option<(f64, f64)> {
+            let (mut i, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default());
+            // SAFETY: three valid FILETIME out-pointers.
+            if unsafe { GetSystemTimes(&mut i, &mut k, &mut u) } == 0 {
+                return None;
+            }
+            // kernel time includes idle time
+            Some((ft(&k) + ft(&u), ft(&i)))
+        }
+        pub fn loadavg() -> [f64; 3] {
+            [0.0; 3]
+        }
+        pub fn mem() -> (f64, f64) {
+            let mut m = MemoryStatusEx {
+                length: std::mem::size_of::<MemoryStatusEx>() as u32,
+                memory_load: 0,
+                total_phys: 0,
+                avail_phys: 0,
+                total_page_file: 0,
+                avail_page_file: 0,
+                total_virtual: 0,
+                avail_virtual: 0,
+                avail_extended_virtual: 0,
+            };
+            // SAFETY: m is a valid MEMORYSTATUSEX with dwLength set.
+            if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+                return (0.0, 0.0);
+            }
+            (m.total_phys as f64, m.avail_phys as f64)
+        }
+        pub fn uptime_s() -> f64 {
+            // SAFETY: no arguments.
+            unsafe { GetTickCount64() as f64 / 1000.0 }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    mod sys {
+        pub fn total_times() -> Option<(f64, f64)> {
+            None
+        }
+        pub fn loadavg() -> [f64; 3] {
+            [0.0; 3]
+        }
+        pub fn mem() -> (f64, f64) {
+            (0.0, 0.0)
+        }
+        pub fn uptime_s() -> f64 {
+            0.0
+        }
+    }
 }
