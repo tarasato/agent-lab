@@ -348,3 +348,19 @@ async fn lone_surrogate_escapes_are_accepted_like_json_parse() {
     assert_eq!(st["sessions"]["s1"]["agents"]["main"]["summary"], "hi \u{fffd}");
     s.h.close().await;
 }
+
+#[tokio::test]
+async fn half_sent_headers_do_not_block_the_server() {
+    let tmp = TempDir::new("http");
+    let s = start(opts(tmp.path())).await;
+    let mut held = Vec::new();
+    for _ in 0..50 {
+        let mut c = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut c, b"GET / HTTP/1.1\r\nHost: localhost\r\n").await.unwrap();
+        held.push(c);
+    }
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), get(s.addr, "/api/state")).await;
+    assert_eq!(r.expect("server still answers").status, 200);
+    drop(held);
+    s.h.close().await;
+}
