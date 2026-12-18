@@ -120,6 +120,18 @@ test('keepStale: only a restarted, empty server keeps the last lab on screen', (
   assert.equal(keepStale({ prevBoot: null, nextBoot: 'b', prevSessions: 0, nextSessions: 0 }), false, 'first load');
 });
 
+test('keepStale: while rebuilding, a reconnect to the same (still empty) server keeps the stale lab', () => {
+  // restart: a → b, empty → stale lab on screen (prevSessions = the stale lab)
+  assert.equal(keepStale({ prevBoot: 'a', nextBoot: 'b', prevSessions: 3, nextSessions: 0, stale: false }), true);
+  // wifi drop, EventSource reconnects to b: still no session → keep showing the stale lab
+  assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'b', prevSessions: 3, nextSessions: 0, stale: true }), true);
+  // another restart while rebuilding
+  assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'c', prevSessions: 3, nextSessions: 0, stale: true }), true);
+  // the server has seen a session: adopt it
+  assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'b', prevSessions: 3, nextSessions: 1, stale: true }), false);
+  // not rebuilding: a same-boot reconnect adopts as before
+  assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'b', prevSessions: 3, nextSessions: 0, stale: false }), false);
+});
 
 test('server: --dev flag, boot id, handoff → restore keeps workflow sub-agents and phases', async () => {
   assert.equal(parseArgs(['--dev']).dev, true);
