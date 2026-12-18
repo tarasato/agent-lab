@@ -14,6 +14,8 @@ export const PAGE = 40;
 export const NEAR_BOTTOM_PX = 240; // scrolled this close to the bottom → load the next older page
 export const FRESH_MS = 2600;     // new entries glow this long
 const AFTER_LOOPS = 5;            // forward pages per refresh when the server says more are waiting
+export const KEEP_MAX = 300;      // live entries kept: older pages are dropped (and re-fetched when scrolled to)
+export const HARD_MAX = 1500;     // never more than this, even while the reader is scrolled down
 
 /** URL of one page of an agent's thought log. */
 export function thoughtsUrl(sid, aid, q = {}) {
@@ -29,19 +31,22 @@ export function nearBottom(el, px = NEAR_BOTTOM_PX) {
 
 /**
  * The thought log of one agent at a time.
- * onUpdate({ type: 'reset'|'append'|'prepend'|'status', entries, state }) after every change.
+ * onUpdate({ type: 'reset'|'append'|'prepend'|'trim'|'status', entries, state }) after every change.
  * state: { sid, aid, entries (newest first), next (cursor for older), end (cursor for live),
- *          status: 'idle'|'loading'|'ready'|'local'|'missing'|'error' }
- * Timers are injectable for tests.
+ *          status: 'idle'|'loading'|'ready'|'local'|'missing'|'error', pages }
+ * Bounded: live prepends drop the oldest pages past keepMax (hardMax while reading() — the reader
+ * is scrolled down), and more() stops at hardMax. Timers are injectable for tests.
  */
-export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers = {}, limit = PAGE, debounceMs = DEBOUNCE_MS, pollMs = POLL_MS } = {}) {
+export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers = {}, limit = PAGE, debounceMs = DEBOUNCE_MS, pollMs = POLL_MS, keepMax = KEEP_MAX, hardMax = HARD_MAX, reading = () => false } = {}) {
   const tm = {
     setTimeout: timers.setTimeout || ((fn, ms) => setTimeout(fn, ms)),
     clearTimeout: timers.clearTimeout || ((id) => clearTimeout(id)),
     setInterval: timers.setInterval || ((fn, ms) => setInterval(fn, ms)),
     clearInterval: timers.clearInterval || ((id) => clearInterval(id)),
   };
-  const blank = (sid = null, aid = null) => ({ sid, aid, entries: [], next: null, end: null, status: 'idle' });
+  // pages: newest first, { n, older } — `older` = the before-cursor of everything older than the page,
+  // so whole pages can be dropped from the old end and fetched again by more()
+  const blank = (sid = null, aid = null) => ({ sid, aid, entries: [], next: null, end: null, status: 'idle', pages: [] });
   let st = blank();
   let gen = 0;               // bumped on open / close: answers for an older agent are dropped
   let active = false;        // the panel is on screen: poll + react to events
@@ -80,6 +85,7 @@ export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers =
     st.entries = r.body.entries.slice();
     st.next = cursor(r.body.next);
     st.end = cursor(r.body.end);
+    st.pages = st.entries.length ? [{ n: st.entries.length, older: st.next }] : [];
     st.status = 'ready';
     emit('reset', st.entries);
   }
@@ -97,8 +103,14 @@ export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers =
         if (r.stale || r.err) return;
         const fresh = r.body.entries;
         const next = cursor(r.body.next);
+        const from = st.end;
         st.end = next !== null ? next : cursor(r.body.end) ?? st.end;
-        if (fresh.length) { st.entries.unshift(...fresh); emit('prepend', fresh); }
+        if (fresh.length) {
+          st.entries.unshift(...fresh);
+          st.pages.unshift({ n: fresh.length, older: from });
+          emit('prepend', fresh);
+          trim(reading() ? hardMax : keepMax);
+        }
         if (next === null) return;
       }
     } finally {
@@ -111,7 +123,7 @@ export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers =
 
   /** The next older page (infinite scroll). Resolves true when entries were added. */
   async function more() {
-    if (st.status !== 'ready' || st.next === null || loadingMore) return false;
+    if (st.status !== 'ready' || st.next === null || loadingMore || st.entries.length >= hardMax) return false;
     loadingMore = true;
     const g = gen;
     try {
@@ -119,9 +131,23 @@ export function createThoughtLog({ fetch: doFetch, onUpdate = () => {}, timers =
       if (r.stale || r.err) return false;
       st.entries.push(...r.body.entries);
       st.next = cursor(r.body.next);
+      if (r.body.entries.length) st.pages.push({ n: r.body.entries.length, older: st.next });
       emit('append', r.body.entries);
       return true;
     } finally { if (g === gen) loadingMore = false; }
+  }
+
+  /** Drop whole pages from the old end until at most `max` entries are left (never the newest page). */
+  function trim(max) {
+    let drop = 0;
+    while (st.pages.length > 1 && st.entries.length - drop > max) {
+      const p = st.pages.pop();
+      drop += p.n;
+      st.next = st.pages[st.pages.length - 1].older;
+    }
+    if (!drop) return;
+    st.entries.splice(st.entries.length - drop, drop);
+    emit('trim', []);
   }
 
   function stopTimers() {
@@ -307,6 +333,10 @@ export function createThoughtView({ doc = globalThis.document, list, note, T, sc
         for (let i = entries.length - 1; i >= 0; i--) { const li = item(entries[i], true); if (first && list.insertBefore) list.insertBefore(li, first); else list.append(li); first = li; }
         // the reader scrolled down: keep what they look at in place
         if (sc && sc.scrollTop > 4) sc.scrollTop += sc.scrollHeight - before;
+      } else if (type === 'trim') {
+        // older pages were dropped from the log: drop their rows from the bottom
+        const rows = Array.from(list.children || []).filter((c) => /(^|\s)thought(\s|$)/.test(c.className));
+        for (let i = rows.length - 1; i >= state.entries.length; i--) rows[i].remove();
       }
       setNote(state);
       tail(state);

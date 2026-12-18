@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { I18N } from '../public/i18n.js';
-import { createThoughtLog, createThoughtView, thoughtsUrl, nearBottom, glyphOf, entryLabel, entryText, DEBOUNCE_MS, POLL_MS, THOUGHT_EVENTS } from '../public/thoughts.js';
+import { createThoughtLog, createThoughtView, KEEP_MAX, HARD_MAX, thoughtsUrl, nearBottom, glyphOf, entryLabel, entryText, DEBOUNCE_MS, POLL_MS, THOUGHT_EVENTS } from '../public/thoughts.js';
 
 const T = I18N.en;
 const flush = () => new Promise((r) => setImmediate(r));
@@ -260,4 +260,45 @@ test('thought helpers: urls, near-bottom, glyph sprites (no emoji), labels', () 
   const src = fs.readFileSync(new URL('../public/thoughts.js', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /\p{Extended_Pictographic}/u, 'kind icons are sprites, not emoji');
   for (const k of Object.keys(T.thoughts.kinds)) assert.ok(T.thoughts.kinds[k]);
+});
+
+test('thought log: live prepends keep at most keepMax entries (oldest pages dropped, next moves back); more() stops at hardMax', async () => {
+  const srv = fakeServer(30);
+  const timers = fakeTimers();
+  const types = [];
+  let reading = false;
+  const log = createThoughtLog({ fetch: srv.fetch, onUpdate: (u) => types.push(u.type), timers, limit: 10, keepMax: 25, hardMax: 45, reading: () => reading });
+  await log.open('s1', 'a1');
+  for (let r = 0; r < 6; r++) { for (let i = 0; i < 5; i++) srv.add({ kind: 'text', text: `live ${r}.${i}` }); await log.refresh(); }
+  assert.ok(log.state.entries.length <= 25, String(log.state.entries.length));
+  assert.ok(types.includes('trim'));
+  assert.equal(log.state.entries[0].text, 'live 5.4', 'newest kept');
+  // the cursor points right below the oldest kept entry: more() continues without a gap or a repeat
+  const oldest = log.state.entries.at(-1).text;
+  await log.more();
+  const texts = log.state.entries.map((e) => e.text);
+  assert.equal(new Set(texts).size, texts.length, 'no duplicates');
+  const i = texts.indexOf(oldest);
+  const all = srv.log.map((e) => e.text).reverse();
+  assert.deepEqual(texts.slice(i, i + 3), all.slice(all.indexOf(oldest), all.indexOf(oldest) + 3));
+  // reading (scrolled down): the live trim waits until hardMax
+  reading = true;
+  for (let r = 0; r < 3; r++) { for (let i = 0; i < 5; i++) srv.add({ kind: 'text', text: `more ${r}.${i}` }); await log.refresh(); }
+  assert.ok(log.state.entries.length > 25 && log.state.entries.length <= 45);
+  while (await log.more());
+  assert.ok(log.state.entries.length <= 45 + 10, 'infinite scroll stops at hardMax');
+  assert.ok(KEEP_MAX >= 100 && HARD_MAX > KEEP_MAX);
+});
+
+test('thought view: a trim removes the dropped rows from the bottom', () => {
+  const rows = [];
+  const mk = (cls) => { const e = { className: cls, remove() { const k = list.children.indexOf(e); if (k >= 0) list.children.splice(k, 1); } }; return e; };
+  const list = { children: [] };
+  for (let i = 0; i < 5; i++) list.children.push(mk('thought k-text'));
+  list.children.push(mk('th-end'));
+  rows.push(...list.children);
+  const view = createThoughtView({ doc: {}, list, note: { set textContent(v) {}, hidden: false }, T });
+  view.update({ type: 'trim', entries: [], state: { status: 'ready', entries: [1, 2, 3], next: 5 } });
+  assert.equal(list.children.filter((c) => c.className.startsWith('thought')).length, 3);
+  assert.deepEqual(list.children.slice(0, 3), rows.slice(0, 3));
 });

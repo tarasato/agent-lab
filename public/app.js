@@ -581,6 +581,7 @@ const thoughtView = createThoughtView({ list: $('thoughts'), note: $('thoughts-n
 const thoughts = createThoughtLog({
   fetch: (url, o) => fetch(url, o),
   onUpdate: (ch) => { thoughtView.update(ch); fillThoughts(); },
+  reading: () => { const sc = thoughtScroller(); return !!sc && sc.scrollTop > 400; }, // scrolled down: keep what they read
 });
 const thoughtScroller = () => (phoneMQ.matches ? $('sheet-body') : document.querySelector('aside'));
 /** Shown right now (and so polling): desktop = opened + panel visible; phone = its tab + sheet open. */
