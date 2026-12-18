@@ -12,14 +12,14 @@ const STATION_POS = {
   flask: { x: 138, y: 90, face: 'back' },
   centrifuge: { x: 252, y: 90, face: 'back' },
   antenna: { x: 282, y: 90, face: 'back' },
-  robotarm: { x: 312, y: 90, face: 'back' },
+  tube: { x: 312, y: 90, face: 'back' },
   rocket: { x: 338, y: 106, face: 'front' },
   recycle: { x: 356, y: 128, face: 'front' },
   console: { x: 192, y: 112, face: 'front' },
   summon: { x: 192, y: 112, face: 'front' },
   talk: { x: 192, y: 112, face: 'front' },
 };
-const COUNTER_PROPS = { microscope: 78, computer: 108, flask: 138, centrifuge: 252, antenna: 282, robotarm: 312 };
+const COUNTER_PROPS = { microscope: 78, computer: 108, flask: 138, centrifuge: 252, antenna: 282, tube: 312 };
 const ROCKET_PAD = { x: 352, y: 102 };
 const BIN = { x: 372, y: 128 };
 const SLOTS = [
@@ -104,7 +104,7 @@ function effectiveStation(agent) {
   if (agent.status === 'idle') return 'coffee';
   if (agent.status === 'waiting') return 'waiting';
   if (agent.status === 'working' && now() - agent.lastAt > IDLE_AFTER && agent.station !== 'waiting') return 'coffee';
-  return agent.station || 'console';
+  return agent.station === 'robotarm' ? 'tube' : agent.station || 'console';
 }
 
 function looks(key) {
@@ -302,7 +302,7 @@ function draw() {
   const headSt = head && !head.walking ? head.shown : null;
   const headRes = head && head.agent ? head.agent.result : null;
   A.propCoffeeMachine(44, A.COUNTER_Y + 2, t, headSt === 'coffee', fx);
-  for (const [st, x] of Object.entries(COUNTER_PROPS)) A.PROPS[st](x, A.COUNTER_Y + 2, t, headSt === st, headRes, nowMs, fx);
+  for (const [st, x] of Object.entries(COUNTER_PROPS)) A.PROPS[st](x, A.COUNTER_Y + 2, t, headSt === st, headRes, nowMs, fx, 56);
 
   // depth-sorted things
   const items = [];
@@ -496,6 +496,7 @@ function drawIcon(id, cnv) {
       case 'summon': A.propPortal(9, 16, t); person(28, 30, 'point', { head: true, coat: PAL.coat }); break;
       case 'talk': person(12, 30, 'point', { head: true, coat: PAL.coat }); person(28, 30, 'stand', { clip: true }); break;
       case 'console': A.drawDesk(x, y + 2, t, true); break;
+      case 'tube': A.propTube(x, y, t, true, null, 0, null, 18); break;
       case 'coffee': A.drawLoungeBack(x, y, t); person(x, y, 'sit'); break;
       case 'waiting': person(x, y + 1, 'raise'); break;
       case 'recycle': A.propRecycleBin(x + 8, y, t, true, null); person(x - 6, y + 1, 'sweep'); break;

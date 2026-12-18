@@ -257,17 +257,51 @@ export function propRocket(x, y, t, active, result, now, fx) {
   else if (active && fx && Math.random() < 0.15) fx.spawn('steam', bx + 2, by + 12, {});
 }
 
-export function propRobotArm(x, y, t, active) {
-  r(x - 5, y - 3, 10, 3, PAL.metalD); r(x - 2, y - 5, 4, 2, PAL.amber);
-  const a1 = -Math.PI / 2 + (active ? Math.sin(t * 3) * 0.6 : 0.3);
-  const a2 = a1 + (active ? 1.2 + Math.sin(t * 3 + 1) * 0.6 : 1.4);
-  const j1x = x + Math.cos(a1) * 7, j1y = y - 5 + Math.sin(a1) * 7;
-  const j2x = j1x + Math.cos(a2) * 6, j2y = j1y + Math.sin(a2) * 6;
-  line(x, y - 5, j1x, j1y, PAL.amber, 2); line(j1x, j1y, j2x, j2y, PAL.amber, 2);
-  r(j1x - 1, j1y - 1, 2, 2, PAL.metal);
-  r(j2x - 2, j2y, 1, 2, PAL.metalL); r(j2x + 1, j2y, 1, 2, PAL.metalL);
-  if (active) { r(j2x - 1, j2y + 2, 3, 3, PAL.violet); glow(j2x, j2y + 3, 6, PAL.violet, 0.4); }
-  else r(x + 7, y - 3, 3, 3, PAL.violet);
+// Pneumatic document tube (MCP tools). (x, y) = centre of the surface, h = tube height.
+// active: a document capsule is loaded and whooshes up; result ok: a capsule drops back
+// down with a green light; result failed: the capsule is stuck half-way, red light.
+export function propTube(x, y, t, active, res, now, fx, h = 26) {
+  const top = y - 8 - h;
+  // tube (glass) + rings
+  r(x - 3, top, 6, h, hexA(PAL.cyan, 0.12));
+  r(x - 3, top, 1, h, hexA(PAL.cyan, 0.55)); r(x + 2, top, 1, h, hexA(PAL.cyan, 0.35));
+  for (let yy = top + 6; yy < y - 9; yy += 10) r(x - 4, yy, 8, 1, PAL.metalD);
+  r(x - 4, top, 8, 2, PAL.metal);
+  // receiver box
+  r(x - 6, y - 9, 12, 9, PAL.metalD); r(x - 5, y - 8, 10, 7, PAL.metal);
+  r(x - 4, y - 5, 8, 3, PAL.dark);
+  const age = res && res.station === 'tube' ? now - res.at : Infinity;
+  const capsule = (cy, doc = false) => {
+    r(x - 1, cy - 5, 3, 5, '#d9a441'); r(x - 1, cy - 5, 3, 1, '#8a6420'); r(x - 1, cy - 1, 3, 1, '#8a6420');
+    if (doc) px(x, cy - 6, PAL.paper);
+  };
+  let light = '#4a3a12';
+  if (age < 2600 && res.ok) {
+    // reply arrives: capsule falls and bounces into the receiver
+    const p = Math.min(1, age / 600);
+    const cy = top + 6 + (y - 3 - (top + 6)) * p * p;
+    capsule(cy - (p === 1 ? Math.abs(Math.sin(age / 90)) * Math.max(0, 2 - age / 400) : 0));
+    light = PAL.lime; glow(x + 4, y - 7, 8, PAL.lime, 0.4);
+  } else if (age < 2600) {
+    // stuck half-way
+    const shake = Math.floor(t * 20) % 2;
+    capsule(top + h / 2 + shake);
+    light = Math.floor(t * 6) % 2 ? PAL.red : '#5a1020';
+    glow(x, top + h / 2, 8, PAL.red, 0.35);
+    if (fx && Math.random() < 0.15) fx.spawn('smoke', x, top + h / 2 - 3, { dark: true });
+  } else if (active) {
+    const p = (t / 1.2) % 1;
+    if (p < 0.35) capsule(y - 3 + Math.round((0.35 - p) * 4), true);
+    else {
+      const q = (p - 0.35) / 0.65;
+      const cy = y - 3 - (y - 3 - top) * q * q;
+      capsule(cy, true);
+      for (let i = 1; i <= 3; i++) r(x - 1, cy + i * 3, 3, 1, hexA(PAL.cyan, 0.5 - i * 0.12));
+    }
+    light = Math.floor(t * 5) % 2 ? PAL.amber : '#6a4a10';
+    glow(x, top + 4, 8, PAL.cyan, 0.25);
+  } else capsule(y - 3);
+  r(x + 3, y - 8, 2, 1, light);
 }
 
 function line(x0, y0, x1, y1, c, w = 1) {
@@ -344,7 +378,7 @@ export const PROPS = {
   centrifuge: (x, y, t, a, res, now, fx) => propCentrifuge(x, y, t, a, res && res.station === 'centrifuge' ? res : null, now, fx),
   antenna: (x, y, t, a) => propAntenna(x, y, t, a),
   rocket: (x, y, t, a, res, now, fx) => propRocket(x, y, t, a, res, now, fx),
-  robotarm: (x, y, t, a) => propRobotArm(x, y, t, a),
+  tube: (x, y, t, a, res, now, fx, h) => propTube(x, y, t, a, res, now, fx, h),
 };
 
 // ---------------------------------------------------------------- people

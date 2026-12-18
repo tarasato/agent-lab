@@ -9,6 +9,7 @@
 |---|---|
 | ![team](docs/screens/desktop-th-team-working.png) | ![talking](docs/screens/desktop-th-talking.png) |
 | ![coffee](docs/screens/desktop-th-coffee-sofa.png) | ![guide](docs/screens/desktop-th-guide.png) |
+| ![tube](docs/screens/desktop-th-tube-send.png) | ![tube stuck](docs/screens/desktop-th-tube-stuck.png) |
 | ![approval](docs/screens/desktop-th-waiting-approval.png) | ![phone](docs/screens/phone-th.png) |
 
 ภาพทั้งหมดในโฟลเดอร์ `docs/screens/` มาจากโหมดเดโม (ข้อมูลสังเคราะห์)
@@ -26,7 +27,7 @@
 | Bash ที่เป็น test / build | เครื่องปั่นเหวี่ยง: ไฟเขียวถ้าผ่าน ควันดำถ้าล้ม |
 | push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `firebase deploy`, `supabase functions deploy`, `docker push` … ดูรายการเต็มในปุ่ม "คู่มือ" หรือ `ROCKET_TRIGGERS` ใน `lib/mapping.mjs`) | จรวดจิ๋วออกตัว (พุ่งขึ้น = สำเร็จ · เอียงมีควัน = ล้ม) |
 | WebSearch / WebFetch | จานดาวเทียมส่งสัญญาณ |
-| เครื่องมือ MCP | แขนกล |
+| เครื่องมือ MCP / บริการภายนอก | ท่อส่งเอกสาร: แคปซูลพุ่งขึ้นท่อ = เรียกใช้ · ตกกลับลงมา + ไฟเขียว = ได้คำตอบ · ค้างกลางท่อ + ไฟแดง = ล้ม |
 | Agent / Task (เรียก sub-agent) | ประตูเรืองแสง · นักวิจัยใหม่เดินมารับคลิปบอร์ดจากหัวหน้าก่อนไปโต๊ะ |
 | SendMessage / sub-agent ส่งรายงานตอนจบ | เดินมาหากันแล้วคุยสลับบอลลูน ("ส่งงานใหม่" / "ส่งรายงาน" — ไม่แสดงเนื้อหาข้อความ) |
 | รออนุมัติ (permission) | ยกมือ + บอลลูน "!" สีเหลือง |
@@ -116,7 +117,7 @@ test/                      unit test
 
 ## English (short)
 
-Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, robot arm = MCP, raised hand = waiting for approval, coffee = idle, recycling = compaction).
+Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools, raised hand = waiting for approval, coffee = idle, recycling = compaction).
 
 - `npm start` (hooks) · `npm run demo` (synthetic session) · `npm run tail` (read-only transcripts, no hooks) · `--lan` to view from a phone · `npm test`
 - Hooks: `node scripts/install-hooks.mjs --dry-run`, then `--apply` (backs up `~/.claude/settings.json` and merges; existing hooks are kept), `uninstall` to remove only Agent Lab entries. The hook is fire-and-forget, prints nothing and always exits 0.
