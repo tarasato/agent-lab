@@ -64,6 +64,7 @@ export function createCity(env) {
   });
   card.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
+    cardHeld = false; // the click has landed: the card may change now
     if (b.dataset.act === 'close') select(null);
     if (b.dataset.act === 'follow') toggleFollow();
   });
@@ -765,12 +766,21 @@ export function createCity(env) {
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
   const fmtDur = (ms) => { const s0 = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s0 / 3600), m = Math.floor((s0 % 3600) / 60), x = s0 % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
   const fmtTok = (n) => (!n ? '0' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
-  let cardSig = '';
+  // The card is rebuilt only when its content changes; the running time is written into its
+  // text node, and nothing is rebuilt while a finger / button is down on the card (a rebuild
+  // between press and release would swallow the click on Follow / Close).
+  let cardSig = '', cardHeld = false;
+  card.addEventListener('pointerdown', () => { cardHeld = true; });
+  // released: not re-rendered here (the click that follows must still find the same button)
+  const unhold = () => { if (cardHeld) setTimeout(() => { cardHeld = false; }, 60); };
+  window.addEventListener('pointerup', unhold, true);
+  window.addEventListener('pointercancel', unhold, true);
   function renderCard() {
     bar.querySelector('[data-act="overview"]').textContent = T.city.overview;
     if (!active || !selected) { card.hidden = true; cardSig = ''; return; }
+    if (cardHeld) return;
     const s = getSession();
-    let html = '';
+    let html = '', time = null;
     if (selected.kind === 'agent' || selected.kind === 'house') {
       const aid = selected.kind === 'agent' ? (actors.get(selected.id) || {}).aid : selected.id;
       const ag = s && aid && s.agents[aid];
@@ -784,7 +794,8 @@ export function createCity(env) {
       const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
       const where = q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(q.q.label)}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
       const following = mode === 'follow' && followKey === selected.id;
-      html = `<div class="row"><b>${esc(isHead ? `${T.city.head} · ${T.head}` : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time">${fmtDur((ag.endedAt || now()) - ag.startedAt)}</span></div>
+      time = fmtDur((ag.endedAt || now()) - ag.startedAt);
+      html = `<div class="row"><b>${esc(isHead ? `${T.city.head} · ${T.head}` : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span></div>
         ${where}
         <div class="sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${tools || tok ? `<div class="chips">${tools} ${tok}</div>` : ''}
@@ -810,6 +821,7 @@ export function createCity(env) {
       html = `<div class="row"><b>${esc(q.label)}</b></div>${rows}<div class="btns"><button type="button" data-act="close">${esc(T.city.close)}</button></div>`;
     }
     if (html !== cardSig) { card.innerHTML = html; cardSig = html; }
+    if (time !== null) { const el = card.querySelector('.time'); if (el && el.textContent !== time) el.textContent = time; }
     card.hidden = false;
   }
   setInterval(() => { if (active && selected) renderCard(); }, 500);
