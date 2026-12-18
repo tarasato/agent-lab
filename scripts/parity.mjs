@@ -17,6 +17,12 @@
 // normalising only `boot`. Frames are compared as an ordered list of (event, parsed data);
 // /api/state with record keys sorted, plus an exact key-order check of sessions, agents, spawns
 // and tools. The first diff of each scenario is printed; exit 1 on any diff.
+// Both servers run each step in lockstep; a step's `fs` change to the shared fixture (journal
+// results, new workflow runs, growing transcripts) is applied once, before either server runs it.
+// Scenarios 12-13 use a fixture with a main transcript, plain sub-agents and workflow runs
+// (journal.jsonl + workflows/<run>.json), in hook mode (backfill / sync / sweep) and in --tail mode.
+// Not covered here: the hook client itself (hooks/agent-lab-hook.mjs is shared JS and stamps events
+// with the real clock; --hook-checks runs it against one server instead).
 // Ports: 6860-6899 only (never 6767). Only the processes started here are stopped.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,6 +92,70 @@ function fakeProjects(root, withTranscript) {
   fs.writeFileSync(path.join(sub, 'agent-abc.jsonl'), L({ type: 'assistant', message: { id: 'x', usage, content: [{ type: 'tool_use', id: 'g', name: 'Grep', input: { pattern: 'x' } }] } }) + '\n');
   return { projects, transcript };
 }
+
+const SID_W = '0a1b2c3d-wwww-4fff-8eee-000000000001';
+const iso = (ms) => new Date(ms).toISOString();
+
+/**
+ * A session with a main transcript, plain sub-agents (one running, one finished with an end_turn
+ * reply) and two workflow runs: wf_r1 (journal: w1 result, w2 / w3 started; w3's transcript ends
+ * with a toolEndsTurn record) and wf_r2 (run file says completed). Record times are before `E`.
+ */
+function wfProjects(root, E) {
+  const projects = path.join(root, 'projects');
+  const proj = path.join(projects, '-home-u-wf');
+  const ses = path.join(proj, SID_W);
+  const sub = path.join(ses, 'subagents');
+  const r1 = path.join(sub, 'workflows', 'wf_r1'), r2 = path.join(sub, 'workflows', 'wf_r2');
+  for (const d of [r1, r2, path.join(ses, 'workflows')]) fs.mkdirSync(d, { recursive: true });
+  const usage = (n) => ({ input_tokens: 5, cache_read_input_tokens: 2000 + n, cache_creation_input_tokens: 10, output_tokens: 20 + n });
+  const transcript = path.join(proj, `${SID_W}.jsonl`);
+  fs.writeFileSync(transcript, [
+    L({ type: 'user', timestamp: iso(E - 60000), cwd: '/home/u/wf-app', message: { role: 'user', content: 'run the review workflow' } }),
+    L({ type: 'assistant', timestamp: iso(E - 59000), gitBranch: 'feat/wf', cwd: '/home/u/wf-app', message: { id: 'wm1', model: 'claude-opus-5-5', usage: usage(1), content: [{ type: 'thinking', thinking: 'plan' }, { type: 'tool_use', id: 'tA', name: 'Agent', input: { description: 'Scan the repo', subagent_type: 'Explore' } }] } }),
+    L({ type: 'assistant', timestamp: iso(E - 58000), cwd: '/home/u/wf-app', message: { id: 'wm2', model: 'claude-opus-5-5', usage: usage(2), content: [{ type: 'tool_use', id: 'tW', name: 'Workflow', input: { description: 'Review pipeline' } }] } }),
+  ].join('\n') + '\n');
+  const agent = (dir, aid, meta, lines) => {
+    fs.writeFileSync(path.join(dir, `agent-${aid}.meta.json`), L(meta));
+    fs.writeFileSync(path.join(dir, `agent-${aid}.jsonl`), lines.map(L).join('\n') + '\n');
+  };
+  const work = (id, t, tool, input) => ({ type: 'assistant', timestamp: iso(t), message: { id, usage: usage(3), content: [{ type: 'tool_use', id: `${id}-tu`, name: tool, input }] } });
+  agent(sub, 'p1', { description: 'Scan the repo', agentType: 'Explore', toolUseId: 'tA' }, [work('p1a', E - 57000, 'Grep', { pattern: 'TODO' })]);
+  agent(sub, 'p2', { description: 'Old helper', agentType: 'general-purpose', toolUseId: 'tOld' }, [work('p2a', E - 57500, 'Read', { file_path: '/x/a.ts' }), { type: 'assistant', timestamp: iso(E - 57400), message: { id: 'p2b', stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } }]);
+  const wmeta = (d, phase) => ({ description: d, agentType: 'workflow-subagent', workflowPhase: phase });
+  agent(r1, 'w1', wmeta('Review auth', 'Review'), [work('w1a', E - 50000, 'Read', { file_path: '/src/auth.ts' })]);
+  agent(r1, 'w2', wmeta('Review billing', 'Review'), [work('w2a', E - 49000, 'Grep', { pattern: 'charge' })]);
+  agent(r1, 'w3', wmeta('Review search', 'Review'), [work('w3a', E - 48000, 'Read', { file_path: '/src/q.ts' }), { type: 'user', timestamp: iso(E - 47000), toolEndsTurn: true, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w3a-tu', content: 'ok' }] } }]);
+  agent(r1, 'w7', wmeta('Write the report', 'Report phase with a long name over 24'), [work('w7a', E - 46000, 'Edit', { file_path: '/docs/r.md', old_string: 'a', new_string: 'b\nc' })]);
+  fs.writeFileSync(path.join(r1, 'journal.jsonl'), ['w1', 'w2', 'w3', 'w7'].map((a) => L({ type: 'started', agentId: a, label: `label ${a}`, phase: 'Review' })).join('\n') + '\n' + L({ type: 'result', agentId: 'w1' }) + '\n');
+  agent(r2, 'w4', wmeta('Build docs', 'Build'), [work('w4a', E - 45000, 'Bash', { command: 'npm run build' })]);
+  fs.writeFileSync(path.join(r2, 'journal.jsonl'), L({ type: 'started', agentId: 'w4', label: 'Build docs', phase: 'Build' }) + '\n');
+  fs.writeFileSync(path.join(ses, 'workflows', 'wf_r2.json'), L({ status: 'completed' }));
+  return { projects, transcript, wf: { proj, ses, sub, r1, usage, work, agent, wmeta } };
+}
+
+/** Changes to the workflow fixture while a scenario runs (applied once, before both servers step). */
+const wfFs = {
+  w2Result: (c) => fs.appendFileSync(path.join(c.wf.r1, 'journal.jsonl'), L({ type: 'result', agentId: 'w2' }) + '\n'),
+  p1Ends: (c) => fs.appendFileSync(path.join(c.wf.sub, 'agent-p1.jsonl'), L({ type: 'assistant', timestamp: iso(c.epoch + 1000), message: { id: 'p1z', stop_reason: 'end_turn', content: [{ type: 'text', text: 'found it' }] } }) + '\n'),
+  newRun: (c) => {
+    const r3 = path.join(c.wf.sub, 'workflows', 'wf_r3');
+    fs.mkdirSync(r3, { recursive: true });
+    c.wf.agent(r3, 'w5', c.wf.wmeta('Fix lint', 'Fix'), [c.wf.work('w5a', c.epoch + 2000, 'Edit', { file_path: '/src/l.ts', old_string: 'x', new_string: 'y' })]);
+    c.wf.agent(r3, 'w6', c.wf.wmeta('Fix types', 'Fix'), [c.wf.work('w6a', c.epoch + 2100, 'Bash', { command: 'npx tsc --noEmit' })]);
+    fs.writeFileSync(path.join(r3, 'journal.jsonl'), ['w5', 'w6'].map((a) => L({ type: 'started', agentId: a, label: a, phase: 'Fix' })).join('\n') + '\n');
+  },
+  w5Works: (c) => fs.appendFileSync(path.join(c.wf.sub, 'workflows', 'wf_r3', 'agent-w5.jsonl'), [
+    L({ type: 'user', timestamp: iso(c.epoch + 3000), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w5a-tu', content: 'ok' }] } }),
+    L(c.wf.work('w5b', c.epoch + 3100, 'Grep', { pattern: 'any' })),
+  ].join('\n') + '\n'),
+  mainWorks: (c) => fs.appendFileSync(c.transcript, [
+    L({ type: 'user', timestamp: iso(c.epoch + 4000), cwd: '/home/u/wf-app', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tW', content: 'started' }] } }),
+    L({ type: 'assistant', timestamp: iso(c.epoch + 4100), gitBranch: 'feat/wf', cwd: '/home/u/wf-app', message: { id: 'wm3', model: 'claude-opus-5-5', usage: c.wf.usage(9), content: [{ type: 'tool_use', id: 'tB', name: 'Bash', input: { command: 'git push --token=secret123 origin' } }] } }),
+    L({ type: 'system', timestamp: iso(c.epoch + 4200), subtype: 'compact_boundary' }),
+  ].join('\n') + '\n'),
+  r3Done: (c) => fs.writeFileSync(path.join(c.wf.ses, 'workflows', 'wf_r3.json'), L({ status: 'Completed' })),
+};
 
 // ---------------------------------------------------------------------------------------------
 // processes
@@ -427,52 +497,129 @@ const SCENARIOS = [
       { name: 'outside projects root is ignored', http: [hook([ev(E, { sid: 'outside', type: 'stop', dt: 9000 })], { transcriptPath: '/etc/passwd.jsonl' })], advance: 10000 },
     ],
   },
+  {
+    id: 11, name: 'workflow agents by hook: phase / batch, spawn queue, talk, stop',
+    steps: (E) => [
+      { name: 'Workflow + agents start with phase / batch', http: [hook([
+        ev(E, { type: 'tool_start', tool: 'Workflow', station: 'summon', summary: 'Review pipeline', toolUseId: 'twf' }),
+        ...['wa', 'wb', 'wc'].map((a, i) => ev(E, { aid: a, type: 'agent_start', label: `Review ${a}`, agentType: 'workflow-subagent', phase: 'Review', batch: 'wf_run1', dt: 10 + i })),
+        ev(E, { aid: 'wd', type: 'agent_start', label: 'Report', phase: 'Report', batch: 'wf_run1', dt: 20 }),
+      ])] },
+      { name: 'workflow agents work', http: [hook([
+        ev(E, { aid: 'wa', type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'auth.ts', dt: 100 }),
+        ev(E, { aid: 'wb', type: 'tool_start', tool: 'Bash', station: 'rocket', summary: 'npm test', dt: 110, phase: 'Other', batch: 'wf_other' }),
+        ev(E, { aid: 'wc', type: 'tool_start', tool: 'Edit', station: 'bench', summary: 'q.ts', lines: { add: 4, del: 2 }, dt: 120 }),
+        ev(E, { aid: 'we', type: 'tool_start', tool: 'Grep', station: 'microscope', summary: 'x', phase: 'Late', batch: 'wf_run1', dt: 130 }),
+      ])], advance: 3000 },
+      { name: 'handback + stops', http: [hook([
+        ev(E, { aid: 'wa', type: 'tool_start', tool: 'StructuredOutput', station: 'talk', talkTo: 'main', talkKind: 'report', dt: 3100 }),
+        ev(E, { aid: 'wa', type: 'agent_stop', dt: 3200 }),
+        ev(E, { aid: 'wb', type: 'tool_end', tool: 'Bash', station: 'rocket', ok: false, dt: 3300 }),
+        ev(E, { aid: 'wb', type: 'agent_stop', dt: 3400 }),
+        ev(E, { type: 'tool_end', tool: 'Workflow', station: 'summon', ok: true, toolUseId: 'twf', dt: 3500 }),
+      ])], advance: 12000 },
+    ],
+  },
+  {
+    id: 12, name: 'workflow journals in hook mode: backfill, sync starts / stops, run end', fixture: wfProjects,
+    steps: (E, ctx) => [
+      { name: 'after boot (backfill + sync)', advance: 100 },
+      { name: 'sync tick', advance: 5000 },
+      { name: 'journal: w2 result', fs: wfFs.w2Result, advance: 5000 },
+      { name: 'p1 transcript ends (sweep)', fs: wfFs.p1Ends, advance: 10000 },
+      { name: 'new run wf_r3 (sync starts w5, w6)', fs: wfFs.newRun, advance: 5000 },
+      { name: 'hook from w5 with transcriptPath', http: [hook([ev(E, { sid: SID_W, aid: 'w5', type: 'tool_start', tool: 'Grep', summary: 'any', phase: 'Fix', batch: 'wf_r3', dt: 16000 })], { transcriptPath: ctx.transcript })], fs: wfFs.w5Works, advance: 5000 },
+      { name: 'run wf_r3 ends', fs: wfFs.r3Done, advance: 10000 },
+    ],
+  },
+  {
+    id: 13, name: 'tail mode: main + plain + workflow transcripts, journals, run end', fixture: wfProjects, serverArgs: ['--tail', '-home-u-wf'],
+    steps: () => [
+      { name: 'backlog', advance: 100 },
+      { name: 'polls', advance: 2000 },
+      { name: 'main transcript grows', fs: wfFs.mainWorks, advance: 2000 },
+      { name: 'journal: w2 result', fs: wfFs.w2Result, advance: 2000 },
+      { name: 'p1 ends', fs: wfFs.p1Ends, advance: 2000 },
+      { name: 'new run wf_r3', fs: wfFs.newRun, advance: 2000 },
+      { name: 'w5 works', fs: wfFs.w5Works, advance: 2000 },
+      { name: 'run wf_r3 ends', fs: wfFs.r3Done, advance: 5000 },
+      { name: 'quiet', advance: 15000 },
+    ],
+  },
+  {
+    id: 14, name: 'demo mode (swarm scenario) across the loop', serverArgs: ['--demo=swarm'],
+    steps: () => Array.from({ length: 26 }, (_, i) => ({ name: `+5 s (${(i + 1) * 5} s)`, advance: 5000 })),
+  },
+  {
+    id: 15, name: '60 agents in 3 sessions (workflow batches), work and sweep', serverArgs: ['--agent-idle-ms', '30000'],
+    steps: (E) => {
+      const many = (k, f) => Array.from({ length: k }, (_, i) => f(i));
+      const chunks = (evs) => { const out = []; for (let i = 0; i < evs.length; i += 20) out.push(hook(evs.slice(i, i + 20))); return out; };
+      const sid = (i) => `big${i % 3}`;
+      return [
+        { name: 'spawns', http: chunks(many(60, (i) => ev(E, { sid: sid(i), type: 'tool_start', tool: 'Agent', station: 'summon', summary: `Task ${i}`, spawnLabel: `Task ${i}`, toolUseId: `tu${i}`, dt: i }))) },
+        { name: '60 agent_start', http: chunks(many(60, (i) => ev(E, { sid: sid(i), aid: `x${i}`, type: 'agent_start', parentToolUseId: `tu${i}`, phase: i % 2 ? 'Odd' : '', batch: i % 2 ? `wf_${i % 4}` : '', dt: 100 + i }))), advance: 1000 },
+        { name: 'all work', http: chunks(many(60, (i) => ev(E, { sid: sid(i), aid: `x${i}`, type: 'tool_start', tool: ['Read', 'Bash', 'Edit', 'Grep'][i % 4], station: ['microscope', 'rocket', 'bench', 'microscope'][i % 4], summary: `f${i}`, dt: 1200 + i }))), advance: 5000 },
+        { name: 'half stop', http: chunks(many(30, (i) => ev(E, { sid: sid(i), aid: `x${i * 2}`, type: 'agent_stop', dt: 6500 + i }))), advance: 20000 },
+        { name: 'sweep the rest', advance: 30000 },
+      ];
+    },
+  },
 ];
 
-async function runOn(srv, scenario, ctx) {
-  const tag = { step: -1 };
-  const frames = [];
-  const stream = openStream(srv.port, frames, tag);
+/** Run a scenario on all servers in lockstep: a step's fixture change (`fs`) happens once, before any server runs it. */
+async function runAll(servers, scenario, ctx) {
+  const recs = servers.map((srv) => {
+    const tag = { step: -1 };
+    const frames = [];
+    return { srv, tag, frames, stream: openStream(srv.port, frames, tag), steps: [], streamHeaders: null };
+  });
   await sleep(SETTLE_MS);
-  const rec = { frames, steps: [], streamHeaders: null };
-  const host = { Host: `localhost:${srv.port}` };
   for (const [i, step] of scenario.steps(ctx.epoch, ctx).entries()) {
-    tag.step = i;
-    const results = [];
-    for (const h of step.http || []) {
-      const r = await request(srv.port, { ...h, headers: { ...host, ...(h.headers || {}) } });
-      results.push({ req: `${h.method || 'GET'} ${h.path}`, ...summarizeResponse(r) });
-      if (h.path === '/api/state' && !r.closed && r.status === 200) results[results.length - 1].body = '<state>';
-    }
-    if (step.advance) {
-      const t = await advance(srv, step.advance);
-      if (!Number.isFinite(t)) throw new Error(`${srv.kind} server died during the step "${step.name}": ${srv.err.trim().slice(0, 300)}`);
-    }
-    await sleep(SETTLE_MS);
-    const st = await request(srv.port, { path: '/api/state', headers: host });
-    let state = null;
-    try { state = normBoot(JSON.parse(st.body.toString('utf8'))); } catch { state = { unparsable: String(st.body || '') }; }
-    rec.steps.push({ name: step.name, results, state });
+    if (step.fs) step.fs(ctx);
+    await Promise.all(recs.map(async (rec) => {
+      const { srv } = rec;
+      const host = { Host: `localhost:${srv.port}` };
+      rec.tag.step = i;
+      const results = [];
+      for (const h of step.http || []) {
+        const r = await request(srv.port, { ...h, headers: { ...host, ...(h.headers || {}) } });
+        results.push({ req: `${h.method || 'GET'} ${h.path}`, ...summarizeResponse(r) });
+        if (h.path === '/api/state' && !r.closed && r.status === 200) results[results.length - 1].body = '<state>';
+      }
+      if (step.advance) {
+        const t = await advance(srv, step.advance);
+        if (!Number.isFinite(t)) throw new Error(`${srv.kind} server died during the step "${step.name}": ${srv.err.trim().slice(0, 300)}`);
+      }
+      await sleep(SETTLE_MS);
+      const st = await request(srv.port, { path: '/api/state', headers: host });
+      let state = null;
+      try { state = normBoot(JSON.parse(st.body.toString('utf8'))); } catch { state = { unparsable: String(st.body || '') }; }
+      rec.steps.push({ name: step.name, results, state });
+    }));
   }
   await sleep(SETTLE_MS);
-  rec.streamHeaders = stream.headers;
-  stream.req.destroy();
-  for (const f of frames) if (f.event === 'snapshot') f.data = normBoot(f.data);
-  return rec;
+  return recs.map((rec) => {
+    rec.streamHeaders = rec.stream.headers;
+    rec.stream.req.destroy();
+    for (const f of rec.frames) if (f.event === 'snapshot') f.data = normBoot(f.data);
+    return { frames: rec.frames, steps: rec.steps, streamHeaders: rec.streamHeaders };
+  });
 }
 
 async function runScenario(scenario, kinds) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agentlab-parity-${scenario.id}-`));
   try {
     const { proc, sys } = fakeProc(dir);
-    const { projects, transcript } = fakeProjects(dir, !!scenario.transcript);
-    // virtual start: whole seconds, after the fixture files were written (backfill window is relative)
-    const epoch = Math.ceil(Date.now() / 1000) * 1000 + 1000;
-    const ctx = { epoch, transcript };
+    // virtual start: whole seconds, after the fixture files are written (backfill window is relative)
+    const epoch = Math.ceil(Date.now() / 1000) * 1000 + 2000;
+    const { projects, transcript, ...more } = scenario.fixture ? scenario.fixture(dir, epoch) : fakeProjects(dir, !!scenario.transcript);
+    const ctx = { epoch, transcript, projects, ...more };
     const servers = [];
     try {
       for (const k of kinds) servers.push(await startServer(k, { port: await freePort(), projects, proc, sys, epoch, extra: scenario.serverArgs || [] }));
-      const [A, B] = await Promise.all(servers.map((s) => runOn(s, scenario, ctx)));
+      ctx.ports = servers.map((s) => s.port);
+      const [A, B] = await runAll(servers, scenario, ctx);
       if (process.env.PARITY_DUMP) {
         fs.mkdirSync(process.env.PARITY_DUMP, { recursive: true });
         for (const [i, rec] of [A, B].entries()) fs.writeFileSync(path.join(process.env.PARITY_DUMP, `${scenario.id}-${i}-${kinds[i]}.json`), JSON.stringify(rec, null, 1));
