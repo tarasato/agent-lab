@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { stationFor, bashStation, summarize, commandHead, normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
+
+test('tools map to lab stations', () => {
+  const cases = {
+    Read: 'microscope', Grep: 'microscope', Glob: 'microscope',
+    Edit: 'computer', Write: 'computer', MultiEdit: 'computer', NotebookEdit: 'computer',
+    WebSearch: 'antenna', WebFetch: 'antenna',
+    Agent: 'summon', Task: 'summon',
+    mcp__github__search_code: 'robotarm', mcp__figma__get_screenshot: 'robotarm',
+    TodoWrite: 'console', SomethingNew: 'console',
+  };
+  for (const [tool, st] of Object.entries(cases)) assert.equal(stationFor(tool, {}), st, tool);
+});
+
+test('Bash commands: flask / centrifuge / rocket', () => {
+  const cases = [
+    ['ls -la', 'flask'], ['cat DEPLOY-NOTES.md', 'flask'], ['echo deploy notes', 'flask'],
+    ['npm test', 'centrifuge'], ['npm run build', 'centrifuge'], ['node --test test/', 'centrifuge'],
+    ['npx vitest run', 'centrifuge'], ['pytest -q', 'centrifuge'], ['cargo test', 'centrifuge'], ['cd app && ./gradlew assembleRelease', 'centrifuge'],
+    ['git push origin main', 'rocket'], ['cd repo && git push', 'rocket'], ['git -C repo push', 'rocket'],
+    ['npx supabase functions deploy fn --use-docker', 'rocket'], ['firebase deploy', 'rocket'], ['npm publish', 'rocket'], ['bash scripts/deploy.sh', 'rocket'],
+  ];
+  for (const [cmd, st] of cases) assert.equal(bashStation(cmd), st, cmd);
+  assert.equal(stationFor('Bash', { command: 'npm test' }), 'centrifuge');
+  assert.equal(stationFor('PowerShell', { command: 'git push' }), 'rocket');
+});
+
+test('summaries never contain arguments that could hold data', () => {
+  assert.equal(summarize('Read', { file_path: 'C:\\work\\proj\\src\\index.ts' }), 'index.ts');
+  assert.equal(summarize('Write', { file_path: '/home/u/app/.env', content: 'API_KEY=zzz' }), '.env');
+  assert.equal(summarize('Bash', { command: 'curl -H "Authorization: Bearer abc" https://x' }), 'curl');
+  assert.equal(summarize('Bash', { command: 'cd /x && git push origin main' }), 'git push');
+  assert.equal(summarize('Bash', { command: 'TOKEN=abc npm run build' }), 'npm run build');
+  assert.equal(summarize('Bash', { command: 'npx supabase functions deploy x' }), 'supabase functions deploy');
+  assert.equal(summarize('WebFetch', { url: 'https://user:pw@docs.example.com/path?q=1' }), 'docs.example.com');
+  assert.equal(summarize('mcp__github__search_code', { q: 'x' }), 'github:search_code');
+  assert.equal(summarize('Agent', { description: 'Write unit tests', prompt: 'long prompt ...' }), 'Write unit tests');
+  assert.ok(!summarize('WebSearch', { query: 'what is ' + 'ghp_' + 'A'.repeat(36) }).includes('ghp_'));
+  assert.equal(commandHead('"C:/Program Files/nodejs/node.exe" secret-script.js --key=1'), 'node');
+  assert.equal(commandHead('$(evil) x'), 'shell');
+  assert.equal(commandHead(''), 'shell');
+});
+
+test('normalizeHook: every hook event becomes the right lab event', () => {
+  const base = { session_id: 's1', cwd: '/home/u/my-app', transcript_path: '/t.jsonl' };
+  const one = (p) => normalizeHook({ ...base, ...p }, { now: 1 });
+  assert.equal(one({ hook_event_name: 'SessionStart', source: 'startup' })[0].type, 'session');
+  assert.equal(one({ hook_event_name: 'UserPromptSubmit', prompt: 'my private prompt' })[0].summary, '');
+  const pre = one({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } })[0];
+  assert.deepEqual([pre.type, pre.station, pre.summary, pre.aid, pre.cwd], ['tool_start', 'centrifuge', 'npm test', 'main', 'my-app']);
+  const post = one({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: '/a/b.md' }, tool_response: {} })[0];
+  assert.deepEqual([post.type, post.ok, post.summary], ['tool_end', true, 'b.md']);
+  assert.equal(one({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'npm test' } })[0].ok, false);
+  assert.equal(one({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, tool_response: { interrupted: true } })[0].ok, false);
+  assert.equal(one({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'rm -rf x' } })[0].type, 'wait');
+  assert.equal(one({ hook_event_name: 'Notification', message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' })[0].type, 'wait');
+  assert.equal(one({ hook_event_name: 'Notification', message: 'Claude is waiting for your input', notification_type: 'idle_prompt' })[0].type, 'stop');
+  const spawn = one({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { description: 'Map routes', prompt: 'p' } })[0];
+  assert.equal(spawn.spawnLabel, 'Map routes');
+  const sa = normalizeHook({ ...base, hook_event_name: 'SubagentStart', agent_id: 'a9', agent_type: 'Explore' }, { readMeta: () => ({ description: 'Map routes' }) })[0];
+  assert.deepEqual([sa.type, sa.aid, sa.label, sa.agentType], ['agent_start', 'a9', 'Map routes', 'Explore']);
+  assert.equal(one({ hook_event_name: 'SubagentStop', agent_id: 'a9' })[0].type, 'agent_stop');
+  assert.equal(one({ hook_event_name: 'PreToolUse', agent_id: 'a9', tool_name: 'Grep', tool_input: { pattern: 'x' } })[0].aid, 'a9');
+  assert.equal(one({ hook_event_name: 'Stop' })[0].type, 'stop');
+  assert.equal(one({ hook_event_name: 'PreCompact', trigger: 'auto' })[0].type, 'compact');
+  assert.equal(one({ hook_event_name: 'SessionEnd', reason: 'exit' })[0].type, 'session_end');
+  assert.deepEqual(one({ hook_event_name: 'Unknown' }), []);
+  assert.deepEqual(normalizeHook(null), []);
+});
+
+test('sanitizeEvent drops unknown types and re-redacts strings', () => {
+  assert.equal(sanitizeEvent({ type: 'evil' }), null);
+  const ev = sanitizeEvent({ type: 'tool_start', sid: 's', aid: 'main', tool: 'Bash', station: 'nope', summary: 'password=abc', ts: 5 });
+  assert.equal(ev.summary, 'password=***');
+  assert.equal(ev.station, undefined);
+  assert.equal(ev.ts, 5);
+});

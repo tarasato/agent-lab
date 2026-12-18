@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+// Agent Lab server: receives hook events (POST /hook), optionally tails transcripts
+// or plays a demo, and streams lab events to browsers over SSE. No dependencies.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { createState, applyEvent, snapshot } from './lib/state.mjs';
+import { sanitizeEvent } from './lib/mapping.mjs';
+import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
+import { startDemo } from './lib/demo.mjs';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+export function parseArgs(argv) {
+  const o = { port: Number(process.env.AGENT_LAB_PORT) || 4777, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--port') o.port = Number(argv[++i]);
+    else if (a === '--lan') o.lan = true;
+    else if (a === '--demo') o.demo = true;
+    else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
+    else if (a === '--projects-root') o.projectsRoot = argv[++i];
+    else if (a === '--quiet') o.quiet = true;
+    else if (a === '--help' || a === '-h') o.help = true;
+  }
+  return o;
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const SHARED = new Set(['/lib/state.mjs']);
+const MAX_SESSIONS = 12;
+
+export function createLabServer(opts) {
+  const state = createState();
+  const clients = new Set();
+  const usageThrottle = new Map();
+  const modes = [];
+  if (opts.demo) modes.push('demo'); else modes.push('hooks');
+  if (opts.tail) modes.push('tail');
+
+  function pruneSessions() {
+    const list = Object.values(state.sessions).sort((a, b) => b.lastAt - a.lastAt);
+    for (const s of list.slice(MAX_SESSIONS)) delete state.sessions[s.id];
+  }
+
+  function publish(events) {
+    const out = [];
+    for (const raw of events) {
+      const ev = sanitizeEvent(raw);
+      if (!ev) continue;
+      applyEvent(state, ev);
+      out.push(ev);
+    }
+    pruneSessions();
+    if (!out.length) return;
+    const data = `event: ev\ndata: ${JSON.stringify(out)}\n\n`;
+    for (const res of clients) res.write(data);
+  }
+
+  function hookUsage(sid, transcriptPath) {
+    if (!transcriptPath) return;
+    const now = Date.now();
+    if (now - (usageThrottle.get(sid) || 0) < 4000) return;
+    usageThrottle.set(sid, now);
+    const root = path.resolve(opts.projectsRoot).toLowerCase();
+    const p = path.resolve(String(transcriptPath));
+    if (!p.toLowerCase().startsWith(root)) return;
+    const u = readLatestUsage(p);
+    if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx } }]);
+  }
+
+  function hostAllowed(req) {
+    if (opts.lan) return true;
+    const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+  }
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (!hostAllowed(req)) { res.writeHead(403); return res.end('forbidden host'); }
+
+    if (req.method === 'POST' && url.pathname === '/hook') {
+      // Only local processes (the hook script) may post. Browsers are refused (no CORS, Origin check).
+      const ip = req.socket.remoteAddress || '';
+      const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      if (!local || req.headers.origin || !/application\/json/i.test(String(req.headers['content-type'] || ''))) {
+        res.writeHead(403); return res.end();
+      }
+      let body = '';
+      let tooBig = false;
+      req.on('data', (c) => { body += c; if (body.length > 64 * 1024) { tooBig = true; req.destroy(); } });
+      req.on('end', () => {
+        if (tooBig) return;
+        let j; try { j = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
+        const evs = Array.isArray(j.events) ? j.events.slice(0, 20) : [];
+        publish(evs);
+        if (evs[0] && evs[0].sid) hookUsage(String(evs[0].sid), j.transcriptPath);
+        res.writeHead(204); res.end();
+      });
+      return;
+    }
+
+    if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
+
+    if (url.pathname === '/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ state: snapshot(state), serverNow: Date.now(), modes })}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return;
+    }
+
+    if (url.pathname === '/api/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ state: snapshot(state), serverNow: Date.now(), modes }));
+    }
+
+    let rel = url.pathname === '/' ? '/index.html' : url.pathname;
+    let file;
+    if (SHARED.has(rel)) file = path.join(ROOT, rel);
+    else {
+      file = path.join(ROOT, 'public', path.normalize(rel).replace(/^([/\\])+/, ''));
+      if (!file.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); return res.end(); }
+    }
+    fs.readFile(file, (err, buf) => {
+      if (err) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      res.end(buf);
+    });
+  });
+
+  const heartbeat = setInterval(() => { for (const r of clients) r.write(': hb\n\n'); }, 15000);
+  const stoppers = [];
+
+  return {
+    server, state, publish, modes,
+    listen() {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(opts.port, opts.lan ? '0.0.0.0' : '127.0.0.1', () => resolve(server.address()));
+      });
+    },
+    startSources() {
+      if (opts.demo) stoppers.push(startDemo((evs) => publish(evs)));
+      if (opts.tail) {
+        const project = opts.project || latestProject(opts.projectsRoot);
+        if (!project) throw new Error('no Claude Code project transcripts found under ' + opts.projectsRoot);
+        const t = new TranscriptTailer({ projectDir: path.join(opts.projectsRoot, project), emit: (evs) => publish(evs) });
+        t.start();
+        stoppers.push(() => t.stop());
+        return project;
+      }
+      return null;
+    },
+    close() {
+      clearInterval(heartbeat);
+      for (const s of stoppers) s();
+      for (const r of clients) r.end();
+      return new Promise((r) => server.close(() => r()));
+    },
+  };
+}
+
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const n of list || []) if (n.family === 'IPv4' && !n.internal) out.push(n.address);
+  return out;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log('agent-lab [--port 4777] [--lan] [--demo] [--tail [project-folder]] [--projects-root dir]');
+    return;
+  }
+  const lab = createLabServer(opts);
+  await lab.listen();
+  const project = lab.startSources();
+  console.log(`Agent Lab running: http://localhost:${opts.port}  (mode: ${lab.modes.join(' + ')}${project ? ', project ' + project : ''})`);
+  if (opts.lan) {
+    console.log('LAN mode: viewable from other devices at ' + lanAddresses().map((a) => `http://${a}:${opts.port}`).join(' , '));
+    console.log('(hook posts are still accepted from this machine only)');
+  }
+  const bye = async () => { await lab.close(); process.exit(0); };
+  process.on('SIGINT', bye);
+  process.on('SIGTERM', bye);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => { console.error(e.message); process.exit(1); });
+}

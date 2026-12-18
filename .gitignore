@@ -1,0 +1,12 @@
+node_modules/
+*.log
+logs/
+*.jsonl
+events*.json
+dump*/
+.env
+.env.*
+private-shots/
+*.bak-agent-lab-*
+.DS_Store
+Thumbs.db
