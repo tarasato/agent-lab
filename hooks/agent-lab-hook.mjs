@@ -24,7 +24,7 @@ process.stdin.on('end', async () => {
       const f = path.join(path.dirname(String(p.transcript_path)), String(p.session_id), 'subagents', `agent-${agentId}.meta.json`);
       if (!fs.existsSync(f)) return null;
       const m = JSON.parse(fs.readFileSync(f, 'utf8'));
-      return { description: m.description, agentType: m.agentType };
+      return { description: m.description, agentType: m.agentType, toolUseId: m.toolUseId };
     };
     const events = normalizeHook(p, { readMeta });
     if (!events.length) return done();

@@ -8,7 +8,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, snapshot } from './lib/state.mjs';
 import { sanitizeEvent } from './lib/mapping.mjs';
-import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
+import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage, readAgentMeta } from './lib/transcript.mjs';
 import { startDemo } from './lib/demo.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +36,8 @@ export function createLabServer(opts) {
   const state = createState();
   const clients = new Set();
   const usageThrottle = new Map();
+  const transcripts = new Map(); // sid -> transcript path (from hook posts)
+  const AGENT_IDLE_MS = opts.agentIdleMs || 20 * 60 * 1000;
   const modes = [];
   if (opts.demo) modes.push('demo'); else modes.push('hooks');
   if (opts.tail) modes.push('tail');
@@ -62,6 +64,7 @@ export function createLabServer(opts) {
   function hookUsage(sid, transcriptPath) {
     if (!transcriptPath) return;
     const now = Date.now();
+    if (!transcripts.has(sid)) { const rp = path.resolve(String(transcriptPath)); if (rp.toLowerCase().startsWith(path.resolve(opts.projectsRoot).toLowerCase())) transcripts.set(sid, rp); }
     if (now - (usageThrottle.get(sid) || 0) < 4000) return;
     usageThrottle.set(sid, now);
     const root = path.resolve(opts.projectsRoot).toLowerCase();
@@ -131,11 +134,28 @@ export function createLabServer(opts) {
     });
   });
 
+  // Close researchers whose stop event was missed (e.g. they started before the lab ran).
+  function sweep(now = Date.now()) {
+    const out = [];
+    for (const ses of Object.values(state.sessions)) {
+      for (const a of Object.values(ses.agents)) {
+        if (a.id === 'main' || a.status === 'done') continue;
+        let finished = false;
+        const tp = transcripts.get(ses.id);
+        if (tp) { const m = readAgentMeta(path.join(path.dirname(tp), ses.id, 'subagents', `agent-${a.id}.meta.json`)); finished = !!(m && m.finished); }
+        if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop' });
+      }
+    }
+    if (out.length) publish(out);
+    return out.length;
+  }
+  const sweeper = setInterval(sweep, 10000);
+
   const heartbeat = setInterval(() => { for (const r of clients) r.write(': hb\n\n'); }, 15000);
   const stoppers = [];
 
   return {
-    server, state, publish, modes,
+    server, state, publish, modes, sweep, transcripts,
     listen() {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -156,6 +176,7 @@ export function createLabServer(opts) {
     },
     close() {
       clearInterval(heartbeat);
+      clearInterval(sweeper);
       for (const s of stoppers) s();
       for (const r of clients) r.end();
       return new Promise((r) => server.close(() => r()));
