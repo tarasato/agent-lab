@@ -50,3 +50,23 @@ test('parseArgs: demo scenarios', async () => {
   assert.equal(parseArgs(['--demo=nope']).demo, 'default');
   assert.equal(parseArgs([]).demo, false);
 });
+
+test('every /lib module the browser imports (transitively) is served', async () => {
+  const fs = await import('node:fs');
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: ROOT });
+  const { port } = await lab.listen();
+  const seen = new Set();
+  const todo = [];
+  const imports = (src, base) => [...src.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]).filter((p) => p.startsWith('/lib/') || (base === 'lib' && p.startsWith('./'))).map((p) => (p.startsWith('./') ? '/lib/' + p.slice(2) : p));
+  todo.push(...imports(fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8'), 'public'));
+  while (todo.length) {
+    const p = todo.pop();
+    if (seen.has(p)) continue;
+    seen.add(p);
+    const r = await fetch(`http://127.0.0.1:${port}${p}`);
+    assert.equal(r.status, 200, p);
+    todo.push(...imports(await r.text(), 'lib'));
+  }
+  assert.ok(seen.has('/lib/ambience.mjs'));
+  await lab.close();
+});
