@@ -1,0 +1,41 @@
+[package]
+name = "agent-lab"
+version = "0.1.0"
+edition = "2021"
+description = "Agent Lab server (Rust port of server.mjs). Node stays the reference implementation."
+license = "MIT"
+publish = false
+
+[lib]
+name = "agent_lab"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent-lab"
+path = "src/main.rs"
+
+[features]
+default = []
+# L1 parity corpus tests (rust/tests/corpus.rs), fed by parity/gen-corpus.mjs
+parity = []
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "io-std", "signal", "fs"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body = "1"
+http-body-util = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+sha1 = "0.11"
+getrandom = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

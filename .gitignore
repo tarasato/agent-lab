@@ -10,3 +10,4 @@ private-shots/
 *.bak-agent-lab-*
 .DS_Store
 Thumbs.db
+/rust/target/
