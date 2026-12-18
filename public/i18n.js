@@ -42,6 +42,7 @@ export const I18N = {
       recycle: ['Recycling bin + broom', 'Context compaction'],
       walk: ['Walking in / out the door', 'A sub-agent starts / finishes'],
       monitor: ['Big wall monitor', 'Same fields as your Claude Code status line (≈ = estimate · — = not available) · bottom row counts agents in the session: working / idle / total (head + unfinished sub-agents)'],
+      rack: ['Server rack + btop view', 'This machine: CPU history on the rack screen; a rack unit lights up in the agent\'s (or workflow phase\'s) colour for each process the crew started (Bash tool runs), with a chip such as "⚗ node 98%" under the agent (⚗ = test run). Press B (or Btop) for the full btop-style monitor: CPU per core, memory / swap / GPU, network, disk, load and top processes (name + CPU% only) tagged with the agent and phase that started them. Linux: /proc + /sys; other systems: CPU + memory only'],
       tag: ['Name tag + small text under the bench', 'Sub-agent task description and type (e.g. general-purpose) · duplicates get #2'],
     },
   },

@@ -52,6 +52,20 @@ The wall monitor shows the same fields, in the same order, as a Claude Code stat
   ```
   The server keeps only the fields it shows and reduces paths to the last folder name.
 
+### Btop: this machine, and what the crew runs on it
+
+A **server rack** stands against the west wall. Its little screen shows this machine's CPU history; each process the crew started (a Bash tool run such as `npm test`, `flutter test`, a dev server) lights one rack unit in the agent's colour, or in its workflow phase colour, blinking faster the more CPU it uses. The agent gets a chip such as `⚗ node 98%` under it (`⚗` = a test run).
+
+Press **B** (or the **Btop** button, remembered) for a btop-style monitor on the big screen:
+
+- **cpu**: total meter + history graph, every core, load average, uptime
+- **mem**: used / available, swap, GPU busy % and VRAM (AMD `gpu_busy_percent`, `mem_info_vram_used/total`; no GPU row when the files are missing)
+- **net** (up / down) and **disk** (read / write) per second with graphs
+- **agents**: the processes the crew started, grouped by workflow phase (e.g. `Build · impl:A2  ⚗ node +3  180%`)
+- **proc**: top processes by CPU with **name and CPU% only**. Claude Code itself (cyan), its tool runs (magenta), dev tools / test runners outside it (`node`, `flutter`, `dart`, `chromium`, … amber) are highlighted and tagged with the agent and phase that started them.
+
+How it works: the server reads `/proc` and `/sys` (read-only, no dependencies) about once a second, **only while a browser is connected**, and streams `sys` events over the same SSE connection. Process command lines never leave the server: only the first word of the kernel process name (`node-MainThread` → `node`, `npm test` → `npm`) and numbers are sent. A Bash tool run is a direct child of the Claude Code process; it is tied to the agent whose Bash call started at that moment (the hook fires just before the shell starts), and parallel agents that start commands together are told apart by the command head the lab already shows (`npm test`, `flutter analyze`). The hook posts its parent pid so each session is matched to its own Claude Code process. On macOS / Windows only CPU and memory are shown.
+
 ## Run
 
 Node.js 18+, no dependencies to install.

@@ -614,6 +614,53 @@ export function propPortal(x, y, t) {
   glow(x, y, 14, PAL.magenta, 0.3);
 }
 
+// Server rack against the west wall: a tiny btop screen on top (CPU history) and one rack unit
+// per process the crew started (lit in the agent's / phase's colour, blinking with its CPU).
+// (x, y) = left edge, floor line. info: { on, cpu, hist: [0..100], units: [{ color, level }], io }
+export const RACK = { x: 3, y: 150, w: 16, h: 44 };
+export function propServerRack(x, y, t, info) {
+  const { w, h } = RACK;
+  const top = y - h;
+  r(x + 1, y, w, 2, 'rgba(0,0,0,0.35)'); // shadow
+  r(x, top, w, h, '#1a2140'); r(x, top, w, 1, '#3a4670'); r(x, top, 1, h, '#2b3557'); r(x + w - 1, top, 1, h, '#0c1120');
+  // btop screen
+  const sx = x + 2, sy = top + 2, sw = w - 4, sh = 9;
+  r(sx - 1, sy - 1, sw + 2, sh + 2, '#0b0f1c'); r(sx, sy, sw, sh, info.on ? '#03140c' : '#05070d');
+  if (info.on) {
+    const hist = info.hist.slice(-sw);
+    hist.forEach((v, i) => {
+      const hh = Math.max(1, Math.round((Math.min(100, v) / 100) * (sh - 1)));
+      const col = v > 75 ? PAL.red : v > 45 ? PAL.amber : PAL.lime;
+      r(sx + sw - hist.length + i, sy + sh - hh, 1, hh, hexA(col, 0.35)); // dim fill
+      px(sx + sw - hist.length + i, sy + sh - hh, col);                   // bright trace
+    });
+    if (Math.floor(t * 2) % 2) px(sx + sw - 1, sy, PAL.cyan);
+  }
+  // rack units
+  const units = info.units || [];
+  for (let i = 0; i < 6; i++) {
+    const uy = top + 14 + i * 5;
+    r(x + 2, uy, w - 4, 4, '#232d4d'); r(x + 2, uy, w - 4, 1, '#2d3960');
+    for (let k = 0; k < 3; k++) px(x + 7 + k * 2, uy + 2, '#141a30'); // vents
+    const u = units[i];
+    if (u) {
+      const blink = Math.sin(t * (4 + u.level * 18) + i * 1.7) > -0.2;
+      r(x + 3, uy + 1, 2, 2, blink ? u.color : hexA(u.color, 0.35));
+      const bars = Math.max(1, Math.round(u.level * 3));
+      for (let k = 0; k < bars; k++) px(x + 7 + k * 2, uy + 2, u.color);
+      glow(x + 4, uy + 2, 6, u.color, 0.18 + 0.2 * u.level);
+    } else if (info.on) {
+      const io = Math.sin(t * 9 + i * 2.3) > 0.6 - info.io ? PAL.lime : '#1f5a2a';
+      px(x + 3, uy + 2, io);
+    }
+  }
+  // power / load LEDs at the bottom
+  const ly = y - 4;
+  px(x + 3, ly, info.on ? PAL.lime : '#1f5a2a');
+  const load = info.on ? Math.round((Math.min(100, info.cpu) / 100) * 4) : 0;
+  for (let k = 0; k < 4; k++) px(x + 6 + k * 2, ly, k < load ? (k >= 3 ? PAL.red : k >= 2 ? PAL.amber : PAL.lime) : '#141a30');
+}
+
 export const PROPS = {
   microscope: (x, y, t, a) => propMicroscope(x, y, t, a),
   computer: (x, y, t, a) => propComputer(x, y, t, a),
