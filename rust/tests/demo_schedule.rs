@@ -32,6 +32,7 @@ fn schedule_is_deterministic() {
 fn round_ms_and_unknown_scenario() {
     assert_eq!(round_ms("default"), 64_000.0);
     assert_eq!(round_ms("swarm"), 118_000.0);
+    assert_eq!(round_ms("world"), 27_000.0);
     assert_eq!(round_ms("nope"), 64_000.0);
     assert_eq!(stringify(&schedule("nope", 1, T0)), stringify(&schedule("default", 1, T0)));
 }
@@ -187,4 +188,62 @@ async fn start_demo_survives_clock_jumps() {
         tokio::task::yield_now().await;
     }
     assert_eq!(stringify(&*got.lock().unwrap()), stringify(&expected("default", 70_000.0)));
+}
+
+/// The world scenario (startWorldDemo): no ticks, a sid per row, the sleeper plays once and is
+/// stamped 15 minutes back, xmsg keys carry the round.
+#[test]
+fn world_schedule_sids_sleeper_and_round_keys() {
+    let r1 = schedule("world", 1, T0);
+    assert_eq!(stringify(&r1), stringify(&schedule("world", 1, T0)), "deterministic");
+    assert!(r1.iter().all(|(_, evs)| evs.len() == 1), "one event per timer, no ticks");
+    assert!(r1.iter().all(|(_, evs)| evs[0]["type"] != "usage" && evs[0]["type"] != "statusline"));
+    for w in r1.windows(2) {
+        assert!(w[1].0 >= w[0].0);
+    }
+    // first emit: Cinder's session at +1 ms, 15 minutes back, `old` stripped
+    assert_eq!(r1[0].0, 1.0);
+    assert_eq!(
+        stringify(&r1[0].1),
+        format!(
+            r#"[{{"ts":{},"sid":"world-cinder","aid":"main","type":"session","cwd":"cinder-docs"}}]"#,
+            T0 + 1.0 - 900_000.0
+        )
+    );
+    assert!(!stringify(&r1).contains("\"old\""));
+    // Cinder's Read ends with its summary and station
+    let end = r1.iter().find(|(_, e)| e[0]["sid"] == "world-cinder" && e[0]["type"] == "tool_end").unwrap();
+    assert_eq!(end.0, 300.0);
+    assert_eq!((end.1[0]["summary"].as_str(), end.1[0]["station"].as_str()), (Some("GUIDE.md"), Some("microscope")));
+    assert_eq!(end.1[0]["ts"].as_f64().unwrap(), T0 + 300.0 - 900_000.0 + 300.0);
+    // busy countries are stamped now
+    let send = r1.iter().find(|(o, _)| *o == 8_000.0).unwrap();
+    assert_eq!(send.1[0]["ts"].as_f64().unwrap(), T0 + 8_000.0);
+    assert_eq!(send.1[0]["station"], "talk");
+    // xmsg keys by round
+    let ks = |r: &[(f64, Vec<Value>)]| -> Vec<String> {
+        r.iter().filter(|(_, e)| e[0]["type"] == "xmsg").map(|(_, e)| e[0]["k"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ks(&r1), ["x1-r1", "x2-r1", "x3-r1", "x4-r1"]);
+    // round 2: the sleeper does not wake again; same busy rows
+    let r2 = schedule("world", 2, T0 + 27_000.0);
+    assert_eq!(ks(&r2), ["x1-r2", "x2-r2", "x3-r2", "x4-r2"]);
+    assert!(r2.iter().all(|(_, e)| e[0]["sid"] != "world-cinder"));
+    let cinder = r1.iter().filter(|(_, e)| e[0]["sid"] == "world-cinder").count();
+    assert_eq!(r1.len() - cinder, r2.len());
+    // Bash under a still-open Agent call on Brimstone: the end carries the latest summary of that agent
+    let bash_end =
+        r1.iter().find(|(o, e)| *o == 5_500.0 && e[0]["sid"] == "world-brimstone" && e[0]["aid"] == "main").unwrap();
+    assert_eq!(bash_end.1[0]["summary"], "Review the API");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn start_demo_world_on_virtual_clock_matches_schedule() {
+    let vc = VirtualClock::new(T0);
+    let got: Batches = Arc::default();
+    let sink = got.clone();
+    let _h = start_demo("world", vc.clone(), move |evs| sink.lock().unwrap().push(evs));
+    let upto = 1.5 * round_ms("world");
+    run_until(&vc, T0 + upto).await;
+    assert_eq!(stringify(&*got.lock().unwrap()), stringify(&expected("world", upto)));
 }

@@ -25,6 +25,8 @@ fn parse_args_demo_scenarios() {
     assert_eq!(p(&["--demo"]).demo.as_deref(), Some("default"));
     assert_eq!(p(&["--demo=swarm"]).demo.as_deref(), Some("swarm"));
     assert_eq!(p(&["--demo", "swarm"]).demo.as_deref(), Some("swarm"));
+    assert_eq!(p(&["--demo=world"]).demo.as_deref(), Some("world"));
+    assert_eq!(p(&["--demo", "world"]).demo.as_deref(), Some("world"));
     let o = p(&["--demo", "--lan"]);
     assert_eq!((o.demo.as_deref(), o.lan), (Some("default"), true));
     assert_eq!(p(&["--demo=nope"]).demo.as_deref(), Some("default"));
@@ -83,6 +85,8 @@ fn parse_args_matches_node() {
         &["--demo", "swarm", "--lan"],
         &["--demo", "x"],
         &["--demo=swarm"],
+        &["--demo=world"],
+        &["--demo", "world", "--port", "6871"],
         &["--demo=bogus", "--dev"],
         &["--tail"],
         &["--tail", "proj-a", "--quiet"],
@@ -135,17 +139,7 @@ fn help_prints_the_usage_line() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", cli::USAGE));
     }
     if let Ok(out) = Command::new("node").args(["server.mjs", "--help"]).current_dir(repo_root()).output() {
-        // Same text as server.mjs, minus the demo scenarios the port does not play yet
-        // (server.mjs gained --demo=world; the Rust demo has default and swarm only).
-        let node = String::from_utf8_lossy(&out.stdout).into_owned();
-        let re = regex::Regex::new(r"--demo\[=([^\]]*)\]").unwrap();
-        let node = re
-            .replace(&node, |c: &regex::Captures| {
-                let ported: Vec<&str> = c[1].split('|').filter(|s| cli::DEMO_SCENARIOS.contains(s)).collect();
-                format!("--demo[={}]", ported.join("|"))
-            })
-            .into_owned();
-        assert_eq!(node, format!("{}\n", cli::USAGE), "same text as server.mjs (ported scenarios)");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}\n", cli::USAGE), "same text as server.mjs");
     }
 }
 

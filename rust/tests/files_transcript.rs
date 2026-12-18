@@ -319,3 +319,57 @@ fn latest_project_by_newest_transcript() {
     assert_eq!(latest_project(r).as_deref(), Some("b"));
     assert_eq!(latest_project(&r.join("none")), None);
 }
+
+/// test/repos.test.mjs: 'parser attaches _paths to tool_start (and the head prompt); sanitize drops them'.
+#[test]
+fn parser_attaches_paths_that_sanitize_drops() {
+    let (_vc, clock) = clock();
+    let lines = [
+        l(json!({ "type": "user", "cwd": "/home/u/proj", "message": { "role": "user", "content": "hi" } })),
+        l(json!({ "type": "assistant", "cwd": "/home/u/proj", "message": { "id": "m1", "content": [{ "type": "tool_use", "id": "t1", "name": "Edit", "input": { "file_path": "/home/u/other/a.js", "old_string": "a", "new_string": "b" } }] } })),
+        // a relative cwd: no _paths on the prompt
+        l(json!({ "type": "user", "cwd": "rel/proj", "message": { "role": "user", "content": "again" } })),
+    ]
+    .join("\n");
+    let evs = parse_jsonl(&lines, "s", "main", clock.clone());
+    let p = evs.iter().find(|e| s(e, "type") == "prompt").unwrap();
+    let ts = evs.iter().find(|e| s(e, "type") == "tool_start").unwrap();
+    assert_eq!(p["_paths"], json!(["/home/u/proj"]));
+    assert_eq!(ts["_paths"], json!(["/home/u/other/a.js", "/home/u/proj"]));
+    // key order: _paths after the talk fields / after source
+    assert!(l(p.clone()).ends_with(r#""source":"terminal","_paths":["/home/u/proj"]}"#), "{}", l(p.clone()));
+    let prompts: Vec<&Value> = evs.iter().filter(|e| s(e, "type") == "prompt").collect();
+    assert!(prompts[1].get("_paths").is_none());
+    let clean = agent_lab::mapping::sanitize(ts, 0.0).unwrap();
+    let txt = serde_json::to_string(&clean).unwrap();
+    assert!(!txt.contains("/home/u"), "{txt}");
+    assert_eq!(clean.cwd.as_deref(), Some("proj"));
+    // a sub-agent's prompt is a think: no _paths
+    let sub = parse_jsonl(&lines, "s", "a1", clock);
+    assert!(sub.iter().filter(|e| s(e, "type") == "think").all(|e| e.get("_paths").is_none()));
+}
+
+/// test/xsession.test.mjs: the parser emits unresolved xmsg markers (SendMessage tool calls,
+/// inbound peer origins / tags), never message bodies.
+#[test]
+fn parser_emits_xmsg_markers() {
+    let (_vc, clock) = clock();
+    let lines = [
+        l(json!({ "type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": { "id": "m1", "content": [{ "type": "tool_use", "id": "toolu_x", "name": "SendMessage", "input": { "to": "bbbbbbbb-2222", "message": "SECRET" } }] } })),
+        l(json!({ "type": "user", "uuid": "u-5", "timestamp": "2026-01-01T00:00:01Z", "origin": { "kind": "peer", "from": "a1b2c3d4e5f6a7b8c", "handback": true, "body": "SECRET" }, "message": { "role": "user", "content": "SECRET" } })),
+        l(json!({ "type": "user", "uuid": "u-6", "isMeta": true, "timestamp": "2026-01-01T00:00:02Z", "message": { "role": "user", "content": "<cross-session-message session=\"bbbbbbbb-2222\" name=\"B\">SECRET</cross-session-message>" } })),
+        // text only, no tool: no marker
+        l(json!({ "type": "assistant", "timestamp": "2026-01-01T00:00:03Z", "message": { "id": "m2", "content": [{ "type": "text", "text": "SECRET" }] } })),
+    ]
+    .join("\n");
+    let evs = parse_jsonl(&lines, "S", "main", clock);
+    assert_eq!(types(&evs), ["tool_start", "xmsg", "xmsg", "prompt", "xmsg", "think"]);
+    let x: Vec<&Value> = evs.iter().filter(|e| s(e, "type") == "xmsg").collect();
+    assert_eq!(x[0]["_xto"], json!("bbbbbbbb-2222"));
+    assert_eq!(x[0]["k"], json!("toolu_x"));
+    assert_eq!(x[0]["ts"], json!(1767225600000i64));
+    assert_eq!(x[1]["_xin"], json!({ "refs": ["a1b2c3d4e5f6a7b8c"], "handback": true }));
+    assert_eq!(x[1]["k"], json!("in:u-5"));
+    assert_eq!(x[2]["_xin"]["refs"], json!(["bbbbbbbb-2222", "B"]));
+    assert!(!l(Value::Array(evs.clone())).contains("SECRET"));
+}

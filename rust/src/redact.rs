@@ -97,6 +97,117 @@ pub fn looks_secret(input: &str) -> bool {
     redact(input) != input
 }
 
+// ---------------------------------------------------------------------------------------------
+// redactText (long free text: the thought log)
+
+/// `SECRET_VAL` of lib/redact.mjs.
+const SECRET_VAL: &str = r#"("[^"]*"|'[^']*'|[^\s&,;"'`]+)"#;
+
+/// TEXT_PATTERNS of lib/redact.mjs except the last one (the opaque-token rule uses lookahead,
+/// see [`mask_opaque_values`]).
+static TEXT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    let env_upper = format!(
+        r"\b((?:[A-Z][A-Z0-9_]*)?(?:KEY|KEYS|SALT|SIG|SIGNATURE|PASS|PASSWORD|PASSPHRASE|PIN|SECRET|TOKEN|DSN))\b(\s*[=:]\s*){SECRET_VAL}"
+    );
+    let env_lower = format!(
+        r"\b([a-z0-9]+(?:_[a-z0-9]+)*_(?:key|keys|salt|sig|signature|pass|pin|secret|token|dsn))\b(\s*[=:]\s*){SECRET_VAL}"
+    );
+    vec![
+        // env-style names ending in KEY / SALT / SIG / PASS / PIN … (HKDF_SALT=, DELETE_SIG_KEY=, ORG_KEY: …)
+        (js_regex(&env_upper, "g"), "${1}${2}***"),
+        (js_regex(&env_lower, "gi"), "${1}${2}***"),
+        // credentials as CLI arguments: curl -u / --user user:pass, sshpass -p X, mysql -pX, --password X
+        (js_regex(r#"((?:^|\s)(?:-u|--user)(?:\s+|=))("?)([^\s:"]+):([^\s"]+)"#, "g"), "${1}${2}${3}:***"),
+        (js_regex(r"(\bsshpass\s+-p\s*)(\S+)", "g"), "${1}***"),
+        (js_regex(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)(\S+)", "g"), "${1}***"),
+        (
+            js_regex(
+                r#"((?:^|\s)--(?:password|passwd|pass|passphrase|secret|token|api-key|key)(?:=|\s+))("[^"]*"|'[^']*'|\S+)"#,
+                "gi",
+            ),
+            "${1}***",
+        ),
+        // vendor keys like sk_live_… / pk_test_… / skey_test_…
+        (js_regex(r"\b[a-z]{2,8}_(?:test|live|prod)_[A-Za-z0-9]{8,}", "g"), MASK),
+    ]
+});
+
+/// Head of the opaque-token rule: `[=:]\s*["']?` (greedy, as the JS backtracker tries it first).
+static OPAQUE_HEAD: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"[=:]\s*["']?"#, "g"));
+
+fn opaque_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'.' | b'-')
+}
+
+/// `s.replace(/([=:]\s*["']?)(?!\/\/)(?=[A-Za-z0-9+/_.-]*[A-Za-z])(?=[A-Za-z0-9+/_.-]*\d)[A-Za-z0-9+/_.-]{20,}={0,2}/g, '$1***')`
+/// without lookahead. At a `=` / `:` the head takes all whitespace and an optional quote; every
+/// shorter head the backtracker could fall back to is followed by whitespace or the quote, which
+/// cannot start the token, so this one head decides the match. The token is then the whole run of
+/// token chars there (greedy, and the lookaheads only look inside that run) plus up to two `=`.
+fn mask_opaque_values(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut copied = 0; // bytes of `s` already in `out`
+    let mut from = 0; // where the next match attempt starts
+    while let Some(m) = OPAQUE_HEAD.find_at(s, from) {
+        let q = m.end();
+        let mut r = q;
+        while r < b.len() && opaque_char(b[r]) {
+            r += 1;
+        }
+        let run = &b[q..r];
+        let ok = run.len() >= 20
+            && !run.starts_with(b"//")
+            && run.iter().any(u8::is_ascii_alphabetic)
+            && run.iter().any(u8::is_ascii_digit);
+        if !ok {
+            from = m.start() + 1; // the head is one ASCII byte: always a char boundary
+            continue;
+        }
+        let mut end = r;
+        while end < b.len() && end - r < 2 && b[end] == b'=' {
+            end += 1;
+        }
+        out.push_str(&s[copied..q]);
+        out.push_str(MASK);
+        copied = end;
+        from = end;
+    }
+    out.push_str(&s[copied..]);
+    out
+}
+
+/// `redactText(input)`: [`redact`] plus the rules for long free text (env-style names, CLI
+/// credentials, vendor keys, opaque values after `=` / `:`).
+pub fn redact_text(input: &str) -> String {
+    let mut s = redact(input);
+    for (re, rep) in TEXT_PATTERNS.iter() {
+        if let std::borrow::Cow::Owned(o) = re.replace_all(&s, *rep) {
+            s = o;
+        }
+    }
+    mask_opaque_values(&s)
+}
+
+#[cfg(test)]
+mod redact_text_tests {
+    use super::*;
+
+    #[test]
+    fn redact_text_opaque_values() {
+        let mixed = "abcDEF123ghiJKL456mnoPQR789";
+        assert_eq!(redact_text(&format!("value={mixed}")), "value=***");
+        assert_eq!(redact_text(&format!("v: \"{mixed}==\" end")), "v: \"***\" end");
+        assert_eq!(redact_text(&format!("x=={mixed}")), "x==***");
+        // no digit / no letter / too short / a URL: kept
+        for s in
+            ["v=abcdefghijklmnopqrstuvwxyz", "v=12345678901234567890123", "v=abc123", "url=https://example.com/a/b"]
+        {
+            assert_eq!(redact_text(s), s);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

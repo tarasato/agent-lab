@@ -49,7 +49,7 @@ fn node_batches(root: &Path, scenario: &str, limit: f64) -> Option<String> {
 #[test]
 fn schedule_matches_node_two_rounds() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for sc in ["default", "swarm", "unknown"] {
+    for sc in ["default", "swarm", "world", "unknown"] {
         let len = round_ms(sc);
         let Some(node) = node_batches(root, sc, 2.0 * len) else {
             eprintln!("node not found, skipping demo parity");
@@ -58,7 +58,8 @@ fn schedule_matches_node_two_rounds() {
         // offsets are implied by each event's ts (= t0 + offset), so only the batches are compared
         let mut rust: Vec<Vec<Value>> = schedule(sc, 1, T0).into_iter().map(|(_, e)| e).collect();
         rust.extend(schedule(sc, 2, T0 + len).into_iter().map(|(_, e)| e));
-        let rust = stringify(&rust);
+        let mut rust_rounds = rust;
+        let rust = stringify(&rust_rounds);
         if node != rust {
             let at = node.bytes().zip(rust.bytes()).position(|(a, b)| a != b).unwrap_or(node.len().min(rust.len()));
             let from = at.saturating_sub(200);
@@ -70,5 +71,11 @@ fn schedule_matches_node_two_rounds() {
         }
         let n: Vec<Value> = serde_json::from_str(&node).unwrap();
         assert!(n.len() > 60, "{sc}: {} batches", n.len());
+        if sc == "world" {
+            // three rounds: the sleeper only plays in the first, xmsg keys move on
+            let Some(node3) = node_batches(root, sc, 3.0 * len) else { return };
+            rust_rounds.extend(schedule(sc, 3, T0 + 2.0 * len).into_iter().map(|(_, e)| e));
+            assert_eq!(node3, stringify(&rust_rounds), "world: three rounds");
+        }
     }
 }
