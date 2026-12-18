@@ -25,6 +25,7 @@ export const I18N = {
     },
     guide: {
       button: 'Guide', title: 'Lab legend', close: 'Close', tools: 'Tools', triggers: 'Triggered by',
+      env: 'The room mirrors the status line', source: 'Driven by', levels: 'Levels',
       note: 'Generated from the same tables the renderer uses, so it never drifts · only short summaries are shown, never message content or secrets',
     },
     legend: {
@@ -43,6 +44,13 @@ export const I18N = {
       recycle: ['Recycling bin + broom', 'Context compaction'],
       walk: ['Walking in / out the door', 'A sub-agent starts / finishes'],
       monitor: ['Big wall monitor', 'Same fields as your Claude Code status line (≈ = estimate · — = not available) · bottom row counts agents in the session: working / idle / total (head + unfinished sub-agents)'],
+      'env-ctx': ['Coolant tank · haze', 'Context window use: the tank under the sign fills with the context % (left of the reactor) · past 60 % a haze rises over the floor and the ceiling lamps dim, so a nearly full context feels stuffy'],
+      'env-limits': ['Power gauges + beacon', 'Usage limits: left dial = 5-hour window, right dial = 7-day window · the beacon on top glows amber, then spins red as either limit runs out · dark dials = no status line data'],
+      'env-cost': ['Coin jar', 'Session cost: coins pile up in the jar on the cabinet, two per doubling of the cost · empty glass = cost not known'],
+      'env-reactor': ['Reactor core', 'Reasoning effort: the core glows brighter and pulses harder from low to max (max turns white-hot) · fast mode spins the rings faster · dim standby = effort not known'],
+      'env-sky': ['Sky in the windows', 'Session length: bright day sky at the start, sunset after an hour, starry night after three hours'],
+      'env-clean': ['Cleaning robots', 'Context compaction: small robots sweep the floor while the head or any sub-agent compacts its context'],
+      'env-hum': ['Pipe pulses', 'How busy the lab is: light pulses run along the wall pipe, more and faster with more working agents · each pulse takes the colour of an active workflow phase (Build, Review, Fix …), cyan when there are none'],
       tag: ['Name tag + small text under the bench', 'Sub-agent task description and type (e.g. general-purpose) · duplicates get #2'],
     },
   },
