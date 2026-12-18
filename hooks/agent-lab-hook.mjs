@@ -46,7 +46,10 @@ function main() {
       };
       const events = normalizeHook(p, { readMeta });
       if (!events.length) return done();
-      const body = JSON.stringify({ events, transcriptPath: p.transcript_path || undefined, ppid: process.ppid });
+      // absolute paths for repo detection (tool paths, then cwd; ≤3): body only, never in events
+      const { toolPaths } = await import('../lib/repos.mjs');
+      const paths = toolPaths(p.tool_name, p.tool_input, typeof p.cwd === 'string' ? p.cwd : '');
+      const body = JSON.stringify({ events, transcriptPath: p.transcript_path || undefined, ppid: process.ppid, paths: paths.length ? paths : undefined });
       const targets = [target()];
       // Transition from the old default port: also try 4777 when nothing is listening on 6767.
       if (!process.env.AGENT_LAB_PORT && !process.env.AGENT_LAB_URL) targets.push({ host: '127.0.0.1', port: LEGACY_PORT });

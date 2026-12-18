@@ -14,6 +14,7 @@ import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions 
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
+import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -89,11 +90,45 @@ export function createLabServer(opts) {
     for (const s of list.slice(MAX_SESSIONS)) delete state.sessions[s.id];
   }
 
+  // Repo detection: absolute paths (raw._paths, server memory only) → `repo` events carrying a
+  // hashed key + folder name + branch. At most one resolve per agent every 500 ms.
+  const repoRes = opts.repos === false ? null : (opts.repoResolver || createRepoResolver());
+  const repoClock = opts.now || Date.now;
+  const repoLast = new Map(); // sid \0 aid → last resolve time
+  function repoEvents(ev, paths) {
+    if (!repoRes || !Array.isArray(paths) || !paths.length) return [];
+    const list = paths.filter((p) => typeof p === 'string' && p.length <= 4096 && path.isAbsolute(p)).slice(0, PATHS_MAX);
+    if (!list.length) return [];
+    const k = ev.sid + '\0' + ev.aid, t = repoClock();
+    if (t - (repoLast.get(k) || -Infinity) < 500) return [];
+    repoLast.delete(k); repoLast.set(k, t);
+    if (repoLast.size > 2000) repoLast.delete(repoLast.keys().next().value);
+    const ses = state.sessions[ev.sid];
+    const known = (r) => ses && ses.repos && ses.repos[r.key] && ses.repos[r.key].branch === r.branch && ses.repos[r.key].kind === r.kind;
+    const out = [];
+    const base = { ts: ev.ts, sid: ev.sid, aid: ev.aid, type: 'repo' };
+    let first = null;
+    for (const p of list) { first = repoRes.repoOf(p); if (first) break; }
+    if (ev.aid === 'main') {
+      // home = the head's cwd (the last path: tool paths come first, the cwd last)
+      const home = list.length > 1 ? repoRes.repoOf(list[list.length - 1]) : first;
+      if (home && (!ses || ses.homeRepo !== home.key || !known(home))) out.push({ ...base, repo: home, home: true });
+    }
+    const a = ses && ses.agents[ev.aid];
+    if (first && (!a || a.repo !== first.key || !known(first))) out.push({ ...base, repo: first });
+    return out;
+  }
+
   function publish(events) {
     const out = [];
     for (const raw of events) {
       const ev = sanitizeEvent(raw);
       if (!ev) continue;
+      if (raw && raw._paths) {
+        let rs = [];
+        try { rs = repoEvents(ev, raw._paths); } catch { rs = []; }
+        for (const r of rs) { const re = sanitizeEvent(r); if (re) { applyEvent(state, re); out.push(re); } }
+      }
       applyEvent(state, ev);
       out.push(ev);
     }
@@ -208,7 +243,10 @@ export function createLabServer(opts) {
           if (j && typeof j.session_id === 'string') publish([{ ts: Date.now(), sid: j.session_id, aid: 'main', type: 'statusline', sl: statuslineFields(j) }]);
           res.writeHead(204); return res.end();
         }
-        const evs = Array.isArray(j.events) ? j.events.slice(0, 20) : [];
+        const evs = Array.isArray(j.events) ? j.events.slice(0, 20).filter((e) => e && typeof e === 'object') : [];
+        // repo detection: the hook sends ≤3 absolute paths next to the events (never inside them)
+        for (const e of evs) delete e._paths;
+        if (evs[0] && Array.isArray(j.paths)) evs[0]._paths = j.paths.slice(0, PATHS_MAX);
         publish(evs);
         if (evs[0] && evs[0].sid) { hookUsage(String(evs[0].sid), j.transcriptPath); learnRoot(String(evs[0].sid), j.ppid); }
         res.writeHead(204); res.end();
