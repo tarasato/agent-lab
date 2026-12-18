@@ -89,9 +89,8 @@ function resize() {
   const cs = getComputedStyle(stage);
   const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
   const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
-  // 16:9 at every tier, so the box on screen keeps its size; the camera zooms inside it
-  const cssW = Math.max(120, Math.floor(Math.min(availW, (availH * 16) / 9)));
-  setCanvasSize(cssW, Math.round((cssW * 9) / 16));
+  // the whole stage (no header any more): the world camera handles any aspect, so no empty bands
+  setCanvasSize(Math.max(120, Math.floor(availW)), Math.max(68, Math.floor(availH)));
 }
 window.addEventListener('resize', resize);
 if (phoneMQ.addEventListener) phoneMQ.addEventListener('change', resize);
