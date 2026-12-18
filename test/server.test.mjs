@@ -51,22 +51,48 @@ test('parseArgs: demo scenarios', async () => {
   assert.equal(parseArgs([]).demo, false);
 });
 
-test('every /lib module the browser imports (transitively) is served', async () => {
-  const fs = await import('node:fs');
-  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: ROOT });
-  const { port } = await lab.listen();
-  const seen = new Set();
-  const todo = [];
-  const imports = (src, base) => [...src.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]).filter((p) => p.startsWith('/lib/') || (base === 'lib' && p.startsWith('./'))).map((p) => (p.startsWith('./') ? '/lib/' + p.slice(2) : p));
-  todo.push(...imports(fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8'), 'public'));
+/**
+ * Walk the browser's module graph from index.html's <script src> tags: every static / dynamic
+ * import of every reached module (app.js, art.js, i18n.js, /lib/*), resolved against the importing
+ * module's URL like the browser does. get(path) → { status, text }. Returns { seen, missing }.
+ */
+async function walkModules(get) {
+  const imports = (src, from) => [...src.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])([^'"]+)\1/g)]
+    .map((m) => m[2]).filter((p) => p.startsWith('/') || p.startsWith('.')).map((p) => new URL(p, 'http://lab' + from).pathname);
+  const html = (await get('/')).text;
+  const todo = [...html.matchAll(/<script[^>]*\bsrc="([^"]+)"/g)].map((m) => new URL(m[1], 'http://lab/').pathname);
+  const seen = new Set(), missing = [];
   while (todo.length) {
     const p = todo.pop();
     if (seen.has(p)) continue;
     seen.add(p);
-    const r = await fetch(`http://127.0.0.1:${port}${p}`);
-    assert.equal(r.status, 200, p);
-    todo.push(...imports(await r.text(), 'lib'));
+    const r = await get(p);
+    if (r.status !== 200) { missing.push(p); continue; }
+    todo.push(...imports(r.text, p));
   }
-  assert.ok(seen.has('/lib/ambience.mjs'));
-  await lab.close();
+  return { seen, missing };
+}
+
+test('every module the browser imports (transitively, from every served script) is served', async () => {
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: ROOT });
+  const { port } = await lab.listen();
+  try {
+    const { seen, missing } = await walkModules(async (p) => { const r = await fetch(`http://127.0.0.1:${port}${p}`); return { status: r.status, text: await r.text() }; });
+    assert.deepEqual(missing, []);
+    for (const p of ['/app.js', '/art.js', '/i18n.js', '/lib/state.mjs', '/lib/ambience.mjs', '/lib/groups.mjs']) assert.ok(seen.has(p), p);
+  } finally { await lab.close(); }
+});
+
+test('module walker: a /lib import made only by art.js is checked too', async () => {
+  const files = {
+    '/': '<script type="module" src="app.js"></script>',
+    '/app.js': "import { a } from '/lib/state.mjs';\nimport * as A from './art.js';\nimport { I18N } from './i18n.js';",
+    '/art.js': "import { toneOf } from '/lib/new.mjs';",
+    '/i18n.js': "export const I18N = {}; const later = () => import('./lib/lazy.mjs');",
+    '/lib/state.mjs': "import { x } from './groups.mjs';",
+    '/lib/groups.mjs': 'export const x = 1;',
+  };
+  const { seen, missing } = await walkModules(async (p) => (p in files ? { status: 200, text: files[p] } : { status: 404, text: '' }));
+  assert.deepEqual(missing.sort(), ['/lib/lazy.mjs', '/lib/new.mjs']);
+  assert.ok(seen.has('/lib/groups.mjs'));
 });
