@@ -374,9 +374,20 @@ mod os {
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
     }
 
-    /// `[aggregate, cpu0, cpu1, ...]` times. Only the aggregate is known on Windows; elsewhere
-    /// (no procfs) the counters stay 0, so the percentages read 0.
+    /// `osCpus()`: `[aggregate, cpu0, cpu1, ...]` from per-core times (os.cpus(): macOS
+    /// host_processor_info, Windows NtQuerySystemInformation), the aggregate being their sum.
+    /// When per-core times are unavailable the counters stay 0 (Windows: aggregate only).
     pub fn cpus() -> Vec<CpuTimes> {
+        if let Some(per) = sys::per_cpu_times().filter(|p| !p.is_empty()) {
+            let (total, idle) = per.iter().fold((0.0, 0.0), |(t, i), (ct, ci)| (t + ct, i + ci));
+            return std::iter::once(CpuTimes { id: "cpu".into(), total, idle })
+                .chain(per.into_iter().enumerate().map(|(i, (total, idle))| CpuTimes {
+                    id: format!("cpu{i}"),
+                    total,
+                    idle,
+                }))
+                .collect();
+        }
         let n = ncpu();
         let mut v: Vec<CpuTimes> = std::iter::once("cpu".to_string())
             .chain((0..n).map(|i| format!("cpu{i}")))
@@ -409,6 +420,57 @@ mod os {
     mod sys {
         pub fn total_times() -> Option<(f64, f64)> {
             None
+        }
+        /// libuv uv_cpu_info (darwin): per-core `cpu_ticks` × (1000 / CLK_TCK) ms;
+        /// total = user + nice + sys + idle.
+        #[cfg(target_os = "macos")]
+        #[allow(deprecated)] // libc points at the mach2 crate for mach_host_self
+        pub fn per_cpu_times() -> Option<Vec<(f64, f64)>> {
+            let clk = sysconf(libc::_SC_CLK_TCK);
+            let mult = if clk > 0.0 { (1000.0 / clk).trunc() } else { 1.0 };
+            let mut ncpu: libc::natural_t = 0;
+            let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+            let mut info_count: libc::mach_msg_type_number_t = 0;
+            // SAFETY: valid out-pointers; on success the kernel hands us `info_count` integers
+            // (`ncpu` processor_cpu_load_info records) that we deallocate below.
+            let r = unsafe {
+                libc::host_processor_info(
+                    libc::mach_host_self(),
+                    libc::PROCESSOR_CPU_LOAD_INFO,
+                    &mut ncpu,
+                    &mut info,
+                    &mut info_count,
+                )
+            };
+            if r != libc::KERN_SUCCESS || info.is_null() {
+                return None;
+            }
+            let state = libc::CPU_STATE_MAX as usize;
+            let mut out = Vec::with_capacity(ncpu as usize);
+            for i in 0..(ncpu as usize).min(info_count as usize / state) {
+                // SAFETY: i * state + 3 < info_count, inside the array the kernel returned.
+                let t = |k: libc::c_int| unsafe { *info.add(i * state + k as usize) } as u32 as f64 * mult;
+                let (user, sys, idle, nice) = (
+                    t(libc::CPU_STATE_USER),
+                    t(libc::CPU_STATE_SYSTEM),
+                    t(libc::CPU_STATE_IDLE),
+                    t(libc::CPU_STATE_NICE),
+                );
+                out.push((user + nice + sys + idle, idle));
+            }
+            // SAFETY: the region host_processor_info allocated in our task.
+            unsafe {
+                libc::vm_deallocate(
+                    libc::mach_task_self(),
+                    info as libc::vm_address_t,
+                    info_count as libc::vm_size_t * std::mem::size_of::<libc::integer_t>(),
+                );
+            }
+            Some(out)
+        }
+        #[cfg(not(target_os = "macos"))]
+        pub fn per_cpu_times() -> Option<Vec<(f64, f64)>> {
+            None // Linux reads /proc/stat; other unixes: not ported
         }
         pub fn loadavg() -> [f64; 3] {
             let mut l = [0f64; 3];
@@ -515,6 +577,53 @@ mod os {
             // kernel time includes idle time
             Some((ft(&k) + ft(&u), ft(&i)))
         }
+        /// SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION (all times in 100 ns).
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct ProcPerf {
+            idle: i64,
+            kernel: i64,
+            user: i64,
+            dpc: i64,
+            interrupt: i64,
+            interrupt_count: u32,
+        }
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn NtQuerySystemInformation(class: i32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+        }
+        /// libuv uv_cpu_info (win): per-core times in ms, sys = kernel - idle, irq = interrupt;
+        /// total = user + sys + idle + irq.
+        pub fn per_cpu_times() -> Option<Vec<(f64, f64)>> {
+            const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: i32 = 8;
+            let n = super::ncpu().max(1);
+            let mut buf = vec![ProcPerf::default(); n];
+            let mut ret = 0u32;
+            let len = (n * std::mem::size_of::<ProcPerf>()) as u32;
+            // SAFETY: buf has room for `len` bytes; `ret` is a valid out-pointer.
+            let st = unsafe {
+                NtQuerySystemInformation(
+                    SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
+                    buf.as_mut_ptr().cast(),
+                    len,
+                    &mut ret,
+                )
+            };
+            if st < 0 {
+                return None;
+            }
+            let got = (ret as usize / std::mem::size_of::<ProcPerf>()).min(n);
+            let ms = |x: i64| (x / 10000) as f64;
+            Some(
+                buf[..got]
+                    .iter()
+                    .map(|p| {
+                        let (idle, sys) = (ms(p.idle), ms(p.kernel - p.idle));
+                        (ms(p.user) + sys + idle + ms(p.interrupt), idle)
+                    })
+                    .collect(),
+            )
+        }
         pub fn loadavg() -> [f64; 3] {
             [0.0; 3]
         }
@@ -545,6 +654,9 @@ mod os {
     #[cfg(not(any(unix, windows)))]
     mod sys {
         pub fn total_times() -> Option<(f64, f64)> {
+            None
+        }
+        pub fn per_cpu_times() -> Option<Vec<(f64, f64)>> {
             None
         }
         pub fn loadavg() -> [f64; 3] {
