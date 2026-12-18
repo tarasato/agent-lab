@@ -137,7 +137,7 @@ function connect() {
     }
     const ids = Object.values(state.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
     for (const id of ids) delete state.sessions[id];
-    renderPanel(true);
+    schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
   es.onerror = () => { connected = false; renderPanel(true); };
   es.onopen = () => { connected = true; };
@@ -824,9 +824,16 @@ function renderGuide() {
 // ------------------------------------------------------------ panel
 const $ = (id) => document.getElementById(id);
 let lastPanel = 0;
+let panelTimer = null;
+const PANEL_MS = 250;
+/** Rebuild the side panel at most every PANEL_MS, always including the latest event. */
+function schedulePanel() {
+  if (panelTimer) return;
+  panelTimer = setTimeout(() => { panelTimer = null; renderPanel(true); }, Math.max(0, PANEL_MS - (Date.now() - lastPanel)));
+}
 function renderPanel(force) {
   const t = Date.now();
-  if (!force && t - lastPanel < 250) return;
+  if (!force && t - lastPanel < PANEL_MS) return;
   lastPanel = t;
   $('title').textContent = T.title;
   $('subtitle').textContent = T.subtitle;
