@@ -172,13 +172,30 @@ test('peer hand-backs and cross-session messages: report head only, peer named, 
   assert.equal(r[0].from, 'researcher');
   assert.equal(r[0].handback, true);
   assert.ok(r[0].text.length <= 500);
-  const x = recordEntries(user(2, '<cross-session-message from="abc" session="s2" name="gendee-web">hello secret body</cross-session-message>'), { main: true });
-  assert.deepEqual(x, [{ at: T0 + 2000, kind: 'xmsg', dir: 'in', peer: 'gendee-web' }]);
   const peerName = (to) => (to === 'other-session-id' ? 'Doodee' : null);
+  const x = recordEntries(user(2, '<cross-session-message from="abc" session="other-session-id" name="gendee-web">hello secret body</cross-session-message>'), { main: true, peerName });
+  assert.deepEqual(x, [{ at: T0 + 2000, kind: 'xmsg', dir: 'in', peer: 'Doodee' }]);
   const out = recordEntries(asst(3, [{ type: 'tool_use', id: 't', name: 'SendMessage', input: { to: 'other-session-id', message: 'hi there' } }]), { peerName });
   assert.deepEqual(out.map((e) => e.kind), ['tool', 'xmsg']);
   assert.deepEqual({ ...out[1] }, { at: T0 + 3000, kind: 'xmsg', dir: 'out', peer: 'Doodee' });
   assert.ok(!JSON.stringify(out).includes('hi there'));
+});
+
+test('a quoted <cross-session-message> tag is not a cross-session message', () => {
+  const peerName = (to) => (to === 'other-session-id' ? 'Doodee' : null);
+  const tag = '<cross-session-message from="x" session="other-session-id">';
+  // a Telegram prompt quoting the tag: still the prompt
+  const p = recordEntries(user(1, `<channel source="telegram">look at ${tag} parsing</channel>`, { origin: { kind: 'channel' } }), { main: true, peerName });
+  assert.deepEqual(p.map((e) => e.kind), ['user']);
+  assert.ok(p[0].text.includes('look at'));
+  // a typed prompt that starts with the tag (human origin) stays a prompt
+  assert.deepEqual(recordEntries(user(2, tag + ' what is this?', { origin: { kind: 'human' } }), { main: true, peerName }).map((e) => e.kind), ['user']);
+  // a task notification carrying a report about the detector: filtered as before, no fake xmsg
+  assert.deepEqual(recordEntries(user(3, '<task-notification>report: ' + tag + '</task-notification>', { origin: { kind: 'task-notification' } }), { main: true, peerName }), []);
+  // a sub-agent's task prompt quoting the tag mid-text: nothing
+  assert.deepEqual(recordEntries(user(4, 'Fix the detector for ' + tag), { main: false, peerName }), []);
+  // the tag at the start but naming no live session: a plain prompt
+  assert.deepEqual(recordEntries(user(5, '<cross-session-message from="nobody">hi</cross-session-message>'), { main: true, peerName }).map((e) => e.kind), ['user']);
 });
 
 test('agentTranscript: main, plain and workflow sub-agents, and nothing outside the root', () => {
