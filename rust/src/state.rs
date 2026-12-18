@@ -198,12 +198,14 @@ fn drop_pending(s: &mut Session, label: &str) {
     }
 }
 
-fn set_activity(a: &mut Agent, station: &str, summary: &str, tool: &str, ts: f64) {
-    if a.station != station || a.summary != summary {
+/// `summary` is `None` for an event without one: JS compares `a.summary !== undefined`, which is
+/// always a change (a repeated tool_start without a summary moves `since`), then stores `''`.
+fn set_activity(a: &mut Agent, station: &str, summary: Option<&str>, tool: &str, ts: f64) {
+    if a.station != station || summary != Some(a.summary.as_str()) {
         a.since = JsNum(ts);
     }
     a.station = station.into();
-    a.summary = summary.into();
+    a.summary = summary.unwrap_or("").into();
     a.tool = tool.into();
 }
 
@@ -319,20 +321,20 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         "session" => {
             s.ended = false;
             a.status = "idle".into();
-            set_activity(&mut a, "coffee", "", "", ts);
+            set_activity(&mut a, "coffee", Some(""), "", ts);
         }
         "prompt" => {
             let src = ev.source.as_deref().filter(|x| !x.is_empty()).unwrap_or("terminal");
             s.mail = Some(obj(&[("at", jnum(ts)), ("source", Value::String(src.into()))]));
             a.status = "working".into();
             a.waiting = false;
-            set_activity(&mut a, "console", "", "", ts);
+            set_activity(&mut a, "console", Some(""), "", ts);
         }
         "think" => {
             if a.status != "done" {
                 a.status = "working".into();
                 a.waiting = false;
-                set_activity(&mut a, "console", "", "", ts);
+                set_activity(&mut a, "console", Some(""), "", ts);
             }
         }
         "tool_start" => {
@@ -340,7 +342,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                 a.status = "working".into();
                 a.waiting = false;
                 let st = ev.station.as_deref().filter(|x| !x.is_empty()).unwrap_or("console");
-                set_activity(&mut a, st, ev_summary, ev_tool, ts);
+                set_activity(&mut a, st, ev.summary.as_deref(), ev_tool, ts);
                 set_extra(&mut a, "toolAt", jnum(ts));
                 if !ev_tool.is_empty() {
                     let n = a.tools.get(ev_tool).map(|n| n.0).filter(|n| *n != 0.0 && !n.is_nan()).unwrap_or(0.0);
@@ -396,7 +398,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                 a.waiting = true;
                 let summary = if ev_summary.is_empty() { a.summary.clone() } else { ev_summary.into() };
                 let tool = if ev_tool.is_empty() { a.tool.clone() } else { ev_tool.into() };
-                set_activity(&mut a, "waiting", &summary, &tool, ts);
+                set_activity(&mut a, "waiting", Some(&summary), &tool, ts);
             }
         }
         "agent_start" => {
@@ -421,27 +423,27 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                     a.batch = b.into();
                 }
             }
-            set_activity(&mut a, "console", "", "", ts);
+            set_activity(&mut a, "console", Some(""), "", ts);
         }
         "agent_stop" => {
             a.status = "done".into();
             a.waiting = false;
             a.ended_at = Some(JsNum(ts));
-            set_activity(&mut a, "console", "", "", ts);
+            set_activity(&mut a, "console", Some(""), "", ts);
         }
         "stop" => {
             a.status = "idle".into();
             a.waiting = false;
-            set_activity(&mut a, "coffee", "", "", ts);
+            set_activity(&mut a, "coffee", Some(""), "", ts);
         }
         "compact" => {
             a.status = "working".into();
-            set_activity(&mut a, "recycle", ev_summary, "", ts);
+            set_activity(&mut a, "recycle", Some(ev_summary), "", ts);
         }
         "session_end" => {
             s.ended = true;
             a.status = "idle".into();
-            set_activity(&mut a, "coffee", "", "", ts);
+            set_activity(&mut a, "coffee", Some(""), "", ts);
             put_back(s, &a);
             for o in s.agents.values_mut() {
                 if o.id != "main" && o.status != "done" {
