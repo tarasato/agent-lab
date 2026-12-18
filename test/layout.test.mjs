@@ -106,17 +106,27 @@ test('T1-T3 routes avoid benches, sofas and the rocket pad / bin, and end on tar
 
 test('tierFor / nextTier: grow at once, shrink after 30 s only when the far benches are empty', () => {
   assert.deepEqual([0, 8, 9, 18, 19, 40, 41, 60, 99].map(tierFor), [0, 0, 1, 1, 2, 2, 3, 3, 3]);
-  assert.deepEqual(nextTier(0, 9, 7, null, 0), { tier: 1, lowSinceMs: null });
-  assert.deepEqual(nextTier(0, 30, 7, null, 0), { tier: 2, lowSinceMs: null }, 'jumps straight to the needed tier');
+  assert.equal(nextTier(0, 9, 7, null, 0).tier, 1);
+  assert.equal(nextTier(0, 30, 7, null, 0).tier, 2, 'jumps straight to the needed tier');
   assert.equal(nextTier(3, 500, 59, null, 0).tier, MAX_TIER, 'never above MAX_TIER');
+  assert.equal(nextTier(0, 3, 2, null, 0).tier, 0, 'never below T0');
   let r = nextTier(2, 5, 3, null, 1000);
-  assert.deepEqual(r, { tier: 2, lowSinceMs: 1000 });
+  assert.deepEqual([r.tier, r.lowSinceMs], [2, [1000, 1000, null, null]]);
   r = nextTier(2, 5, 3, r.lowSinceMs, 1000 + SHRINK_AFTER_MS - 1);
   assert.equal(r.tier, 2);
   r = nextTier(2, 5, 3, r.lowSinceMs, 1000 + SHRINK_AFTER_MS);
-  assert.deepEqual(r, { tier: 1, lowSinceMs: null }, 'one tier at a time');
-  assert.deepEqual(nextTier(2, 5, 25, 1000, 99999), { tier: 2, lowSinceMs: null }, 'a used far bench blocks the shrink');
-  assert.deepEqual(nextTier(1, 12, 3, 1000, 99999), { tier: 1, lowSinceMs: null }, 'demand above the lower capacity blocks it');
+  assert.equal(r.tier, 1, 'one tier at a time');
+  r = nextTier(1, 5, 3, r.lowSinceMs, 1000 + SHRINK_AFTER_MS + 900);
+  assert.equal(r.tier, 0, 'the next tier down follows once the crew has fit it for 30 s too');
+  // the T0 streak only starts when the far benches are empty
+  let q = nextTier(2, 5, 12, null, 0);
+  assert.deepEqual(q.lowSinceMs, [null, 0, null, null]);
+  q = nextTier(2, 5, 3, q.lowSinceMs, 20000);
+  assert.deepEqual(q.lowSinceMs, [20000, 0, null, null]);
+  q = nextTier(1, 5, 3, q.lowSinceMs, 31000);
+  assert.equal(q.tier, 1, 'T0 has only fit for 11 s');
+  assert.equal(nextTier(2, 5, 25, [0, 0, null, null], 99999).tier, 2, 'a used far bench blocks the shrink');
+  assert.equal(nextTier(1, 12, 3, [0, null, null, null], 99999).tier, 1, 'demand above the lower capacity blocks it');
 });
 
 test('queueSpot: distinct spots, never left of minX', () => {
