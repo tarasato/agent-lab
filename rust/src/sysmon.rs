@@ -194,8 +194,7 @@ impl Sampler {
             json!({"total": jn(cpu.total), "cores": cpu.cores.iter().map(|x| jn(*x)).collect::<Vec<_>>()}),
         );
         if self.linux {
-            let cores = cur.cpus.iter().filter(|c| c.id.strip_prefix("cpu").is_some_and(all_digits)).count();
-            out.insert("cores".into(), json!(cores));
+            out.insert("cores".into(), json!(host_cores()));
             let load = parse_loadavg(&read(&pr.join("loadavg")).unwrap_or_default());
             out.insert("load".into(), load.map(|l| json!([jn(l[0]), jn(l[1]), jn(l[2])])).unwrap_or(Value::Null));
             out.insert("mem".into(), parse_meminfo(&read(&pr.join("meminfo")).unwrap_or_default()).to_value());
@@ -219,7 +218,7 @@ impl Sampler {
             out.insert("nproc".into(), json!(cur.procs.len()));
         } else {
             // Node fallback order: ... gpu, procs, nproc, uptime
-            out.insert("cores".into(), json!(os::ncpu()));
+            out.insert("cores".into(), json!(host_cores()));
             out.insert("load".into(), os::loadavg().map(|l| json!(l.map(jn))).unwrap_or(Value::Null));
             let (total, free) = os::mem();
             out.insert(
@@ -349,6 +348,22 @@ pub fn claude_ancestor(pid: i64, proc_root: &std::path::Path) -> i64 {
         cur = st.ppid;
     }
     0
+}
+
+/// `os.cpus().length`: the host's CPU count, never the `--proc-root` fixture (Node reads the real
+/// system there too). On Linux libuv counts the `cpuN` lines of /proc/stat; elsewhere (or when
+/// /proc/stat is unreadable) the count comes from `available_parallelism`.
+pub fn host_cores() -> usize {
+    if cfg!(target_os = "linux") {
+        if let Some(t) = read(Path::new("/proc/stat")) {
+            let n =
+                parse_proc_stat(&t).cpus.iter().filter(|c| c.id.strip_prefix("cpu").is_some_and(all_digits)).count();
+            if n > 0 {
+                return n;
+            }
+        }
+    }
+    os::ncpu()
 }
 
 /// The `os` module fallback for platforms without a readable procfs.

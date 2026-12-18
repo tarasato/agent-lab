@@ -127,7 +127,8 @@ fn sampler_on_fixture_proc_and_sys() {
         ["t", "platform", "cpu", "cores", "load", "mem", "net", "disk", "gpu", "uptime", "procs", "nproc"]
     );
     assert_eq!(d["cpu"]["total"], json!(66.7));
-    assert_eq!(d["cores"], json!(2));
+    // os.cpus().length of the host, not of the fixture (Node reads the real system there too)
+    assert_eq!(d["cores"], json!(agent_lab::sysmon::host_cores()));
     assert_eq!(d["load"], json!([1, 0.5, 0.25]));
     assert_eq!(d["mem"]["used"], json!(600 * 1024));
     assert_eq!(d["gpu"], json!([{"name": "card0", "busy": 42, "vramUsed": null, "vramTotal": null}]));
@@ -149,7 +150,10 @@ fn sampler_on_fixture_proc_and_sys() {
         assert!(!text.contains(bad), "no command lines or titles leave the server: {bad}");
     }
     assert!(
-        text.starts_with(r#"{"t":2000,"platform":"linux","cpu":{"total":66.7,"cores":[75,50]},"cores":2,"#),
+        text.starts_with(&format!(
+            r#"{{"t":2000,"platform":"linux","cpu":{{"total":66.7,"cores":[75,50]}},"cores":{},"#,
+            agent_lab::sysmon::host_cores()
+        )),
         "{text}"
     );
     assert_eq!(claude_ancestor(202, &proc_), 100);
@@ -185,7 +189,7 @@ fn sampler_degrades_on_other_platforms() {
     assert_eq!(d["platform"], "darwin");
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     assert_eq!(d["cpu"]["cores"].as_array().unwrap().len(), n);
-    assert_eq!(d["cores"], json!(n));
+    assert_eq!(d["cores"], json!(agent_lab::sysmon::host_cores()));
     assert!(d["mem"]["total"].as_f64().unwrap() > 0.0);
     assert_eq!(json!([d["procs"], d["gpu"], d["net"], d["disk"]]), json!([[], [], null, null]));
     let keys: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
