@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
@@ -17,7 +18,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_SCENARIOS = ['default', 'swarm'];
 
 export function parseArgs(argv) {
-  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false };
+  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = Number(argv[++i]);
@@ -27,15 +28,40 @@ export function parseArgs(argv) {
     else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
     else if (a === '--projects-root') o.projectsRoot = argv[++i];
     else if (a === '--quiet') o.quiet = true;
+    else if (a === '--dev') o.dev = true;
     else if (a === '--help' || a === '-h') o.help = true;
   }
   return o;
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs']);
 const MAX_SESSIONS = 12;
 const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
+
+/** Dev mode: versions of what the browser loads — css (hot-swapped) and everything else (reload). */
+export function assetVersions(root = ROOT) {
+  const css = crypto.createHash('sha1'), js = crypto.createHash('sha1');
+  const files = [];
+  const walk = (dir) => {
+    let list = [];
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of list) {
+      if (d.name.startsWith('.')) continue;
+      const f = path.join(dir, d.name);
+      if (d.isDirectory()) walk(f); else files.push(f);
+    }
+  };
+  walk(path.join(root, 'public'));
+  for (const s of SHARED) files.push(path.join(root, s));
+  files.sort();
+  for (const f of files) {
+    let buf; try { buf = fs.readFileSync(f); } catch { continue; }
+    const h = /\.css$/i.test(f) ? css : js;
+    h.update(path.relative(root, f)); h.update('\0'); h.update(buf);
+  }
+  return { css: css.digest('hex').slice(0, 12), js: js.digest('hex').slice(0, 12) };
+}
 
 export function createLabServer(opts) {
   const state = createState();
@@ -46,6 +72,9 @@ export function createLabServer(opts) {
   const modes = [];
   if (opts.demo) modes.push('demo'); else modes.push('hooks');
   if (opts.tail) modes.push('tail');
+  const boot = crypto.randomBytes(6).toString('hex'); // changes on every server start: browsers spot a restart
+  let assets = opts.dev ? assetVersions() : null;
+  const hello = () => ({ state: snapshot(state), serverNow: Date.now(), modes, boot, dev: !!opts.dev, assets });
 
   function pruneSessions() {
     const list = Object.values(state.sessions).sort((a, b) => b.lastAt - a.lastAt);
@@ -62,6 +91,7 @@ export function createLabServer(opts) {
     }
     pruneSessions();
     if (!out.length) return;
+    if (opts.onChange) opts.onChange();
     const data = `event: ev\ndata: ${JSON.stringify(out)}\n\n`;
     for (const res of clients) res.write(data);
   }
@@ -119,7 +149,8 @@ export function createLabServer(opts) {
 
     if (url.pathname === '/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ state: snapshot(state), serverNow: Date.now(), modes })}\n\n`);
+      if (opts.dev) res.write('retry: 700\n\n'); // dev restarts: reconnect quickly
+      res.write(`event: snapshot\ndata: ${JSON.stringify(hello())}\n\n`);
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;
@@ -127,7 +158,7 @@ export function createLabServer(opts) {
 
     if (url.pathname === '/api/state') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ state: snapshot(state), serverNow: Date.now(), modes }));
+      return res.end(JSON.stringify(hello()));
     }
 
     let rel = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -218,7 +249,30 @@ export function createLabServer(opts) {
   const stoppers = [];
 
   return {
-    server, state, publish, modes, sweep, sync, backfill, transcripts,
+    server, state, publish, modes, sweep, sync, backfill, transcripts, boot,
+    /** Dev mode: what the next server process needs to carry on (kept in the supervisor's memory). */
+    handoff() { return { state: snapshot(state), transcripts: [...transcripts] }; },
+    /** Dev mode: pick up where the previous server process stopped. Returns true when restored. */
+    restore(h) {
+      if (!h || !h.state || typeof h.state.sessions !== 'object' || !Array.isArray(h.state.feed)) return false;
+      state.sessions = h.state.sessions; state.feed = h.state.feed; state.seq = Number(h.state.seq) || 0;
+      const root = path.resolve(opts.projectsRoot).toLowerCase();
+      for (const [sid, p] of Array.isArray(h.transcripts) ? h.transcripts : []) {
+        if (typeof sid === 'string' && typeof p === 'string' && path.resolve(p).toLowerCase().startsWith(root)) transcripts.set(sid, path.resolve(p));
+      }
+      pruneSessions();
+      return true;
+    },
+    /** Dev mode: browser files changed — tell open pages (css → hot swap, anything else → reload). */
+    assetsChanged() {
+      if (!opts.dev) return null;
+      const next = assetVersions();
+      if (assets && next.css === assets.css && next.js === assets.js) return assets;
+      assets = next;
+      const data = `event: assets\ndata: ${JSON.stringify(assets)}\n\n`;
+      for (const r of clients) r.write(data);
+      return assets;
+    },
     listen() {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -260,10 +314,25 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm]] [--tail [project-folder]] [--projects-root dir]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm]] [--tail [project-folder]] [--projects-root dir] [--dev]');
     return;
   }
+  // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
+  const ipc = opts.dev && typeof process.send === 'function';
+  let handoffTimer = null;
+  const sendHandoff = (cb) => { try { process.send({ type: 'handoff', handoff: lab.handoff() }, cb); } catch { if (cb) cb(); } };
+  if (ipc) opts.onChange = () => { if (!handoffTimer) handoffTimer = setTimeout(() => { handoffTimer = null; sendHandoff(); }, 2000); };
   const lab = createLabServer(opts);
+  if (ipc) {
+    const h = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 1500);
+      process.on('message', function first(m) { if (m && m.type === 'restore') { clearTimeout(t); process.off('message', first); resolve(m.handoff); } });
+      process.send({ type: 'hello' });
+    });
+    if (lab.restore(h) && !opts.quiet) console.log(`[dev] restored ${Object.keys(lab.state.sessions).length} session(s) from the previous server`);
+    process.on('message', (m) => { if (m && m.type === 'assets') lab.assetsChanged(); });
+    process.on('disconnect', () => process.exit(0)); // supervisor gone: do not linger on the port
+  }
   await lab.listen();
   const project = lab.startSources();
   console.log(`Agent Lab running: http://localhost:${opts.port}  (mode: ${lab.modes.join(' + ')}${project ? ', project ' + project : ''})`);
@@ -271,7 +340,10 @@ async function main() {
     console.log('LAN mode: viewable from other devices at ' + lanAddresses().map((a) => `http://${a}:${opts.port}`).join(' , '));
     console.log('(hook posts are still accepted from this machine only)');
   }
-  const bye = async () => { await lab.close(); process.exit(0); };
+  const bye = async () => {
+    if (ipc) { clearTimeout(handoffTimer); await new Promise((r) => sendHandoff(r)); }
+    await lab.close(); process.exit(0);
+  };
   process.on('SIGINT', bye);
   process.on('SIGTERM', bye);
 }

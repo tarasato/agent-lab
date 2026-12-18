@@ -3,6 +3,7 @@ import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
 import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
+import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -119,28 +120,98 @@ window.addEventListener('resize', resize);
 if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(view.parentElement.parentElement);
 
 // ------------------------------------------------------------ data
+// Server restarts: each server process has its own `boot` id. When a restarted server comes back
+// empty (it could not rebuild the lab) we keep showing the last lab, dimmed, under "rebuilding"
+// until the new server has seen a session (or STALE_MAX_MS passes) — never a blank lab.
+const STALE_MAX_MS = 60 * 1000;
+let boot = null;
+let pending = null;          // fresh server state collected while the stale lab is still shown
+let staleSince = 0;
+let assets = null;           // dev mode: { css, js } versions of the browser files
+const sessionCount = (st) => Object.keys((st && st.sessions) || {}).length;
+function adopt(next) {
+  // keep the walking crew when the same agents are still there (dev restart with state handed over)
+  const keep = [...actors.keys()].every((k) => { const i = k.indexOf('/'); const ses = next.sessions[k.slice(0, i)]; return ses && ses.agents[k.slice(i + 1)]; })
+    && doorQueue.every((k) => { const i = k.indexOf('/'); const ses = next.sessions[k.slice(0, i)]; return ses && ses.agents[k.slice(i + 1)]; });
+  state = next; state.lastFeed = null;
+  pending = null;
+  if (!keep) { actors.clear(); doorQueue = []; }
+  renderPanel(true);
+}
 function connect() {
   const es = new EventSource('/stream');
   es.addEventListener('snapshot', (e) => {
     const d = JSON.parse(e.data);
-    state = d.state; state.lastFeed = null;
+    const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state) });
+    boot = d.boot || null;
     modes = d.modes || [];
     clockOffset = d.serverNow - Date.now();
-    actors.clear();
     connected = true;
-    renderPanel(true);
+    if (d.dev && d.assets) onAssets(d.assets);
+    if (stale) { pending = d.state; staleSince = Date.now(); renderPanel(true); }
+    else adopt(d.state);
   });
   es.addEventListener('ev', (e) => {
+    const target = pending || state;
     for (const ev of JSON.parse(e.data)) {
-      applyEvent(state, ev);
-      if (ev.type === 'agent_start') burstAtDoor();
+      applyEvent(target, ev);
+      if (ev.type === 'agent_start' && !pending) burstAtDoor();
     }
-    const ids = Object.values(state.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
-    for (const id of ids) delete state.sessions[id];
+    const ids = Object.values(target.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
+    for (const id of ids) delete target.sessions[id];
+    if (pending && sessionCount(pending)) { adopt(pending); return; }
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
+  es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
   es.onerror = () => { connected = false; renderPanel(true); };
   es.onopen = () => { connected = true; };
+}
+setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS) adopt(pending); }, 1000);
+
+// ------------------------------------------------------------ dev mode: live reload (npm run dev)
+const UI_KEY = 'agentlab.dev.ui';
+const RELOAD_KEY = 'agentlab.dev.reloadAt';
+let assetTimer = null;
+function onAssets(next) {
+  const prev = assets;
+  assets = next;
+  const act = assetAction(prev, next);
+  if (act === 'none') return;
+  clearTimeout(assetTimer); // a burst of saves → one action
+  assetTimer = setTimeout(() => (act === 'css' ? swapStyles(next.css) : devReload()), 120);
+}
+function swapStyles(v) {
+  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
+    const u = new URL(l.href, location.href); u.searchParams.set('v', v); l.href = u.pathname + u.search;
+  }
+  setTimeout(resize, 50);
+}
+function devReload() {
+  let last = 0;
+  try { last = Number(sessionStorage.getItem(RELOAD_KEY)) || 0; } catch { /* ignore */ }
+  const t = Date.now();
+  if (!reloadAllowed(last, t)) { clearTimeout(assetTimer); assetTimer = setTimeout(devReload, 2000 - (t - last)); return; }
+  try {
+    sessionStorage.setItem(RELOAD_KEY, String(t));
+    sessionStorage.setItem(UI_KEY, encodeUiState({
+      focus: focusChoice, guide: !$('guide').hidden, closedGroups: [...closedGroups], expandedAgents: [...expandedAgents],
+      showAllDone: [...showAllDone], expanded: [...expanded], allExpanded, scroll: document.querySelector('aside').scrollTop,
+    }, t));
+  } catch { /* private mode: reload anyway */ }
+  location.reload();
+}
+function restoreUi() {
+  let ui = null;
+  try { ui = decodeUiState(sessionStorage.getItem(UI_KEY), Date.now()); sessionStorage.removeItem(UI_KEY); } catch { /* ignore */ }
+  if (!ui) return;
+  focusChoice = ui.focus;
+  ui.closedGroups.forEach((k) => closedGroups.add(k));
+  ui.expandedAgents.forEach((k) => expandedAgents.add(k));
+  ui.showAllDone.forEach((k) => showAllDone.add(k));
+  ui.expanded.forEach((n) => expanded.add(n));
+  allExpanded = ui.allExpanded;
+  if (ui.guide) $('guide').hidden = false;
+  if (ui.scroll) { const aside = document.querySelector('aside'); let n = 0; const go = () => { aside.scrollTop = ui.scroll; if (aside.scrollTop < ui.scroll && ++n < 20) setTimeout(go, 100); }; setTimeout(go, 100); }
 }
 
 function focusId() {
@@ -869,8 +940,11 @@ function renderPanel(force) {
   $('agents-h').textContent = T.agents;
   $('feed-h').textContent = T.feed;
   $('session-l').textContent = T.session;
-  $('conn').textContent = connected ? T.connected : T.disconnected;
-  $('conn').className = 'pill ' + (connected ? 'ok' : 'bad');
+  $('conn').textContent = !connected ? T.disconnected : pending ? T.rebuilding : T.connected;
+  $('conn').className = 'pill ' + (!connected ? 'bad' : pending ? 'warn' : 'ok');
+  const banner = !connected ? T.reconnecting : pending ? T.rebuildingLong : '';
+  $('conn-banner').textContent = banner; $('conn-banner').hidden = !banner;
+  $('main').classList.toggle('stale', !connected || !!pending);
   $('mode').textContent = modes.map((m) => T.modes[m] || m).join(' + ');
 
   // sessions
@@ -1019,6 +1093,7 @@ $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('gu
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('guide').hidden = true; });
 
 try { if (localStorage.getItem('agentlab.logHidden') === '1') setLogHidden(true); } catch { /* ignore */ }
+restoreUi();
 resize();
 connect();
 requestAnimationFrame(frame);
