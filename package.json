@@ -9,6 +9,7 @@
     "start": "node server.mjs",
     "demo": "node server.mjs --demo",
     "demo:swarm": "node server.mjs --demo=swarm",
+    "demo:world": "node server.mjs --demo=world",
     "tail": "node server.mjs --tail",
     "lan": "node server.mjs --lan",
     "dev": "node scripts/dev.mjs",

@@ -66,6 +66,7 @@ li.more:hover { border-color: var(--cyan); color: var(--text); }
 #guide-list b { color: #fff; }
 #guide-list li.section { display: block; padding: 12px 0 4px; color: #ffd6f6; font-weight: 700; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; border-bottom: 1px solid rgba(255,79,216,.35); }
 #guide-list p { margin: 2px 0; color: #c3cbe8; font-size: 13px; }
+#guide-list li.privacy { display: block; color: #c3cbe8; font-size: 13px; padding: 6px 0; }
 .tools { font-size: 11px; color: var(--dim); margin-top: 3px; line-height: 1.9; }
 .tools code { background: #1c2644; color: #b9c4ea; padding: 1px 5px; border-radius: 4px; font-size: 11px; white-space: nowrap; }
 .note { font-size: 11px; color: var(--dim); margin: 8px 0 0; }

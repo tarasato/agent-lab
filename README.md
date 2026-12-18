@@ -1,86 +1,73 @@
 # Agent Lab
 
-A real-time pixel-art laboratory that shows what **Claude Code** and its **sub-agents** are doing right now.
+A real-time pixel-art **world** that shows what **Claude Code**, its **sub-agents** and every running **session** are doing right now. Each session is a country: a floating island with a blended sci-fi + magic city on it. There is one look (no theme switch).
 
-![Agent Lab demo](docs/screens/agent-lab-demo.gif)
-
-| | |
-|---|---|
-| ![message arrives](docs/screens/desktop-mail-drop.png) | ![reading the message](docs/screens/desktop-mail-read.png) |
-| ![team at work](docs/screens/desktop-team-working.png) | ![talking](docs/screens/desktop-talking.png) |
-| ![tube send](docs/screens/desktop-tube-send.png) | ![tube stuck](docs/screens/desktop-tube-stuck.png) |
-| ![coffee corner](docs/screens/desktop-coffee-sofa.png) | ![guide](docs/screens/desktop-guide.png) |
-| ![waiting for approval](docs/screens/desktop-waiting-approval.png) | ![phone](docs/screens/phone.png) |
-
-All screenshots in `docs/screens/` come from demo mode (synthetic data).
+Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate the world view; run `npm run demo:world` to see it live.
 
 ## What you see
 
-- **Lab Head** = the main agent: a young scientist with thick silver hair, chemical safety goggles (pushed up on the head during coffee breaks and while reading), white coat and clipboard. Works at the chemistry bench in the middle of the room and walks to the station that matches the current activity.
-- **Researchers** = sub-agents. Each walks in through the door, picks up the task (clipboard) from the Lab Head, works at a free bench under a name tag (the task description, type underneath), reports back and walks out when done.
+- **Countries.** One country (floating island) per Claude Code session, up to 12, shelf-packed into one world with sea between the coasts (aiming at 16:9). A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over an island, to fly there.
+- **The Archmage** = the main agent of a session: lab coat in the phase colour and a pointed hat. Thinks at the citadel in the middle of the city and walks to the district that matches the current activity.
+- **Sub-agents** are summoned through the guild-hall portal, get their scroll (task), work in the district for what they are doing (or at a holo-desk in their house) and report back before they vanish. Visors / goggles, coat = phase colour.
+- **Repo districts.** The home repo (the head's working folder) is the city core. Every other repo the crew touches (Read / Edit / Write / Glob / Grep paths, `cd` in Bash, the hook `cwd`) gets a district south of the core, signed `folder · branch` (max 6 per country, 8 remembered). An agent working in one walks there with its station icon over its head. Plain repos, submodules and worktrees are recognised; a detached HEAD shows its short sha.
+- **Messengers.** A message between agents flies as an airship courier with a glowing scroll: from the sender to its harbour, over the sea, to the other country's harbour and its Archmage (a cross-session message or a hand-back from another session). Inside one country it is a runner. At most 12 fly at once; message bodies are never shown.
+- **Sleeping countries.** A session that ended, or has been quiet for 10 minutes with nobody working, goes to sleep: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel.
+- **Thought log.** Tap an agent: its card has a *Thoughts* button and the side panel (a third tab on a phone) shows what it thought, said and did, newest first. More loads as you scroll; new entries glow at the top. Encrypted thinking shows as "(thinking encrypted)". It is **local-only** — see Privacy.
 
-| Claude Code activity | In the lab |
+| Claude Code activity | District |
 |---|---|
-| New user message (UserPromptSubmit, Telegram channel message) | A capsule drops down the pneumatic tube with a "Ding!" and a source icon (paper plane = Telegram, `>` = terminal); the Lab Head walks over and reads it. The text is never shown. |
-| Thinking / planning / other tools | Chemistry bench: mixing reagents, Bunsen burner on |
-| Read / Grep / Glob | Microscope |
-| Edit / Write | Computer |
-| Bash | Bubbling flask |
-| Tests / builds (`npm test`, `pytest`, `cargo test`, …) | Centrifuge: green light = pass, black smoke = fail |
-| Push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `firebase deploy`, `supabase functions deploy`, `docker push`, … full list in the Guide or `ROCKET_TRIGGERS` in `lib/mapping.mjs`) | Mini rocket: lift-off = success, tilt + smoke = fail |
-| WebSearch / WebFetch | Satellite dish |
-| MCP tools / external services | Pneumatic tube: capsule whooshes up = call, drops back + green light = reply, stuck + red light = failed |
-| Agent / Task (launch a sub-agent) | Glowing door, hand-over of the clipboard |
-| SendMessage / a sub-agent reporting back | The two walk to each other and talk ("New task" / "Report" — never the content) |
-| Waiting for approval (permission) | Raised hand + yellow "!" |
-| Idle / turn done | Sits on the sofa in the coffee corner |
-| Context compaction | Sweeping into the recycling bin |
+| New owner message (UserPromptSubmit, Telegram channel message) | City gate + herald post: a capsule drops with a "Ding!" and a source icon (paper plane = Telegram, `>` = terminal); the Archmage walks over and reads it. The text is never shown. |
+| Thinking / planning / other tools, compaction | Citadel (Archmage holo-tower) + recycling mana well |
+| Read / Grep / Glob | Arcane archive |
+| Edit / Write | Rune forge with holo screens |
+| Bash | Alchemy lab |
+| Tests / builds (`npm test`, `pytest`, `cargo test`, …) | Test arena: green beam = pass, black smoke = fail |
+| Push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `supabase functions deploy`, … full list in the Guide or `ROCKET_TRIGGERS` in `lib/mapping.mjs`) | Skyport: the airship lifts off = success, tilts and smokes = fail |
+| WebSearch / WebFetch | Observatory (holo dish + star rune circle) |
+| MCP tools / external services | Teleport hub: capsules zip up the tube, green / red light = reply / failed |
+| Agent / Task, sub-agent reports | Guild hall: summoned through the portal, report back there before they vanish |
+| SendMessage / hand-back | Messenger (runner or airship courier) — "New task" / "Report", never the content |
+| Waiting for approval (permission) | Raised hand + yellow beacon, wherever the agent stands |
+| Idle / turn done | Potion café terrace |
 
-The **Guide** button (top right) explains every symbol with a mini pixel icon. It is generated from the same tables the renderer uses, so it never drifts.
+- **Workflow-aware:** every workflow run gets its own **quarter** east of the core; its phases (Build / Review / Fix / Verify …) are the **streets**, each with a `PHASE · done/total` plaque. Every sub-agent has a house (lit = working, dark with a green check = done). Bursts of same-type sub-agents form a *squad* quarter; everyone else lives in the *Commons*.
+- **The herald board** (top left) shows the focused country's status line (`folder · branch` / model / context / limits / cost …, plus a row per repo of the country: `folder · branch`, home first) and the agent count. Click it to fold it to one line.
+- **The city mirrors the status line** (`lib/ambience.mjs`, per country): context use → fog and dim lanterns, usage limits → obelisk runes amber / red, cost → coins in the treasury vault, effort → holo rings around the tower, session length → sky tint, compaction → cleaning golems, a busy crew → ley-line pulses along the roads.
+- The **Guide** (the notice board on every plaza) explains every district, landmark and ambience sign with a mini pixel icon, plus what the page can and cannot show (Privacy). It is generated from the same tables the renderer uses, so it never drifts.
 
-The side panel shows the crew, elapsed time per agent, tool counts, tokens (when available from transcripts), a live event log and a session picker. The whole app fits the browser window; only the side panel scrolls. Hide / show the panel with its **Hide ▶** button or the **L** key (remembered); the lab then takes the full width. Long event-log entries are cut to one line — click one to expand it (click again or ▲ to collapse), or use **Expand all / Collapse all**.
+### Controls (no header)
 
-### The big wall monitor = your status line
+The page has no header bar: the world takes the whole window. The controls live in the scene:
 
-The wall monitor shows the same fields, in the same order, as a Claude Code status line:
-`folder · branch` / `model (effort)` / `ctx ▓▓░░ % (used/size)` / `5h % ↻ time · 7d % ↻ day` / `$cost · duration · +added/-removed`, plus a bottom row `Agents: 2 working · 1 idle · 3 total` (Lab Head + unfinished sub-agents).
+- **Landmarks on every plaza:** the arcane server-rack tower opens **btop** (B), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The rack's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
+- **Holo-compass** (top left, 44 px targets): the same three controls from any camera position.
+- Keyboard / screen-reader users get visually hidden buttons (`#btop-btn`, `#guide-btn`, `#log-toggle`, `#log-show`) that show up when focused. Keys: **B**, **L**, Escape; in the world **F** follow, **0** / Home overview, `+` `−` zoom.
+- **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
+- The side panel shows the crew, elapsed time, tool counts, tokens, a live event log and the thought log. Long event-log entries are cut to one line — click one to expand it, or use **Expand all / Collapse all**.
 
-- By default Agent Lab derives what it can: folder, branch and model (from the transcript), context use (≈ estimate), duration (≈) and lines changed (counted from Edit / Write). Values only Claude Code knows (effort, 5h / 7d limits, cost) show as `—`.
-- For exact values, wrap your existing statusLine command with `scripts/statusline-tee.mjs`. Your terminal status line stays exactly the same; the same JSON is also posted to Agent Lab on this machine:
-  ```json
-  "statusLine": { "type": "command", "command": "node /path/to/agent-lab/scripts/statusline-tee.mjs -- <your existing statusLine command>" }
-  ```
-  The server keeps only the fields it shows and reduces paths to the last folder name.
+### Status line data
 
-### The room mirrors the status line
+By default Agent Lab derives what it can: folder, branch and model (from the transcript), context use (≈ estimate), duration (≈) and lines changed. Values only Claude Code knows (effort, 5h / 7d limits, cost) show as `—`. For exact values, wrap your existing statusLine command with `scripts/statusline-tee.mjs`; your terminal status line stays the same and the JSON is also posted to Agent Lab on this machine:
 
-The status corner under the AGENT LAB sign and the room itself follow the same values (`lib/ambience.mjs`, all explained in the **Guide**):
+```json
+"statusLine": { "type": "command", "command": "node /path/to/agent-lab/scripts/statusline-tee.mjs -- <your existing statusLine command>" }
+```
 
-| Status line | In the room |
-|---|---|
-| context % | coolant tank level (green / amber ≥ 50 % / red ≥ 80 %); from 60 % a haze rises over the floor and the lamps dim |
-| 5h / 7d limits | two power gauges (left 5h, right 7d); the beacon glows amber ≥ 50 %, spins red ≥ 80 % |
-| cost | coins in the jar, two per doubling ($1 → 2 … $63 → full) |
-| effort (+ fast) | reactor core: dim at low, white-hot at max; fast mode spins the rings faster |
-| duration | sky in the windows: day < 1 h, dusk 1–3 h, night ≥ 3 h |
-| compaction | cleaning robots sweep the floor (one per compacting agent, head or sub-agent, at most 3) |
-| busy crew | light pulses along the wall pipe, more and faster with 1–8 working agents, in the colours of the active workflow phases (Build / Review / Fix …) |
-
-Without status line data, the gauges, jar and reactor stay dark (standby); context and duration fall back to the lab's estimates.
+The server keeps only the fields it shows and reduces paths to the last folder name.
 
 ### Btop: this machine, and what the crew runs on it
 
-A **server rack** stands against the west wall. Its little screen shows this machine's CPU history; each process the crew started (a Bash tool run such as `npm test`, `flutter test`, a dev server) lights one rack unit in the agent's colour, or in its workflow phase colour, blinking faster the more CPU it uses. The agent gets a chip such as `⚗ node 98%` under it (`⚗` = a test run).
+The arcane server-rack tower on each plaza shows this machine's CPU on its LEDs; each process the crew started (a Bash tool run such as `npm test`, a dev server) is tied to the agent that started it, with a chip such as `⚗ node 98%` under the agent (`⚗` = a test run).
 
-Press **B** (or the **Btop** button, remembered) for a btop-style monitor on the big screen:
+Press **B** (or tap the rack / the compass) for a btop-style monitor over the world (the world keeps moving underneath):
 
 - **cpu**: total meter + history graph, every core, load average, uptime
 - **mem**: used / available, swap, GPU busy % and VRAM (AMD `gpu_busy_percent`, `mem_info_vram_used/total`; no GPU row when the files are missing)
 - **net** (up / down) and **disk** (read / write) per second with graphs
 - **agents**: the processes the crew started, grouped by workflow phase (e.g. `Build · impl:A2  ⚗ node +3  180%`)
-- **proc**: top processes by CPU with **name and CPU% only**. Claude Code itself (cyan), its tool runs (magenta), dev tools / test runners outside it (`node`, `flutter`, `dart`, `chromium`, … amber) are highlighted and tagged with the agent and phase that started them.
+- **proc**: top processes by CPU with **name and CPU% only**, Claude Code and its tool runs highlighted and tagged with the agent and phase that started them.
 
-How it works: the server reads `/proc` and `/sys` (read-only, no dependencies) about once a second, **only while a browser is connected**, and streams `sys` events over the same SSE connection. Process command lines never leave the server: only the first word of the kernel process name (`node-MainThread` → `node`, `npm test` → `npm`) and numbers are sent. A Bash tool run is a direct child of the Claude Code process; it is tied to the agent whose Bash call started at that moment (the hook fires just before the shell starts), and parallel agents that start commands together are told apart by the command head the lab already shows (`npm test`, `flutter analyze`). The hook posts its parent pid so each session is matched to its own Claude Code process. On macOS / Windows only CPU and memory are shown.
+How it works: the server reads `/proc` and `/sys` (read-only, no dependencies) about once a second, **only while a browser is connected**, and streams `sys` events over the same SSE connection. Process command lines never leave the server: only the first word of the kernel process name and numbers are sent. On macOS / Windows only CPU and memory are shown.
 
 ## Run
 
@@ -89,7 +76,8 @@ Node.js 18+, no dependencies to install.
 ```bash
 npm start          # receive hook events → http://localhost:6767
 npm run demo       # demo: replays a synthetic session in a loop, no hooks needed
-npm run demo:swarm # demo of a big workflow: ~30 researchers in phases, the lab grows and shrinks back
+npm run demo:swarm # demo of a big workflow: ~30 sub-agents in phases, a quarter per run, streets per phase
+npm run demo:world # demo of three countries: one asleep, messages across the sea
 npm run tail       # read the latest project's transcripts (read-only), no hooks needed
 node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
 node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
@@ -103,7 +91,7 @@ Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-
 
 Reads `~/.claude/projects/<project>/<session>.jsonl`, `<session>/subagents/agent-*.jsonl` and workflow sub-agents in `<session>/subagents/workflows/wf_*/agent-*.jsonl` (+ `.meta.json`) **read-only**, for sessions active in the last 30 minutes. Limitation: transcripts have no "waiting for approval" event, so the raised hand needs hooks.
 
-### When does a researcher leave? (workflow runs, restarts)
+### When does a sub-agent leave? (workflow runs, restarts)
 
 Sub-agent status is also read from the files Claude Code keeps (read-only), in every mode:
 
@@ -112,31 +100,22 @@ Sub-agent status is also read from the files Claude Code keeps (read-only), in e
 - **Transcript end**: the last record of a finished sub-agent is a tool result with `toolEndsTurn: true` (StructuredOutput / SubagentHandback); plain sub-agents may also end with an `end_turn` reply.
 - Still: a sub-agent whose transcript has not grown for 15–20 minutes is closed.
 
-Agents that are already finished when the lab first sees them never walk in. **After a server restart** (hooks only, or hooks + tail) the lab rebuilds the sessions whose main transcript changed in the last 30 minutes (up to 12): the Lab Head plus every sub-agent that is still running, so it no longer shows just an idle head until the next hook. **In hook mode** the server checks the journals of the sessions it knows every 5 s (incremental reads, a few small files), so workflow sub-agents appear and leave even if `SubagentStart` / `SubagentStop` hooks never come for them.
+Agents that are already finished when the world first sees them never appear. **After a server restart** (hooks only, or hooks + tail) the server rebuilds the sessions whose main transcript changed in the last 30 minutes (up to 12 countries): the head plus every sub-agent that is still running, so it no longer shows just an idle head until the next hook. **In hook mode** the server checks the journals of the sessions it knows every 5 s (incremental reads, a few small files), so workflow sub-agents appear and leave even if `SubagentStart` / `SubagentStop` hooks never come for them.
 
 `npm start` stays hooks-only on purpose: adding tail to it would count every tool call twice (once from the hook, once from the transcript). Use `--tail` when hooks are not installed.
 
-### Big teams
+### Big teams, many sessions
 
-The lab grows with the crew. Up to 8 researchers it is the classic room; with more it grows to 18, 40 and 60 benches (new bays to the east, new rows and sofas to the south, always 16:9). Growing happens at once: the camera zooms out, the new wing fades in, its lamps flicker on and the benches drop into place. When the crew has fit a smaller room for 30 s (and nobody sits in the far wing) the camera zooms back in; nobody is moved to another bench.
-
-- **Door queue:** arrivals come through the door one at a time (350 ms apart). Agents still waiting outside, or more than the 60 benches, show as `+N queued` at the door and on the wall monitor.
-- **Hand-over:** at most 3 newcomers meet the Lab Head at once; the rest walk straight to their bench with the clipboard while the head gives a "New task" batch briefing. The same cap applies to reports on the way out.
-- **Phases:** workflow sub-agents carry their phase name (e.g. Implement / Review / Fix / Verify). Each phase works in its own bay with a coloured stripe on the benches and a plaque such as `IMPLEMENT · 6/12`; a phase board on the east wall lists the phases with done / total, and the side panel groups the crew by phase (collapsible, compact rows above 12 agents). Bursts of 3+ ordinary sub-agents of one type launched within 3 s share a bay the same way.
-- **Labels:** in a crowded or zoomed-out lab, name tags get shorter (or disappear, except for agents that wait for approval or just failed) and only important speech bubbles stay.
+- **Scale:** up to 12 countries × 120 agents each. Building the whole world for 12 swarm-sized sessions takes a few milliseconds (a test keeps it under 50 ms).
+- **Drawing:** each country's static city (island, roads, lots, buildings, houses) is drawn once into its own offscreen canvas, at most 2048 px a side (a bigger city is drawn scaled down), and rebuilt only when that country's layout or repo list changes. Each frame draws only the countries, buildings and agents inside the camera view.
+- **Off screen:** countries outside the view update their crowd 4 times a second instead of every frame; sleeping countries do no path-finding at all. Path-finding (A*) runs per country on its own small grid with reused buffers, never across the world.
+- **Messengers** are capped at 12 in flight (older ones are skipped).
+- **Labels:** each country picks its own label detail (`labelPolicy`): name tags get shorter, or disappear when zoomed out, except for agents that wait for approval or just failed.
 - Workflow meta is read from `~/.claude/projects/<project>/<session>/subagents/workflows/wf_<run>/agent-<id>.meta.json` (`description`, `agentType`, `workflowPhase`), next to the plain `<session>/subagents/agent-<id>.meta.json`. Only the short task description, agent type and phase name are shown, through the same redaction as everything else.
-
-![swarm: phases](docs/screens/desktop-swarm-phases.png)
-
-| | |
-|---|---|
-| ![wing reveal](docs/screens/desktop-wing-reveal.png) | ![door queue](docs/screens/desktop-door-queue.png) |
-| ![coffee on several sofas](docs/screens/desktop-coffee-big.png) | ![panel groups](docs/screens/desktop-panel-groups.png) |
-| ![back to the classic room](docs/screens/desktop-shrink.png) | ![phone](docs/screens/phone-swarm.png) |
 
 ### Dev mode: auto restart + live reload
 
-For working on Agent Lab itself (e.g. an AI editing the lab while you watch):
+For working on Agent Lab itself (e.g. an AI editing Agent Lab while you watch):
 
 ```bash
 npm run dev            # like npm start, plus auto restart + live reload
@@ -148,54 +127,19 @@ npm run dev -- --port 6831 --tail   # any server option passes through
 
 | You save | What happens |
 |---|---|
-| `server.mjs`, `lib/**`, `hooks/**` | the server restarts; the lab state (sessions, agents, workflow phases / groups, the event log) is handed to the new server **in memory over IPC** — never written to disk — so open pages carry on where they were |
+| `server.mjs`, `lib/**`, `hooks/**` | the server restarts; the state (sessions, countries, repos, links, agents, workflow phases / groups, the event log) is handed to the new server **in memory over IPC** — never written to disk — so open pages carry on where they were |
 | `public/*.css` | open pages swap the stylesheet in place (no reload) |
-| `public/**` (other), shared `lib/*.mjs` | open pages reload and keep the UI state: focused session, panel hidden / shown, guide open, collapsed phase groups, expanded rows, panel scroll |
+| `public/**` (other), shared `lib/*.mjs` | open pages reload and keep the UI state: focused session, panel hidden / shown, guide open, collapsed phase groups, expanded rows, panel scroll, the world camera (position, zoom, manual / auto) |
 | tests, docs, `*.md`, editor temp / swap files | nothing |
 
 With `--tail` the transcript read positions go along with the state, so the new server carries on from where the old one stopped (no backlog replayed on top, nothing counted twice). The demo (`dev:demo`, `dev:swarm`) is not handed over: it simply starts its scenario again.
 
 - Saves are debounced (150 ms quiet, at most 1 s) into one batch → one restart and/or one reload; pages also reload at most once per 2 s. A formatter or `git checkout` touching many files gives one reload, not a storm.
-- If the new server crashes (syntax error, port in use) the supervisor prints the error and waits for the next save — no restart loop. The last handed-over state is kept, so fixing the error brings the lab back as it was.
+- If the new server crashes (syntax error, port in use) the supervisor prints the error and waits for the next save — no restart loop. The last handed-over state is kept, so fixing the error brings the world back as it was.
 - Ctrl+C stops both. If the supervisor dies, the server exits too (it does not hold the port).
 - Pure logic (change classification, debounce, crash policy, reload gating, UI-state encoding) lives in `lib/live.mjs` with tests in `test/live.test.mjs`.
 
-**Server restarts in every mode.** Each server process sends a `boot` id with its snapshot. When the page reconnects to a *restarted* server that came back empty (nothing to backfill from recent transcripts yet, or a dev crash), it does not blank the lab: it keeps the last known lab on screen, dimmed, with a *Rebuilding* pill and banner, until the new server has seen a session again (or 60 s pass). While the connection is down the lab shows *Reconnecting to the lab server…*. `npm start` itself is unchanged (no watching, no restarts); its snapshot only gains the `boot` field.
-
-## City theme
-
-A second look for the same data: a floating sci-fi / magic **city** where the head (the *Archmage*) and its sub-agents live and work. Switch with the **Theme** button in the header, the Lab / City switch in the Guide, or the **T** key (remembered; `?theme=city` / `?theme=lab` in the URL also works). The Lab stays the default.
-
-![city: small team](docs/screens/city-small-team.png)
-
-| Activity | District |
-|---|---|
-| Read / Grep / Glob | Arcane library (books circle the spire) |
-| Edit / Write | Forge workshop (sparks, holo screen) |
-| Bash | Alchemy tower (the giant flask bubbles) |
-| Tests / builds | Proving grounds: green beam = pass, black smoke = fail |
-| Push / deploy / publish | Skyport: the airship lifts off = success, tilts and smokes = fail |
-| WebSearch / WebFetch | Observatory (the dome opens, the telescope beams at the sky) |
-| MCP tools | Teleport hub: capsules zip up the tubes, green / red light = reply / failed |
-| Agent / Task, sub-agent reports | Guild hall: sub-agents are summoned through its portal (with their scroll = task) and report back there before they vanish |
-| New owner message | City gate + herald post: a capsule drops with a "Ding!"; the Archmage walks over and reads it (content never shown) |
-| Thinking / other tools, compaction | Citadel (crystal tower) + recycling well |
-| Idle / turn done | Tavern terrace |
-| Waiting for approval | Raised hand + yellow beacon, wherever the agent stands |
-
-- **Workflow-aware:** every workflow run gets its own **quarter** east of the core; its phases (Build / Review / Fix / Verify …) are the **streets**, each with a `PHASE · done/total` plaque and the phase colour on the banner, the roofs and a ring under each resident's feet. Every sub-agent has a house (lit = working, dark with a green check = done) and thinks at home at a small holo-desk; labels such as `impl:A2` are the name tags. Bursts of same-type sub-agents form a *squad* quarter; everyone else lives in the *Commons*.
-- **Interaction:** drag to pan, mouse wheel / pinch / `+` `−` to zoom, **0** (or *Overview*) for the whole city, click or tap an agent, house or building for an info card (only what the side panel already shows), **F** (or *Follow*) to follow an agent, or click an agent in the side panel to fly there. Hovering highlights; the minimap (bottom right) jumps on click. The herald board (top left) is the status line + agent count + phases; click it to fold it to one line.
-- **Touch / phone:** nothing needs a keyboard or hover. Every key has a button (**T** → *Theme* in the header or the Lab / City switch in the Guide; `+` `−` *Overview* in the toolbar; **F** / Escape → *Follow* / *Close* on the info card). One finger pans, two fingers pinch-zoom, a tap opens the info card, and a **long-press** on an agent, house or building shows its tooltip (name, status, activity — what a mouse sees on hover) without selecting it. On a phone the city takes every pixel above the bottom sheet (it follows `--stage-h`; opening / closing the sheet resizes it). Unlike the lab it is not held to 16:9: in portrait the auto camera comes closer to the crowd and *Overview* shows the whole width. The info card shrinks to a slim strip.
-- **Btop:** **B** (or *Btop*) covers either theme with the system monitor; the city keeps walking underneath and its toolbar / card / gestures step aside until btop is closed.
-- **Ambience is Lab-only.** The status-line ambience (coolant tank, gauges, coin jar, reactor, sky, cleaning robots, pipe pulses) belongs to the lab room and is not drawn in the city: the city has no room for those props, and the same numbers are already on its herald board (context, limits, cost, effort, duration, agents, phases). The City guide therefore lists no environment section.
-- **Dev mode:** `public/city.js`, `public/city-art.js` and `lib/city.mjs` are watched like the rest (`lib/city.mjs` is served to the browser, so a save restarts the server *and* reloads open pages); a reload keeps the city camera (position, zoom, manual / auto) along with the other UI state.
-- **Scale:** the camera frames the action for a small team and the whole city for a crowd (tested with 60 sub-agents at 60 fps). The static city is drawn once and cached; each frame only the visible part is drawn at 1 world pixel per buffer pixel, off-screen agents and buildings are skipped.
-- Everything is drawn in code like the lab (no image assets). Logic that needs no browser (districts, quarters, the A* walk grid, the camera, hit-testing) lives in `lib/city.mjs` with unit tests; the Guide is generated from the same tables (`buildCityLegend`).
-
-| | |
-|---|---|
-| ![city: workflow swarm](docs/screens/city-swarm.png) | ![city: info card](docs/screens/city-info-card.png) |
-| ![city: 60 sub-agents](docs/screens/city-swarm-60.png) | ![city: phone](docs/screens/city-phone.png) |
+**Server restarts in every mode.** Each server process sends a `boot` id with its snapshot. When the page reconnects to a *restarted* server that came back empty (nothing to backfill from recent transcripts yet, or a dev crash), it does not blank the world: it keeps the last known world on screen, dimmed, with a *Rebuilding* pill and banner, until the new server has seen a session again (or 60 s pass). While the connection is down the page shows *Reconnecting to the Agent Lab server…* and the rack beacon blinks red. `npm start` itself is unchanged (no watching, no restarts); its snapshot only gains the `boot` field.
 
 ## Install the hooks (live view of every event)
 
@@ -229,32 +173,40 @@ $s.Save()
 
 - Nothing leaves the machine: the server listens on `127.0.0.1` only (unless `--lan`) and makes no outbound calls.
 - `POST /hook` and `POST /statusline` are accepted only from this machine and refused for browser requests (an `Origin` header or a non-JSON content type), so other web pages cannot inject events.
-- Tool inputs are reduced to short summaries: file name (no path), the first word(s) of a command (e.g. `git push`), the host of a URL, the MCP tool name. Prompts and messages are never shown — only where they came from (Telegram / terminal).
+- **No message text on the live stream, in the event log, cards or tooltips.** Tool inputs are reduced to short summaries: file name (no path), the first word(s) of a command (e.g. `git push`), the host of a URL, the MCP tool name. Prompts and messages are never shown there — only where they came from (Telegram / terminal).
+- **The thought log is the only place message text appears, and it is local-only.** `GET /api/agent/<sid>/<aid>/thoughts` reads the transcript on demand (at most 2 MB scanned, 64 KB per answer, 5 requests / s), answers only a loopback socket on an allowed host (LAN devices get 403 even with `--lan`), sends `Cache-Control: no-store` and no CORS headers, and every text passes through redaction and a 2000-character cap. It is never put on the SSE stream, in snapshots, in the dev hand-over or in the state; system reminders and meta records are dropped.
+- **Repos:** repo events carry only the folder name, the branch and a hashed key (`sha1(root)`, 12 hex). Absolute paths stay in server memory; the hook's file paths are used for the lookup and never stored in events.
+- **Cross-session messages** carry session ids / names only (who sent to whom, and when), never the body.
 - Everything passes through the redaction filter (`lib/redact.mjs`): `sk-…` `eyJ…` (JWT) `sb_…` `sbp_…` `ghp_…` `github_pat_…` `xox…` `AKIA…` `AIza…` `password=` `token=` `api_key=` `Authorization: Bearer …`, credentials in URLs, private keys and long key-like strings. Redaction runs inside the hook (raw input never leaves the hook process) and again in the server.
 - Tail mode opens transcripts read-only and never writes under `~/.claude`.
-- Mind screenshots you share: sub-agent task names and file names can reveal what you are working on.
+- Mind screenshots you share: country names, repo folders / branches, sub-agent task names and file names can reveal what you are working on.
 
 ## Layout
 
 ```
-server.mjs                  HTTP + SSE (no dependencies): hook / tail / demo modes
+server.mjs                  HTTP + SSE (no dependencies): hook / tail / demo modes, the thought-log route
 hooks/agent-lab-hook.mjs    Claude Code hook → posts event summaries to the server
 lib/mapping.mjs             events → stations / animations, tool-input summaries, trigger tables
 lib/redact.mjs              secret redaction
-lib/state.mjs               reducer shared by the server and the browser
+lib/state.mjs               reducer shared by the server and the browser (sessions, countries, repos, links)
 lib/transcript.mjs          transcript JSONL reader (tail mode)
-lib/statusline.mjs          wall monitor content (status line + agent count) and the phase board rows
-lib/layout.mjs              world tiers, benches, sofas, walking lanes / routes, door queue, camera, label detail
-lib/groups.mjs              groups of researchers (workflow phase / burst of parallel spawns)
-lib/city.mjs                city theme: districts, workflow quarters, A* walk grid, camera, hit-testing
+lib/statusline.mjs          herald board content (status line, repo rows, agent count, phases)
+lib/world.mjs               countries (order, colours, flags, sleeping), shelf packing, harbours
+lib/city.mjs                one country's city: districts, repo districts, quarters, A* walk grid, camera, hit-testing
+lib/repos.mjs               repo / submodule / worktree + branch lookup (server only, cached)
+lib/xsession.mjs            cross-session messages: session index, resolver, incremental scanner (server only)
+lib/thoughts.mjs            the local-only thought log reader (server only)
+lib/layout.mjs              label detail (labelPolicy) and older layout helpers
+lib/groups.mjs              groups of sub-agents (workflow phase / burst of parallel spawns)
 lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
 lib/workflow.mjs            sub-agent liveness from files: workflow journal / run status / transcript end, restart backfill
-lib/ambience.mjs            status line → room ambience (tank, gauges, coin jar, reactor, sky, robots, pipe pulses)
+lib/ambience.mjs            status line → city ambience (fog, runes, vault, rings, sky, golems, ley lines)
 lib/legend.mjs              Guide data (built from the mapping tables)
-lib/demo.mjs                synthetic demo sessions (classic and swarm)
-public/                     web page: pixel art drawn in code (no image assets); city.js + city-art.js = the City theme
+lib/demo.mjs                synthetic demo sessions (classic, swarm, world)
+public/                     web page: pixel art drawn in code (no image assets); city.js = the world renderer,
+                            city-art.js + art.js = the art, thoughts.js = the thought-log panel, i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks
-scripts/statusline-tee.mjs  (optional) forward the status line JSON to the wall monitor
+scripts/statusline-tee.mjs  (optional) forward the status line JSON to the herald board
 test/                       unit tests
 ```
 
@@ -262,6 +214,6 @@ test/                       unit tests
 
 ## ภาษาไทย (สรุป)
 
-Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · แก้โค้ดแล็บเอง: `npm run dev` (เซิร์ฟเวอร์รีสตาร์ตเอง + หน้าเว็บรีโหลดเอง โดยสถานะแล็บและ UI ไม่หาย) · นักวิจัยของ workflow ที่จบแล้ว (มี `result` ใน journal / run จบ / transcript จบ) เดินออกเอง · restart server แล้วสร้าง sub-agent ที่ยังทำงานอยู่กลับมาจากไฟล์ · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
+Agent Lab แสดงการทำงานของ Claude Code เป็นโลกพิกเซลอาร์ตแบบสด: หนึ่ง session = หนึ่งประเทศ (เกาะลอยฟ้า สูงสุด 12 ประเทศ) · Archmage = เอเจนต์หลัก, sub-agent ทำงานในย่านตามเครื่องมือที่ใช้ · repo อื่นที่แตะ = ย่าน `folder · branch` · ข้อความข้าม session = เรือเหาะส่งสาร (ไม่แสดงเนื้อหา) · session ที่จบ / เงียบ 10 นาที = ประเทศหลับ · แตะเอเจนต์เพื่อดู thought log (อ่านได้เฉพาะเครื่องนี้ (localhost) ซ่อนความลับก่อนแสดง ไม่ส่งผ่าน LAN หรือ live stream) · รัน `npm start` (hook) / `npm run demo` / `npm run demo:world` / `npm run tail` แล้วเปิด http://localhost:6767 · แก้โค้ดเอง: `npm run dev` · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง · event / feed / การ์ด / tooltip ไม่มีเนื้อหาข้อความ · repo ส่งแค่ชื่อโฟลเดอร์ + branch + key ที่ hash แล้ว
 
 License: MIT

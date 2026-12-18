@@ -153,10 +153,10 @@ test('guide: every ambience effect has an entry with text, source and levels', (
   assert.deepEqual(env.map((e) => e.id), ['env-ctx', 'env-limits', 'env-cost', 'env-reactor', 'env-sky', 'env-clean', 'env-hum']);
   for (const e of env) {
     assert.ok(e.tools.length && e.triggers.length, e.id);
-    const [name, meaning] = I18N.en.legend[e.id];
+    const [name, meaning] = I18N.en.city.legend[e.id]; // the guide shows the city wording
     assert.ok(name && meaning, e.id);
   }
-  assert.ok(I18N.en.guide.env && I18N.en.guide.source && I18N.en.guide.levels);
+  assert.ok(I18N.en.city.env && I18N.en.guide.source && I18N.en.guide.levels);
   assert.deepEqual(env.find((e) => e.id === 'env-reactor').triggers, Object.keys(EFFORT_LEVELS));
 });
 
