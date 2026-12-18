@@ -228,3 +228,18 @@ test('server sync(): country from the transcript folder + names, scanner finds a
     assert.ok(!JSON.stringify(lab.state).includes('/home/me'), 'no paths in the state');
   } finally { await lab.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('reducer: same-session inbound peer → talk report for a sub-agent, never overwrites the SendMessage talk', () => {
+  const { st } = world();
+  // hook first: the sub-agent's SendMessage to main → talk report + link
+  applyEvent(st, sanitizeEvent({ ts: T0 + 10, sid: SA, aid: SUB, type: 'tool_start', tool: 'SendMessage', toolUseId: 'toolu_9', talkTo: 'main', talkKind: 'report' }));
+  assert.equal(st.sessions[SA].talk.kind, 'report');
+  const at = st.sessions[SA].talk.at;
+  // then the scanner reads the main transcript's peer record (not a hand-back)
+  applyEvent(st, { ts: T0 + 2000, sid: SA, aid: SUB, type: 'xmsg', k: 'in:u7', toSid: SA, toAid: 'main', kind: 'send' });
+  assert.deepEqual({ ...st.sessions[SA].talk }, { from: SUB, to: 'main', kind: 'report', at });
+  // no hook (tail mode): the peer record alone → report, not chat
+  const w = world();
+  applyEvent(w.st, { ts: T0 + 3000, sid: SA, aid: SUB, type: 'xmsg', k: 'in:u8', toSid: SA, toAid: 'main', kind: 'send' });
+  assert.equal(w.st.sessions[SA].talk.kind, 'report');
+});
