@@ -59,10 +59,33 @@ function landmarkAct(act) {
 }
 // btop covers the canvas (the world is inactive): the holo-compass drawn on top still works
 // (only presses that began on the btop view: the world's own tap that just opened btop is not one)
-let btopPress = false;
-view.addEventListener('pointerdown', (e) => { btopPress = btopOn && !!world.compassAtEvent(e); });
-view.addEventListener('pointerup', (e) => { if (btopOn && btopPress) { const act = world.compassAtEvent(e); if (act) landmarkAct(act); } btopPress = false; });
-view.addEventListener('pointermove', (e) => { if (btopOn) view.style.cursor = world.compassAtEvent(e) ? 'pointer' : ''; });
+// Its glyphs explain themselves like in the world: a tooltip on mouse hover, a long-press on touch
+// (the lifting finger is then not a tap).
+let btopPress = null, btopHover = '';
+const compassTip = (act) => (act && T.city.actTips && T.city.actTips[act]) || '';
+view.addEventListener('pointerdown', (e) => {
+  const act = btopOn ? world.compassAtEvent(e) : null;
+  btopPress = act ? { act, x: e.clientX, y: e.clientY, long: false, timer: null } : null;
+  if (btopPress && e.pointerType !== 'mouse') {
+    const pr = btopPress;
+    pr.timer = setTimeout(() => { if (btopPress === pr) { pr.long = true; showTip(compassTip(pr.act), pr.x, pr.y); } }, LONG_PRESS_MS);
+  }
+});
+view.addEventListener('pointerup', (e) => {
+  const pr = btopPress; btopPress = null;
+  if (!pr) return;
+  clearTimeout(pr.timer);
+  if (btopOn && !pr.long && world.compassAtEvent(e) === pr.act) landmarkAct(pr.act);
+});
+view.addEventListener('pointercancel', () => { if (btopPress) clearTimeout(btopPress.timer); btopPress = null; });
+view.addEventListener('pointermove', (e) => {
+  if (btopPress && longPress({ x: btopPress.x, y: btopPress.y, t: 0 }, { x: e.clientX, y: e.clientY, t: 0 }, { slop: TAP_SLOP }) === 'cancel') { clearTimeout(btopPress.timer); btopPress = null; }
+  if (!btopOn || e.pointerType !== 'mouse') return;
+  const act = world.compassAtEvent(e) || '';
+  view.style.cursor = act ? 'pointer' : '';
+  if (act !== btopHover) { btopHover = act; if (act) showTip(compassTip(act), e.clientX, e.clientY); else hideTip(); }
+});
+view.addEventListener('pointerleave', () => { if (btopOn && btopHover) { btopHover = ''; hideTip(); } });
 
 const phoneMQ = window.matchMedia(`(max-width: ${PHONE_MAX_W}px)`);
 const THOUGHTS_SHEET = 0.6; // phone: the thought log tab opens the sheet to 60 % of the screen
