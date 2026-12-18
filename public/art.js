@@ -39,31 +39,157 @@ export function hash(str) {
   return h >>> 0;
 }
 
-// ---------------------------------------------------------------- room
 
-export function drawRoom(t, info) {
-  // wall
+// ---------------------------------------------------------------- room
+// The room is split into a static layer (rendered once into an offscreen canvas and blitted
+// every frame) and a light dynamic layer (flicker, LEDs, clock, door, stars, light rays).
+
+let staticLayer = null;
+
+/** Deterministic pseudo-random 0..1 from integers (for textures that never change). */
+function rnd(a, b = 0) {
+  let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function buildStatic() {
+  const cv = (typeof OffscreenCanvas !== 'undefined') ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
+  const prev = ctx;
+  ctx = cv.getContext('2d');
+  // wall panels with rivets and a faint texture
   r(0, 0, W, FLOOR_Y, PAL.wall);
-  for (let x = 0; x < W; x += 32) { r(x, 0, 1, FLOOR_Y, PAL.wallLine); r(x + 1, 0, 30, FLOOR_Y, PAL.wallPanel); r(x + 2, 2, 28, FLOOR_Y - 6, PAL.wall); }
-  r(0, FLOOR_Y - 4, W, 4, PAL.trim);
-  // neon strip
-  const flick = 0.85 + 0.15 * Math.sin(t * 7) * (Math.sin(t * 0.7) > 0.95 ? 1 : 0.1);
-  ctx.globalAlpha = flick; r(0, 3, W, 1, PAL.cyan); ctx.globalAlpha = 1;
-  glow(W / 2, 3, 120, PAL.cyan, 0.08);
-  // floor
+  for (let x = 0; x < W; x += 32) {
+    r(x, 0, 1, FLOOR_Y, PAL.wallLine); r(x + 1, 0, 30, FLOOR_Y, PAL.wallPanel); r(x + 2, 2, 28, FLOOR_Y - 6, PAL.wall);
+    for (const yy of [5, FLOOR_Y - 9]) { px(x + 4, yy, '#2a3557'); px(x + 28, yy, '#2a3557'); }
+  }
+  for (let i = 0; i < 260; i++) { const x = Math.floor(rnd(i, 1) * W), y = Math.floor(rnd(i, 2) * (FLOOR_Y - 6)); px(x, y, rnd(i, 3) < 0.5 ? '#141b2f' : '#10162a'); }
+  r(0, FLOOR_Y - 4, W, 4, PAL.trim); r(0, FLOOR_Y - 4, W, 1, '#2d3960');
+  // ceiling lamps (housings; the light cones are dynamic)
+  for (const lx of [70, 192, 314]) { r(lx - 8, 0, 16, 3, PAL.metalD); r(lx - 6, 3, 12, 1, '#fff8d8'); }
+  // pipes along the wall + valves
+  r(0, 56, W, 3, '#3b4566'); r(0, 56, W, 1, '#56628c'); r(0, 58, W, 1, '#262e48');
+  for (let x = 14; x < W; x += 46) { r(x, 55, 3, 5, '#56628c'); }
+  for (const vx of [96, 252]) { r(vx, 6, 3, 50, '#3b4566'); r(vx, 6, 1, 50, '#56628c'); r(vx - 2, 30, 7, 3, '#7a3040'); px(vx + 1, 29, PAL.red); }
+  // drooping cables from the monitor
+  ctx.strokeStyle = '#0a0d18'; ctx.lineWidth = 1;
+  for (const [x0, x1, sag] of [[140, 118, 8], [244, 262, 6], [150, 175, 4]]) { ctx.beginPath(); ctx.moveTo(x0, 48); ctx.quadraticCurveTo((x0 + x1) / 2, 48 + sag * 2, x1, 54); ctx.stroke(); }
+  // shelves with labelled bottles
+  drawShelvesStatic(40, 14, 0); drawShelvesStatic(258, 14, 1);
+  // whiteboard with formulas
+  drawWhiteboard(346, 8);
+  drawPoster(320, 14);
+  // fire extinguisher + safety signs
+  r(31, 40, 5, 14, '#b3202e'); r(32, 41, 1, 12, '#e0485a'); r(31, 38, 4, 2, PAL.dark); r(35, 38, 2, 1, PAL.dark); r(30, 54, 7, 1, PAL.metalD);
+  r(29, 32, 9, 5, '#b3202e'); px(33, 34, '#ffffff'); // extinguisher sign
+  r(348, 40, 10, 9, '#11823b'); r(352, 41, 2, 2, '#ffffff'); r(351, 43, 4, 1, '#ffffff'); for (let i = 0; i < 3; i++) px(350 + i * 2, 46, '#9be7ff'); // safety shower
+  r(361, 40, 10, 9, '#11823b'); r(364, 43, 4, 2, '#ffffff'); px(363, 42, '#9be7ff'); px(368, 42, '#9be7ff'); // eye wash
+  r(374, 40, 8, 9, '#f2c230'); ctx.fillStyle = PAL.dark; ctx.beginPath(); ctx.moveTo(378, 41); ctx.lineTo(381, 47); ctx.lineTo(375, 47); ctx.closePath(); ctx.fill(); px(378, 44, '#f2c230'); // hazard
+  // floor tiles with wear + grout
   for (let y = FLOOR_Y; y < H; y += 12) for (let x = 0; x < W; x += 12) {
     r(x, y, 12, 12, ((x + y) / 12) % 2 ? PAL.floorA : PAL.floorB);
+    if (rnd(x, y) < 0.35) px(x + 2 + Math.floor(rnd(y, x) * 8), y + 3 + Math.floor(rnd(x + 1, y) * 7), '#232b4a');
   }
   for (let y = FLOOR_Y; y < H; y += 12) r(0, y, W, 1, PAL.floorLine);
-  // floor glow pools
-  glow(192, 120, 70, PAL.cyan, 0.07);
-  glow(348, 96, 40, PAL.magenta, 0.06);
+  for (let x = 0; x < W; x += 12) r(x, FLOOR_Y, 1, H - FLOOR_Y, 'rgba(10,14,28,0.35)');
+  // shadow under the wall trim
+  r(0, FLOOR_Y, W, 3, 'rgba(0,0,0,0.25)');
+  // hazard stripes in front of the risky stations
+  hazard(238, 85, 92, 2); hazard(338, 106, 28, 2);
+  // plants
+  plant(30, 96); plant(378, 178);
+  ctx = prev;
+  return cv;
+}
 
+function hazard(x, y, w, h) {
+  for (let i = 0; i < w; i++) r(x + i, y, 1, h, Math.floor((i + y) / 3) % 2 ? '#f2c230' : '#1a1a1a');
+}
+
+function plant(x, y) {
+  r(x - 4, y - 6, 8, 6, '#7a4d2b'); r(x - 5, y - 7, 10, 2, '#8f5d36'); r(x - 4, y, 8, 1, 'rgba(0,0,0,0.35)');
+  const leaves = [[-1, -14, 2, 8], [-5, -12, 3, 5], [3, -13, 3, 6], [-3, -17, 2, 4], [1, -16, 2, 4], [-7, -10, 3, 3], [5, -10, 3, 3]];
+  leaves.forEach(([dx, dy, w, h], i) => r(x + dx, y + dy, w, h, i % 2 ? '#3f9b4c' : '#5cc56a'));
+  px(x - 1, y - 15, '#8be39a');
+}
+
+function drawShelvesStatic(x, y, side) {
+  const cols = [PAL.cyan, PAL.magenta, PAL.lime, PAL.amber, PAL.violet, PAL.red];
+  for (let row = 0; row < 2; row++) {
+    const sy = y + row * 18;
+    r(x, sy + 12, 56, 2, PAL.metalD); r(x, sy + 12, 56, 1, '#7280a8'); r(x, sy + 14, 56, 1, PAL.dark);
+    r(x + 2, sy + 14, 1, 3, PAL.metalD); r(x + 53, sy + 14, 1, 3, PAL.metalD);
+    for (let i = 0; i < 6; i++) {
+      const c = cols[(i + row * 2 + side * 3) % 6];
+      const jx = x + 3 + i * 9;
+      const kind = (i + row + side) % 3; // 0 bottle, 1 jar, 2 flask
+      if (kind === 0) {
+        const h = 9 + ((i * 7 + row * 3) % 3);
+        r(jx, sy + 12 - h, 6, h, '#1f2a44'); r(jx + 1, sy + 12 - h + 3, 4, h - 3, hexA(c, 0.8));
+        r(jx + 2, sy + 12 - h - 2, 2, 2, '#1f2a44'); r(jx + 2, sy + 12 - h - 3, 2, 1, PAL.metalL);
+        r(jx + 1, sy + 7 - Math.floor(h / 3), 4, 3, '#e9e4d4'); px(jx + 2, sy + 8 - Math.floor(h / 3), '#555'); px(jx + 3, sy + 8 - Math.floor(h / 3), '#555');
+      } else if (kind === 1) {
+        r(jx, sy + 5, 7, 7, '#1f2a44'); r(jx + 1, sy + 7, 5, 5, hexA(c, 0.75)); r(jx, sy + 4, 7, 1, PAL.metal);
+        r(jx + 1, sy + 8, 5, 2, '#e9e4d4'); px(jx + 2, sy + 9, '#555');
+      } else {
+        r(jx + 2, sy + 3, 2, 4, '#a9c4dd'); r(jx + 1, sy + 7, 4, 1, '#a9c4dd'); r(jx, sy + 8, 6, 4, hexA(c, 0.85));
+      }
+      if (i === 4 && row === 1) { r(jx + 1, sy + 3, 3, 3, '#f2c230'); px(jx + 2, sy + 4, PAL.dark); } // hazard diamond label
+      px(jx + 1, sy + 6, 'rgba(255,255,255,0.55)'); // glass highlight
+    }
+  }
+}
+
+function drawWhiteboard(x, y) {
+  r(x - 1, y - 1, 38, 30, PAL.metalD); r(x, y, 36, 28, '#e8eef4'); r(x, y + 28, 36, 2, PAL.metal);
+  // benzene ring
+  ctx.strokeStyle = '#2b4fb8'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let i = 0; i <= 6; i++) { const a = Math.PI / 6 + (i * Math.PI) / 3; const px0 = x + 8 + Math.cos(a) * 5, py0 = y + 9 + Math.sin(a) * 5; if (i) ctx.lineTo(px0, py0); else ctx.moveTo(px0, py0); }
+  ctx.stroke();
+  ctx.beginPath(); ctx.arc(x + 8, y + 9, 2.5, 0, Math.PI * 2); ctx.stroke();
+  // scribbled formulas and an arrow
+  const ink = ['#c0392b', '#2b4fb8', '#1e8449'];
+  for (let i = 0; i < 4; i++) { r(x + 16, y + 4 + i * 4, 6 + ((i * 5) % 9), 1, ink[i % 3]); r(x + 16 + 8 + ((i * 5) % 9), y + 4 + i * 4, 2, 1, ink[(i + 1) % 3]); }
+  r(x + 4, y + 20, 12, 1, '#1e8449'); px(x + 15, y + 19, '#1e8449'); px(x + 15, y + 21, '#1e8449');
+  r(x + 18, y + 20, 10, 1, '#c0392b'); r(x + 18, y + 22, 7, 1, '#c0392b');
+  // markers on the tray
+  r(x + 4, y + 28, 4, 1, '#c0392b'); r(x + 10, y + 28, 4, 1, '#2b4fb8');
+}
+
+export function drawRoom(t, info) {
+  if (!staticLayer) staticLayer = buildStatic();
+  ctx.drawImage(staticLayer, 0, 0);
+  // neon strip with an occasional flicker
+  const flick = 0.85 + 0.15 * Math.sin(t * 7) * (Math.sin(t * 0.7) > 0.95 ? 1 : 0.1);
+  ctx.globalAlpha = flick; r(0, 3, W, 1, PAL.cyan); ctx.globalAlpha = 1;
+  // light cones from the ceiling lamps
+  for (const lx of [70, 192, 314]) {
+    const g = ctx.createLinearGradient(0, 4, 0, 150);
+    g.addColorStop(0, 'rgba(255,248,216,0.10)'); g.addColorStop(1, 'rgba(255,248,216,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(lx - 6, 4); ctx.lineTo(lx + 6, 4); ctx.lineTo(lx + 34, 150); ctx.lineTo(lx - 34, 150); ctx.closePath(); ctx.fill();
+  }
+  // sun ray from the window
+  ctx.globalAlpha = 0.05 + 0.02 * Math.sin(t * 0.8);
+  ctx.fillStyle = '#9fb3ff'; ctx.beginPath(); ctx.moveTo(102, 30); ctx.lineTo(118, 30); ctx.lineTo(150, 110); ctx.lineTo(120, 110); ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
+  glow(192, 120, 70, PAL.cyan, 0.06);
+  glow(348, 96, 40, PAL.magenta, 0.05);
   drawDoor(t, info.doorOpen || 0);
-  drawShelves(t, 40, 14); drawShelves(t, 258, 14);
-  drawMonitor();
   drawWindow(t, 100, 10);
-  drawPoster(320, 14);
+  drawClock(110, 42);
+  drawMonitor(t);
+  // shelf glints
+  for (let i = 0; i < 3; i++) { const k = Math.floor(t * 0.7 + i * 2.3) % 12; px(44 + k * 9 + (i % 2) * 218, 20 + (i % 2) * 18, '#ffffff'); }
+}
+
+function drawClock(x, y) {
+  const d = new Date();
+  r(x - 6, y - 6, 13, 13, PAL.metalD); r(x - 5, y - 5, 11, 11, '#e9e4d4'); px(x, y - 4, '#555'); px(x, y + 4, '#555'); px(x - 4, y, '#555'); px(x + 4, y, '#555');
+  const hand = (ang, len, c) => { for (let i = 1; i <= len; i++) px(x + Math.round(Math.sin(ang) * i), y - Math.round(Math.cos(ang) * i), c); };
+  hand(((d.getHours() % 12) + d.getMinutes() / 60) / 12 * Math.PI * 2, 2, '#1a1a1a');
+  hand(d.getMinutes() / 60 * Math.PI * 2, 4, '#1a1a1a');
+  hand(d.getSeconds() / 60 * Math.PI * 2, 4, PAL.red);
+  px(x, y, PAL.red);
 }
 
 function drawDoor(t, open) {
@@ -72,65 +198,84 @@ function drawDoor(t, open) {
   r(x, y, 22, FLOOR_Y - y, '#05070d');
   const o = Math.round(open * 10);
   r(x, y, 11 - o, FLOOR_Y - y, '#2c3a63'); r(x + 11 + o, y, 11 - o, FLOOR_Y - y, '#2c3a63');
+  r(x + 2, y + 4, 7 - o, 10, '#3b4d80'); r(x + 13 + o, y + 4, 7 - o > 0 ? 7 - o : 0, 10, '#3b4d80'); // door windows
   r(x + 10 - o, y + 16, 1, 6, PAL.metal); r(x + 11 + o, y + 16, 1, 6, PAL.metal);
-  // exit sign
+  // exit sign + card reader
   r(x + 4, y - 8, 14, 5, '#0b3a1f'); r(x + 5, y - 7, 12, 3, PAL.lime);
   glow(x + 11, y - 6, 14, PAL.lime, 0.12);
-}
-
-function drawShelves(t, x, y) {
-  for (let row = 0; row < 2; row++) {
-    const sy = y + row * 18;
-    r(x, sy + 12, 56, 2, PAL.metalD); r(x, sy + 14, 56, 1, PAL.dark);
-    for (let i = 0; i < 6; i++) {
-      const c = [PAL.cyan, PAL.magenta, PAL.lime, PAL.amber, PAL.violet, PAL.red][(i + row * 2) % 6];
-      const jx = x + 3 + i * 9, h = 6 + ((i * 7 + row * 3) % 5);
-      r(jx, sy + 12 - h, 6, h, '#1f2a44'); r(jx + 1, sy + 12 - h + 2, 4, h - 2, hexA(c, 0.75));
-      r(jx + 1, sy + 12 - h - 1, 4, 1, PAL.metalL);
-      if ((Math.floor(t * 2 + i + row) % 9) === 0) px(jx + 2, sy + 12 - h + 3, '#ffffff');
-    }
-  }
+  r(x + 23, y + 14, 3, 5, PAL.dark); px(x + 24, y + 15, open ? PAL.lime : (Math.floor(t * 2) % 2 ? PAL.red : '#5a1020'));
 }
 
 function drawWindow(t, x, y) {
-  // small round porthole with stars
   r(x, y, 20, 20, PAL.trim); r(x + 2, y + 2, 16, 16, '#070b1a');
   for (let i = 0; i < 6; i++) { const sx = x + 3 + ((i * 37 + Math.floor(t * 2)) % 14); const sy = y + 3 + ((i * 53) % 14); px(sx, sy, i % 2 ? '#9fb3ff' : '#ffffff'); }
   r(x + 9, y + 2, 2, 16, PAL.trim); r(x + 2, y + 9, 16, 2, PAL.trim);
+  // glass reflection
+  ctx.globalAlpha = 0.25; for (let i = 0; i < 5; i++) px(x + 4 + i, y + 7 - i, '#ffffff'); ctx.globalAlpha = 1;
 }
 
 // Big wall monitor: CRT-style glass with scanlines. The app draws the status-line rows and the
 // agent count crisp on top of MONITOR.text.
 export const MONITOR = { x: 138, y: 5, w: 108, h: 44, text: { x: 141, y: 6, w: 102, h: 42 } };
-function drawMonitor() {
+function drawMonitor(t) {
   const { x, y, w, h } = MONITOR;
   r(x - 2, y - 2, w + 4, h + 4, PAL.metalD); r(x - 1, y - 1, w + 2, h + 2, '#1a2236');
   r(x, y, w, h, '#03140c');
   for (let yy = y; yy < y + h; yy += 2) r(x, yy, w, 1, 'rgba(0,0,0,0.25)'); // scanlines
   glow(x + w / 2, y + h / 2, 70, PAL.lime, 0.06);
   r(x + 2, y + h - 9, w - 4, 1, '#0b3a20'); // divider above the agent count
+  // glass reflection + power LED
+  ctx.globalAlpha = 0.06; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.moveTo(x + 6, y); ctx.lineTo(x + 26, y); ctx.lineTo(x + 8, y + h); ctx.lineTo(x - 12 < x ? x : x - 12, y + h); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1;
+  px(x + w - 3, y + h + 1, Math.floor(t * 1.5) % 2 ? PAL.lime : '#1f5a2a');
 }
 
 // ---------------------------------------------------------------- furniture
 
 export const COUNTER_Y = 66; // top of the back counter
 
-export function drawCounter(x0, x1) {
-  r(x0, COUNTER_Y, x1 - x0, 4, PAL.counterTop);
+// Clutter on the back counters, placed between the stations.
+const COUNTER_CLUTTER = { 58: 'papers', 93: 'pens', 124: 'mug', 241: 'notebook', 267: 'rack', 297: 'mug', 326: 'papers' };
+
+export function drawCounter(x0, x1, t = 0) {
+  r(x0, COUNTER_Y, x1 - x0, 4, PAL.counterTop); r(x0, COUNTER_Y, x1 - x0, 1, '#4f5d8f');
   r(x0, COUNTER_Y + 4, x1 - x0, 12, PAL.counter);
   r(x0, COUNTER_Y + 16, x1 - x0, 2, PAL.counterEdge);
-  for (let x = x0 + 4; x < x1 - 6; x += 18) r(x, COUNTER_Y + 7, 12, 1, PAL.counterEdge);
+  r(x0, COUNTER_Y + 18, x1 - x0, 2, 'rgba(0,0,0,0.3)'); // shadow on the floor
+  for (let x = x0 + 4; x < x1 - 6; x += 18) { r(x, COUNTER_Y + 7, 12, 1, PAL.counterEdge); r(x + 5, COUNTER_Y + 9, 2, 1, PAL.metalD); }
+  // blinking equipment LEDs on the front panel
+  for (let x = x0 + 10, i = 0; x < x1 - 4; x += 23, i++) {
+    const on = Math.floor(t * (1.3 + (i % 3) * 0.7) + i) % 3 !== 0;
+    px(x, COUNTER_Y + 13, on ? [PAL.lime, PAL.amber, PAL.cyan][i % 3] : '#1a2140');
+  }
+  for (const [cx, kind] of Object.entries(COUNTER_CLUTTER)) {
+    const x = Number(cx);
+    if (x < x0 + 2 || x > x1 - 4) continue;
+    clutter(x, COUNTER_Y, kind);
+  }
 }
 
-export function drawBench(x, y, tone = 0) {
+function clutter(x, top, kind) {
+  if (kind === 'papers') { r(x - 4, top - 1, 8, 1, PAL.paper); r(x - 3, top - 2, 7, 1, '#dcd8c8'); px(x - 2, top - 2, '#8a8a99'); }
+  else if (kind === 'pens') { r(x - 1, top - 4, 3, 4, '#3a4670'); px(x - 1, top - 6, PAL.red); px(x, top - 5, PAL.cyan); px(x + 1, top - 6, PAL.amber); }
+  else if (kind === 'mug') { r(x - 1, top - 3, 3, 3, PAL.paper); px(x + 2, top - 2, PAL.paper); px(x, top - 3, '#6b3e1f'); }
+  else if (kind === 'notebook') { r(x - 3, top - 1, 7, 1, '#2b4fb8'); r(x - 3, top - 2, 7, 1, '#3d66d6'); }
+  else if (kind === 'rack') { r(x - 3, top - 1, 7, 1, PAL.wood); for (let i = 0; i < 3; i++) r(x - 2 + i * 2, top - 5, 1, 4, ['#ff9bd9', '#7fd6ff', '#a4f59a'][i]); }
+}
+
+const BENCH_CLUTTER = ['papers', 'mug', 'pens', 'notebook', 'papers', 'rack', 'mug', 'notebook'];
+
+export function drawBench(x, y, tone = 0, idx = 0) {
   // y = stand line of the person behind it; table top in front of their legs
   const top = y - 6;
-  r(x - 20, top, 40, 3, PAL.counterTop);
+  r(x - 19, top + 16, 38, 2, 'rgba(0,0,0,0.3)'); // floor shadow
+  r(x - 20, top, 40, 3, PAL.counterTop); r(x - 20, top, 40, 1, '#4f5d8f');
   r(x - 20, top + 3, 40, 7, tone ? '#26304f' : PAL.counter);
   r(x - 20, top + 10, 40, 1, PAL.counterEdge);
   r(x - 18, top + 11, 2, 5, PAL.metalD); r(x + 16, top + 11, 2, 5, PAL.metalD);
-  r(x - 6, top + 5, 12, 2, PAL.counterEdge);
+  r(x - 6, top + 5, 12, 2, PAL.counterEdge); px(x, top + 6, PAL.metal);
+  clutter(x + 14, top, BENCH_CLUTTER[idx % BENCH_CLUTTER.length]);
 }
+
 
 export function drawDesk(x, y, t, active, fx) {
   // central chemistry lab bench of the lab head (replaces the old computer console)
@@ -441,91 +586,155 @@ export const PROPS = {
 };
 
 // ---------------------------------------------------------------- people
-// (x, y) = feet centre. pose: stand | walk | work | raise | sip | sweep | point
+// (x, y) = feet centre.
+// pose: stand | walk | work | raise | sip | sit | sweep | point | read
+// hairStyle: short | spiky | bob | pony | bun | curly | silver (the lab head's thick silver hair)
+// goggles: 'eyes' (worn) | 'up' (pushed up on the hair) | null
+export const HAIR_STYLES = ['short', 'spiky', 'bob', 'pony', 'bun', 'curly'];
+const SILVER = { base: '#cfd5e2', light: '#f2f5fb', dark: '#9aa3ba', deep: '#7c859e' };
+
 export function drawPerson(x, y, o) {
   const { t = 0, facing = 'front', coat = PAL.coat, skin = SKINS[0], hair = HAIRS[0], head = false, alpha = 1, phase = 0, clipboard = false } = o;
   let { pose = 'stand' } = o;
+  const hairStyle = o.hairStyle || (head ? 'silver' : 'short');
+  const goggles = o.goggles === undefined ? (head ? 'eyes' : null) : o.goggles;
   x = Math.round(x); y = Math.round(y);
   ctx.globalAlpha = alpha;
+  let uy = 0; // upper-body offset (walk bob / breathing)
   if (pose === 'sit') {
-    // seated: shins in front of the seat, body raised onto the cushion
     r(x - 3, y - 5, 2, 4, PAL.pants); r(x + 1, y - 5, 2, 4, PAL.pants);
     r(x - 4, y - 1, 3, 1, PAL.shoe); r(x + 1, y - 1, 3, 1, PAL.shoe);
-    r(x - 4, y - 8, 9, 3, PAL.pants); // thighs
+    r(x - 4, y - 8, 9, 3, PAL.pants);
     y -= 4;
     pose = 'sip';
   } else {
-    // shadow
     ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 5, y - 1, 11, 2);
-    // legs
-    const step = pose === 'walk' ? Math.round(Math.sin(phase) * 1.5) : 0;
-    r(x - 3, y - 6, 2, 5 + step, PAL.pants); r(x + 1, y - 6, 2, 5 - step, PAL.pants);
-    r(x - 3, y - 1 + step, 3, 1, PAL.shoe); r(x + 1, y - 1 - step, 3, 1, PAL.shoe);
+    let lh = 5, rh = 5;
+    if (pose === 'walk') {
+      // 4-frame walk cycle: contact, passing (body up), other contact, passing
+      const f = Math.floor(((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI / 2));
+      if (f === 0) rh = 4; else if (f === 2) lh = 4; else uy = -1;
+    }
+    r(x - 3, y - 6, 2, lh, PAL.pants); r(x + 1, y - 6, 2, rh, PAL.pants);
+    r(x - 3, y - 6 + lh, 3, 1, PAL.shoe); r(x + 1, y - 6 + rh, 3, 1, PAL.shoe);
   }
-  // coat
+  if (pose !== 'walk') uy = Math.sin(t * 2.1 + phase) > 0.75 ? -1 : 0; // breathing
+  const Y = y + uy;
+  // coat: body, hem, side shading, lapels, pockets, badge
   const coatS = shade(coat);
-  r(x - 4, y - 14, 9, 9, coat);
-  r(x - 4, y - 6, 3, 1, coat); r(x + 2, y - 6, 3, 1, coat);
-  r(x - 4, y - 14, 1, 9, coatS); r(x + 4, y - 14, 1, 9, coatS);
+  r(x - 4, Y - 14, 9, 9, coat);
+  r(x - 4, Y - 6, 3, 1 - uy, coat); r(x + 2, Y - 6, 3, 1 - uy, coat);
+  r(x - 4, Y - 14, 1, 9, coatS); r(x + 4, Y - 14, 1, 9, coatS);
   if (facing === 'front') {
-    r(x, y - 13, 1, 8, coatS); // opening
-    r(x - 1, y - 14, 3, 2, head ? '#3a4a7a' : PAL.pants); // collar / shirt
-    if (head) px(x, y - 12, PAL.red); // tie
-    r(x - 3, y - 11, 2, 1, coatS); // pocket
-    if (head) { px(x - 3, y - 12, PAL.cyan); }
+    r(x, Y - 13, 1, 8, coatS);
+    r(x - 1, Y - 14, 3, 2, head ? '#35507e' : PAL.pants);
+    px(x - 1, Y - 13, coatS); px(x + 1, Y - 13, coatS); // lapels
+    if (head) px(x, Y - 12, PAL.red);
+    r(x - 3, Y - 8, 2, 1, coatS); r(x + 2, Y - 8, 2, 1, coatS); // lower pockets
+    r(x - 3, Y - 11, 2, 1, coatS); px(x - 3, Y - 12, head ? PAL.cyan : PAL.red); // breast pocket + pen
+    r(x + 2, Y - 12, 2, 2, '#f4f1e6'); px(x + 2, Y - 13, head ? PAL.cyan : PAL.amber); // ID badge
+  } else {
+    r(x - 3, Y - 13, 7, 1, coatS); // back seam / collar
   }
   // arms
-  const bob = pose === 'work' ? Math.round(Math.sin(t * 14 + phase) * 1) : 0;
-  const swing = pose === 'walk' ? Math.round(Math.sin(phase) * 1) : 0;
+  const swing = pose === 'walk' ? (Math.floor(phase / (Math.PI / 2)) % 4 === 0 ? 1 : Math.floor(phase / (Math.PI / 2)) % 4 === 2 ? -1 : 0) : 0;
   if (pose === 'raise') {
-    r(x - 6, y - 13, 2, 6, coatS); r(x - 6, y - 7, 2, 1, skin);
-    r(x + 5, y - 21, 2, 8, coatS); r(x + 5, y - 23, 2, 2, skin);
+    r(x - 6, Y - 13, 2, 6, coatS); r(x - 6, Y - 7, 2, 1, skin);
+    r(x + 5, Y - 21, 2, 8, coatS); r(x + 5, Y - 23, 2, 2, skin); px(x + 7, Y - 23, skin);
   } else if (pose === 'sip') {
-    r(x - 6, y - 13, 2, 6, coatS); r(x - 6, y - 7, 2, 1, skin);
-    r(x + 4, y - 13, 2, 3, coatS); r(x + 2, y - 15, 3, 2, coatS); r(x + 1, y - 16, 2, 1, skin);
-    r(x + 1, y - 18, 3, 3, PAL.paper);
+    r(x - 6, Y - 13, 2, 6, coatS); r(x - 6, Y - 7, 2, 1, skin);
+    r(x + 4, Y - 13, 2, 3, coatS); r(x + 2, Y - 15, 3, 2, coatS); r(x + 1, Y - 16, 2, 1, skin);
+    r(x + 1, Y - 18, 3, 3, PAL.paper); px(x + 4, Y - 17, PAL.paper); px(x + 2, Y - 18, '#6b3e1f');
   } else if (pose === 'work') {
-    r(x - 6, y - 13, 2, 4, coatS); r(x - 5, y - 9 + bob, 2, 2, skin);
-    r(x + 5, y - 13, 2, 4, coatS); r(x + 4, y - 9 - bob, 2, 2, skin);
+    // typing / handling: hands alternate quickly, fingers flicker
+    const a = Math.floor(t * 12 + phase * 3) % 2;
+    r(x - 6, Y - 13, 2, 4, coatS); r(x - 5, Y - 9 + a, 2, 2, skin); px(x - 5 + a, Y - 7 + a, shade(skin));
+    r(x + 5, Y - 13, 2, 4, coatS); r(x + 4, Y - 9 + (1 - a), 2, 2, skin); px(x + 5 - a, Y - 7 + (1 - a), shade(skin));
   } else if (pose === 'sweep') {
     const s = Math.round(Math.sin(t * 8) * 2);
-    r(x - 6, y - 13, 2, 5, coatS); r(x + 5, y - 13, 2, 5, coatS);
-    line(x + 6, y - 10, x + 8 + s, y, PAL.wood, 1); r(x + 6 + s, y - 1, 5, 2, PAL.amber);
+    r(x - 6, Y - 13, 2, 5, coatS); r(x + 5, Y - 13, 2, 5, coatS);
+    line(x + 6, Y - 10, x + 8 + s, y, PAL.wood, 1); r(x + 6 + s, y - 1, 5, 2, PAL.amber);
   } else if (pose === 'read') {
-    // holding an opened scroll in front of the chest
-    r(x - 6, y - 13, 2, 4, coatS); r(x + 5, y - 13, 2, 4, coatS);
-    r(x - 5, y - 11, 11, 6, PAL.paper); r(x - 6, y - 11, 1, 6, '#c9b98a'); r(x + 6, y - 11, 1, 6, '#c9b98a');
-    for (let i = 0; i < 3; i++) r(x - 3, y - 10 + i * 2, 4 + ((i * 3) % 4), 1, '#8a8a99');
-    r(x - 5, y - 9, 1, 2, skin); r(x + 5, y - 9, 1, 2, skin);
+    r(x - 6, Y - 13, 2, 4, coatS); r(x + 5, Y - 13, 2, 4, coatS);
+    r(x - 5, Y - 11, 11, 6, PAL.paper); r(x - 6, Y - 11, 1, 6, '#c9b98a'); r(x + 6, Y - 11, 1, 6, '#c9b98a');
+    for (let i = 0; i < 3; i++) r(x - 3, Y - 10 + i * 2, 4 + ((i * 3) % 4), 1, '#8a8a99');
+    r(x - 5, Y - 9, 1, 2, skin); r(x + 5, Y - 9, 1, 2, skin);
   } else if (pose === 'point') {
-    r(x - 6, y - 13, 2, 6, coatS); r(x - 6, y - 7, 2, 1, skin);
-    r(x + 5, y - 13, 4, 2, coatS); r(x + 9, y - 13, 2, 2, skin);
+    r(x - 6, Y - 13, 2, 6, coatS); r(x - 6, Y - 7, 2, 1, skin);
+    r(x + 5, Y - 13, 4, 2, coatS); r(x + 9, Y - 13, 2, 2, skin);
   } else {
-    r(x - 6, y - 13 + swing, 2, 6, coatS); r(x - 6, y - 7 + swing, 2, 1, skin);
-    r(x + 5, y - 13 - swing, 2, 6, coatS); r(x + 5, y - 7 - swing, 2, 1, skin);
+    r(x - 6, Y - 13 + swing, 2, 6, coatS); r(x - 6, Y - 7 + swing, 2, 1, skin);
+    r(x + 5, Y - 13 - swing, 2, 6, coatS); r(x + 5, Y - 7 - swing, 2, 1, skin);
   }
-  // clipboard (lab head)
   if ((head || clipboard) && (pose === 'stand' || pose === 'walk' || pose === 'point')) {
-    r(x - 8, y - 12, 4, 5, PAL.wood); r(x - 7, y - 11, 2, 3, PAL.paper); px(x - 7, y - 13, PAL.metal);
+    r(x - 8, Y - 12 + swing, 4, 5, PAL.wood); r(x - 7, Y - 11 + swing, 2, 3, PAL.paper); px(x - 7, Y - 13 + swing, PAL.metal);
   }
   // head
-  r(x - 3, y - 21, 7, 7, skin);
+  r(x - 3, Y - 21, 7, 7, skin);
+  px(x - 3, Y - 14, shade(skin)); px(x + 3, Y - 14, shade(skin)); // jaw shading
   if (facing === 'front') {
-    r(x - 3, y - 22, 7, 2, hair); r(x - 3, y - 20, 1, 2, hair); r(x + 3, y - 20, 1, 2, hair);
-    const blink = Math.floor(t * 1.3 + phase) % 7 === 0 && (t * 1.3 + phase) % 1 < 0.15;
-    if (head) {
-      r(x - 2, y - 18, 2, 2, PAL.dark); r(x + 1, y - 18, 2, 2, PAL.dark);
-      px(x - 2, y - 18, '#9fdcff'); px(x + 1, y - 18, '#9fdcff'); px(x, y - 18, PAL.dark);
-    } else if (!blink) { px(x - 1, y - 18, PAL.dark); px(x + 2, y - 18, PAL.dark); }
-    else { r(x - 1, y - 18, 1, 1, shade(skin)); r(x + 2, y - 18, 1, 1, shade(skin)); }
-    px(x, y - 16, shade(skin));
-    // goggles band for researchers
-    if (!head) { r(x - 3, y - 20, 7, 1, hexA(PAL.cyan, 0.6)); }
+    const blink = (t * 1.3 + phase) % 7 < 0.12;
+    if (goggles !== 'eyes') {
+      if (!blink) { px(x - 1, Y - 18, PAL.dark); px(x + 2, Y - 18, PAL.dark); }
+      else { px(x - 1, Y - 18, shade(skin)); px(x + 2, Y - 18, shade(skin)); }
+    }
+    px(x, Y - 16, shade(skin));
+    r(x, Y - 15, 2, 1, '#a35a4a'); // mouth
+    drawHair(x, Y, hair, hairStyle, 'front');
+    if (goggles === 'eyes') drawGoggles(x, Y - 19, blink, t);
+    else if (goggles === 'up') drawGoggles(x, Y - 23, true, t, true);
   } else {
-    r(x - 3, y - 22, 7, 6, hair);
+    drawHair(x, Y, hair, hairStyle, 'back');
+    if (goggles) { r(x - 4, Y - (goggles === 'up' ? 22 : 18), 9, 1, '#2a2f3d'); } // strap around the back
   }
   ctx.globalAlpha = 1;
 }
+
+function drawGoggles(x, gy, eyesClosed, t, up = false) {
+  // wrap-around chemical safety goggles: dark frame, clear cyan lens, strap to the sides
+  r(x - 5, gy + 1, 1, 1, '#2a2f3d'); r(x + 5, gy + 1, 1, 1, '#2a2f3d');
+  r(x - 4, gy, 9, 3, '#2f3a4f');
+  r(x - 3, gy + (up ? 0 : 0), 7, 2, up ? 'rgba(150,235,255,0.75)' : 'rgba(150,235,255,0.55)');
+  if (!up) {
+    if (!eyesClosed) { px(x - 1, gy + 1, PAL.dark); px(x + 2, gy + 1, PAL.dark); }
+    px(x, gy + 2, '#2f3a4f');
+  }
+  px(x - 3 + (Math.floor(t * 0.5) % 6), gy, 'rgba(255,255,255,0.9)'); // moving glint
+}
+
+function drawHair(x, Y, hair, style, side) {
+  if (style === 'silver') {
+    const S = SILVER;
+    // thick, voluminous silver hair
+    r(x - 2, Y - 26, 5, 1, S.base);
+    r(x - 4, Y - 25, 9, 1, S.base);
+    r(x - 5, Y - 24, 11, 3, S.base);
+    r(x - 5, Y - 21, 2, side === 'back' ? 7 : 4, S.dark); r(x + 4, Y - 21, 2, side === 'back' ? 7 : 4, S.dark);
+    if (side === 'back') r(x - 3, Y - 21, 7, 6, S.base);
+    else { r(x - 3, Y - 21, 3, 1, S.base); r(x + 1, Y - 21, 2, 1, S.base); px(x - 3, Y - 20, S.dark); } // fringe
+    r(x - 3, Y - 25, 3, 1, S.light); px(x + 2, Y - 24, S.light); px(x - 4, Y - 23, S.light); px(x + 4, Y - 23, S.deep); px(x - 1, Y - 22, S.deep);
+    return;
+  }
+  const d = shade(hair);
+  if (side === 'back') {
+    r(x - 3, Y - 22, 7, 6, hair);
+    if (style === 'pony') r(x, Y - 16, 1, 4, hair);
+    if (style === 'bun') r(x - 1, Y - 24, 3, 2, hair);
+    if (style === 'bob' || style === 'curly') { r(x - 4, Y - 21, 1, 5, hair); r(x + 4, Y - 21, 1, 5, hair); }
+    return;
+  }
+  r(x - 3, Y - 22, 7, 2, hair); r(x - 3, Y - 20, 1, 2, hair); r(x + 3, Y - 20, 1, 2, hair);
+  switch (style) {
+    case 'spiky': for (let i = -3; i <= 3; i += 2) px(x + i, Y - 23, hair); break;
+    case 'bob': r(x - 4, Y - 21, 1, 6, hair); r(x + 4, Y - 21, 1, 6, hair); r(x - 3, Y - 20, 1, 4, hair); r(x + 3, Y - 20, 1, 4, hair); break;
+    case 'pony': r(x + 4, Y - 21, 1, 2, hair); r(x + 5, Y - 19, 1, 4, hair); break;
+    case 'bun': r(x - 1, Y - 25, 3, 3, hair); px(x, Y - 25, d); break;
+    case 'curly': for (let i = -4; i <= 4; i += 2) { px(x + i, Y - 23, hair); } r(x - 4, Y - 21, 1, 3, hair); r(x + 4, Y - 21, 1, 3, hair); px(x - 4, Y - 18, d); px(x + 4, Y - 18, d); break;
+    default: break;
+  }
+  px(x - 1, Y - 22, d); px(x + 1, Y - 21, d);
+}
+
 
 function shade(hex) {
   const n = parseInt(hex.slice(1), 16);

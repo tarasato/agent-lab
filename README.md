@@ -17,7 +17,7 @@
 
 ## ในแล็บมีอะไร
 
-- **หัวหน้าแล็บ** (เสื้อกาวน์ขาว + คลิปบอร์ด) = เอเจนต์หลัก ยืนที่คอนโซลกลางห้อง แล้วเดินไปที่สถานีตามงานที่ทำ
+- **หัวหน้าแล็บ** (ชายหนุ่มผมสีเงินดกฟู ใส่แว่นกันสารเคมีแบบมีสายรัด — ดันขึ้นไว้บนหัวตอนพักกาแฟ / อ่านข้อความ — เสื้อกาวน์ขาว + คลิปบอร์ด) = เอเจนต์หลัก ทำงานที่โต๊ะปฏิบัติการเคมีกลางห้อง แล้วเดินไปที่สถานีตามงานที่ทำ
 - **นักวิจัย** = sub-agent แต่ละตัว เดินเข้าทางประตูไปที่โต๊ะว่าง มีป้ายชื่อเป็นคำอธิบายงาน (description) พอเสร็จก็เดินออก
 
 | งานของ Claude Code | ในแล็บ |
@@ -136,7 +136,7 @@ test/                      unit test
 
 ## English (short)
 
-Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields + an agent count row (working / idle / total) (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
+Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head (a young scientist with thick silver hair, chemical safety goggles, white coat and clipboard); every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields + an agent count row (working / idle / total) (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
 
 - `npm start` (hooks) · `npm run demo` (synthetic session) · `npm run tail` (read-only transcripts, no hooks) · `--lan` to view from a phone · `npm test`
 - Hooks: `node scripts/install-hooks.mjs --dry-run`, then `--apply` (backs up `~/.claude/settings.json` and merges; existing hooks are kept), `uninstall` to remove only Agent Lab entries. The hook is fire-and-forget, prints nothing and always exits 0.
