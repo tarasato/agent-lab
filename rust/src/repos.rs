@@ -3,8 +3,8 @@
 //! `{ key, name, branch, kind }`: key = sha1(absolute root) cut to 12 hex chars, name = folder name,
 //! branch = branch or short sha.
 //!
-//! Paths follow Node's POSIX `path` module (`isAbsolute` = starts with '/', `resolve` / `dirname` /
-//! `basename` as on POSIX), on every platform.
+//! Paths follow Node's native `path` module: POSIX on Unix, win32 on Windows (`C:\x`, `C:/x`,
+//! `\\server\share\x` and rooted `\x` are absolute; results use `\`).
 
 use crate::clock::SharedClock;
 use crate::js::{js_regex, js_string, mtime_ms, utf16_len, utf16_prefix};
@@ -42,17 +42,68 @@ static CD_RE: LazyLock<Regex> =
     LazyLock::new(|| js_regex(r#"^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|"']+))\s*(?:&&|;|\|\||$)"#, ""));
 
 // ---------------------------------------------------------------------------------------------
-// POSIX path helpers (Node's path.posix)
+// Path helpers: Node's native `path` (path.posix, or path.win32 on Windows). Each takes `win` so
+// both flavours are tested on every host; the wrappers pick the host's.
 
-/// `path.isAbsolute(p)` on POSIX.
-fn is_absolute(p: &str) -> bool {
-    p.starts_with('/')
+const WIN: bool = cfg!(windows);
+
+fn is_sep(c: char, win: bool) -> bool {
+    c == '/' || (win && c == '\\')
 }
 
-/// `path.resolve(p)` for an absolute `p`: collapse '.', '..', repeated and trailing slashes.
-fn normalize_abs(p: &str) -> String {
+/// A drive letter prefix `X:`.
+fn drive_of(p: &str) -> Option<&str> {
+    let b = p.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| &p[..2])
+}
+
+/// `path.isAbsolute(p)`: POSIX '/'; win32 '/' or '\\' first, or `X:` then a separator.
+fn is_absolute_f(p: &str, win: bool) -> bool {
+    let mut cs = p.chars();
+    match cs.next() {
+        Some(c) if is_sep(c, win) => true,
+        Some(_) if win && drive_of(p).is_some() => p[2..].chars().next().is_some_and(|c| is_sep(c, true)),
+        _ => false,
+    }
+}
+
+fn is_absolute(p: &str) -> bool {
+    is_absolute_f(p, WIN)
+}
+
+/// Split an absolute path into its root (`/`; win32 `X:\\`, `\\\\server\\share\\` or a rooted
+/// path's drive) and the rest.
+fn split_root(p: &str, win: bool) -> (String, &str) {
+    if !win {
+        return ("/".to_string(), p.trim_start_matches('/'));
+    }
+    if let Some(d) = drive_of(p) {
+        return (format!("{d}\\"), p[2..].trim_start_matches(|c| is_sep(c, true)));
+    }
+    let b = p.as_bytes();
+    if b.len() > 2 && is_sep(b[0] as char, true) && is_sep(b[1] as char, true) && !is_sep(b[2] as char, true) {
+        // UNC: \\server\share
+        let rest = &p[2..];
+        let mut it = rest.splitn(3, |c| is_sep(c, true));
+        let (server, share) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+        if !server.is_empty() && !share.is_empty() {
+            let tail = it.next().unwrap_or("");
+            return (format!("\\\\{server}\\{share}\\"), tail.trim_start_matches(|c| is_sep(c, true)));
+        }
+    }
+    // rooted without a drive: the current drive (win32.resolve uses process.cwd())
+    let drive = std::env::current_dir()
+        .ok()
+        .and_then(|d| d.to_str().and_then(drive_of).map(str::to_string))
+        .unwrap_or_default();
+    (format!("{drive}\\"), p.trim_start_matches(|c| is_sep(c, true)))
+}
+
+/// `path.resolve(p)` for an absolute `p`: collapse '.', '..', repeated and trailing separators.
+fn normalize_f(p: &str, win: bool) -> String {
+    let (root, rest) = split_root(p, win);
     let mut parts: Vec<&str> = Vec::new();
-    for seg in p.split('/') {
+    for seg in rest.split(|c| is_sep(c, win)) {
         match seg {
             "" | "." => {}
             ".." => {
@@ -61,36 +112,71 @@ fn normalize_abs(p: &str) -> String {
             s => parts.push(s),
         }
     }
-    format!("/{}", parts.join("/"))
+    format!("{root}{}", parts.join(if win { "\\" } else { "/" }))
 }
 
-/// `path.resolve(base, p)` (base absolute).
-fn resolve(base: &str, p: &str) -> String {
-    if is_absolute(p) {
-        normalize_abs(p)
+fn normalize_abs(p: &str) -> String {
+    normalize_f(p, WIN)
+}
+
+/// `path.resolve(base, p)` (base absolute and normalized).
+fn resolve_f(base: &str, p: &str, win: bool) -> String {
+    if is_absolute_f(p, win) {
+        let starts_sep = p.chars().next().is_some_and(|c| is_sep(c, win));
+        let unc = win && p.len() > 1 && is_sep(p.as_bytes()[1] as char, true);
+        if win && starts_sep && !unc {
+            // rooted, no drive: the base's root
+            let (root, _) = split_root(base, true);
+            if let Some(d) = drive_of(&root) {
+                return normalize_f(&format!("{d}{p}"), true);
+            }
+        }
+        normalize_f(p, win)
+    } else if win && drive_of(p).is_some() {
+        // drive-relative `X:rel`: relative to base on the same drive, else that drive's root
+        let d = &p[..2];
+        if drive_of(base).is_some_and(|b| b.eq_ignore_ascii_case(d)) {
+            normalize_f(&format!("{base}\\{}", &p[2..]), true)
+        } else {
+            normalize_f(&format!("{d}\\{}", &p[2..]), true)
+        }
     } else {
-        normalize_abs(&format!("{base}/{p}"))
+        normalize_f(&format!("{base}{}{p}", if win { "\\" } else { "/" }), win)
     }
 }
 
-/// `path.dirname(p)` for a normalized absolute `p`.
+fn resolve(base: &str, p: &str) -> String {
+    resolve_f(base, p, WIN)
+}
+
+/// `path.dirname(p)` for a normalized absolute `p` (the root stays itself).
+fn dirname_f(p: &str, win: bool) -> String {
+    let (root, rest) = split_root(p, win);
+    match rest.rfind(|c| is_sep(c, win)) {
+        Some(i) => format!("{root}{}", &rest[..i]),
+        None => root,
+    }
+}
+
 fn dirname(p: &str) -> String {
-    match p.rfind('/') {
-        Some(0) | None => "/".to_string(),
-        Some(i) => p[..i].to_string(),
-    }
+    dirname_f(p, WIN)
 }
 
-/// `path.basename(p)` for a normalized absolute `p` ("" for "/").
+/// `path.basename(p)` for a normalized absolute `p` ("" for a root).
+fn basename_f(p: &str, win: bool) -> &str {
+    let (_, rest) = split_root(p, win);
+    rest.rsplit(|c| is_sep(c, win)).next().unwrap_or("")
+}
+
 fn basename(p: &str) -> &str {
-    p.rsplit('/').next().unwrap_or("")
+    basename_f(p, WIN)
 }
 
 fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') {
+    if dir.ends_with(|c| is_sep(c, WIN)) {
         format!("{dir}{name}")
     } else {
-        format!("{dir}/{name}")
+        format!("{dir}{}{name}", if WIN { "\\" } else { "/" })
     }
 }
 
@@ -439,5 +525,29 @@ mod tests {
         assert_eq!(dirname("/"), "/");
         assert_eq!(basename("/a/b"), "b");
         assert_eq!(basename("/"), "");
+    }
+
+    #[test]
+    fn win32_path_helpers() {
+        let w = true;
+        assert!(is_absolute_f("C:\\a", w) && is_absolute_f("c:/a", w) && is_absolute_f("\\\\srv\\sh\\x", w));
+        assert!(is_absolute_f("\\x", w) && is_absolute_f("/x", w));
+        assert!(!is_absolute_f("C:a", w) && !is_absolute_f("a\\b", w) && !is_absolute_f("C:", w));
+        assert!(!is_absolute_f("C:\\a", false));
+        assert_eq!(normalize_f("C:/a//b/./c/../d/", w), "C:\\a\\b\\d");
+        assert_eq!(normalize_f("C:\\..", w), "C:\\");
+        assert_eq!(normalize_f("\\\\srv\\sh\\x\\..\\y", w), "\\\\srv\\sh\\y");
+        assert_eq!(resolve_f("C:\\r\\x", "../.git/modules/x", w), "C:\\r\\.git\\modules\\x");
+        assert_eq!(resolve_f("C:\\r\\x", "D:/abs/g", w), "D:\\abs\\g");
+        assert_eq!(resolve_f("D:\\r", "/g/w", w), "D:\\g\\w");
+        assert_eq!(resolve_f("C:\\r", "C:sub", w), "C:\\r\\sub");
+        assert_eq!(dirname_f("C:\\a\\b", w), "C:\\a");
+        assert_eq!(dirname_f("C:\\a", w), "C:\\");
+        assert_eq!(dirname_f("C:\\", w), "C:\\");
+        assert_eq!(dirname_f("\\\\srv\\sh\\a", w), "\\\\srv\\sh\\");
+        assert_eq!(dirname_f("\\\\srv\\sh\\", w), "\\\\srv\\sh\\");
+        assert_eq!(basename_f("C:\\a\\b", w), "b");
+        assert_eq!(basename_f("C:\\", w), "");
+        assert_eq!(basename_f("\\\\srv\\sh\\", w), "");
     }
 }

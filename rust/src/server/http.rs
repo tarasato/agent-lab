@@ -231,7 +231,12 @@ async fn thoughts_route(
     let q = |k: &str| query_param(req.uri().query(), k).filter(|v| !v.is_empty());
     let (before, after, limit) = (q("before"), q("after"), q("limit"));
     let (sid, aid) = (sid.to_string(), aid.to_string());
+    // Node reads thoughts synchronously on its one thread; cap parallel reads the same way so many
+    // connections (each under its own rate limit) cannot multiply the scan buffers. The permit moves
+    // into the blocking task: it is held until the read really ends, even if the client goes away.
+    let Ok(permit) = THOUGHT_READS.acquire().await else { return not_found() };
     let out = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let dir = main.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         let topts = crate::thoughts::TranscriptOpts { root: ctx.projects_root.clone(), main: Some(main.clone()) };
         let file = crate::thoughts::agent_transcript(&dir, &sid, &aid, &topts)?;
@@ -269,6 +274,10 @@ async fn thoughts_route(
         Some(Ok(v)) => thoughts_json(StatusCode::OK, &v),
     }
 }
+
+/// Thought-log reads running at once (each backward scan can hold a few MB).
+pub const THOUGHT_READS_MAX: usize = 2;
+static THOUGHT_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(THOUGHT_READS_MAX);
 
 /// Where a GET path resolves (`/` → `/index.html`; query already stripped; no percent-decoding).
 #[derive(Clone, Debug, PartialEq, Eq)]
