@@ -69,7 +69,7 @@ pub(crate) fn parse_line(l: &[u8]) -> Option<Value> {
     if s.trim().is_empty() {
         return None;
     }
-    serde_json::from_str(&s).ok()
+    crate::js::parse_json(&s).ok()
 }
 
 /// `j.k` when `j` is an object.
@@ -177,7 +177,7 @@ pub fn transcript_ended(file: &Path, end_turn: bool, bytes: u64) -> bool {
         if l.trim().is_empty() {
             continue;
         }
-        let Ok(j) = serde_json::from_str::<Value>(l) else { continue };
+        let Ok(j) = crate::js::parse_json(l) else { continue };
         let t = field(&j, "type").and_then(Value::as_str);
         if t != Some("user") && t != Some("assistant") {
             continue;

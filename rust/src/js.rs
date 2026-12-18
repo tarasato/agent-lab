@@ -847,6 +847,69 @@ fn class(p: &[char], start: usize, icase: bool) -> Result<(String, usize), Strin
 }
 
 // ---------------------------------------------------------------------------------------------
+// JSON.parse
+
+/// `JSON.parse(text)`. Same grammar as serde_json, except a lone UTF-16 surrogate escape
+/// (`"\ud83d"` with no low half, or a stray `"\ude00"`) is accepted, as V8 does, and decoded to
+/// U+FFFD (a Rust `String` cannot hold a lone surrogate). Claude Code transcripts and the hook
+/// client (which cuts strings in UTF-16 units) both produce such escapes.
+pub fn parse_json(text: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(&fix_lone_surrogates(text))
+}
+
+/// Replace every unpaired `\uD800`–`\uDFFF` escape with `�` (borrowed when there is none).
+pub fn fix_lone_surrogates(text: &str) -> std::borrow::Cow<'_, str> {
+    fn hex4(b: &[u8], at: usize) -> Option<u16> {
+        let h = b.get(at..at + 4)?;
+        let s = std::str::from_utf8(h).ok()?;
+        if !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u16::from_str_radix(s, 16).ok()
+    }
+    let b = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0usize; // bytes of `text` already pushed to `out`
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) != Some(&b'u') {
+            i += 2; // any other escape (including `\\`): skip both bytes
+            continue;
+        }
+        let Some(u) = hex4(b, i + 2) else {
+            i += 2; // malformed: let serde_json report it
+            continue;
+        };
+        if (0xD800..0xDC00).contains(&u)
+            && b.get(i + 6) == Some(&b'\\')
+            && b.get(i + 7) == Some(&b'u')
+            && hex4(b, i + 8).is_some_and(|l| (0xDC00..0xE000).contains(&l))
+        {
+            i += 12; // well-formed pair
+            continue;
+        }
+        if (0xD800..0xE000).contains(&u) {
+            let o = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            o.push_str(&text[copied..i]);
+            o.push_str("\\ufffd");
+            copied = i + 6;
+        }
+        i += 6;
+    }
+    match out {
+        None => std::borrow::Cow::Borrowed(text),
+        Some(mut o) => {
+            o.push_str(&text[copied..]);
+            std::borrow::Cow::Owned(o)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // JSON.stringify
 
 /// `JSON.stringify(v)` of a serde value: JS number text, JS object key order, JSON.stringify escaping.
@@ -901,6 +964,20 @@ fn write_value(out: &mut String, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_json_accepts_lone_surrogates_like_v8() {
+        let v = parse_json(r#"{"s":"hi \ud83d","t":"\ude00x","p":"\ud83d\ude00","e":"\\ud83d","n":"\ud83d\u0041"}"#)
+            .unwrap();
+        assert_eq!(v["s"], "hi \u{fffd}");
+        assert_eq!(v["t"], "\u{fffd}x");
+        assert_eq!(v["p"], "\u{1f600}");
+        assert_eq!(v["e"], "\\ud83d", "escaped backslash is not an escape");
+        assert_eq!(v["n"], "\u{fffd}A");
+        assert!(matches!(fix_lone_surrogates(r#"{"a":"\ud83d\ude00 ok"}"#), std::borrow::Cow::Borrowed(_)));
+        assert!(parse_json("{bad").is_err());
+        assert!(parse_json(r#""\u12""#).is_err());
+    }
 
     #[test]
     fn numbers_like_js() {

@@ -92,7 +92,7 @@ pub fn parse_line(line: &str) -> Option<Value> {
     if t.is_empty() {
         return None;
     }
-    let v: Value = serde_json::from_str(t).ok()?;
+    let v: Value = crate::js::parse_json(t).ok()?;
     if v.get("cmd").and_then(Value::as_str).is_some_and(|c| c.starts_with("NODE_")) {
         return None;
     }
