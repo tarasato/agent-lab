@@ -14,7 +14,7 @@ import { startDemo } from './lib/demo.mjs';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 export function parseArgs(argv) {
-  const o = { port: Number(process.env.AGENT_LAB_PORT) || 4777, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false };
+  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = Number(argv[++i]);
@@ -29,7 +29,7 @@ export function parseArgs(argv) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs']);
 const MAX_SESSIONS = 12;
 
 export function createLabServer(opts) {
@@ -193,7 +193,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 4777] [--lan] [--demo] [--tail [project-folder]] [--projects-root dir]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo] [--tail [project-folder]] [--projects-root dir]');
     return;
   }
   const lab = createLabServer(opts);

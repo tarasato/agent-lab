@@ -299,6 +299,36 @@ export function propMug(x, y, fx) {
   if (fx && Math.random() < 0.04) fx.spawn('steam', x + 1, y - 1, {});
 }
 
+// Coffee corner: rug + sofa (drawn behind the sitters) and a low table (drawn in front).
+export function drawLoungeBack(x, y, t) {
+  // rug
+  r(x - 30, y - 6, 60, 18, '#2a1d3d'); r(x - 28, y - 4, 56, 14, '#33244b');
+  for (let i = 0; i < 6; i++) px(x - 24 + i * 10, y + 4, hexA(PAL.magenta, 0.5));
+  glow(x, y - 10, 34, PAL.amber, 0.08);
+  // sofa backrest + cushions + arms
+  r(x - 24, y - 20, 48, 11, '#5b2f73'); r(x - 24, y - 20, 48, 2, '#7a4597');
+  for (let i = 0; i < 3; i++) r(x - 22 + i * 15, y - 18, 13, 8, '#663683');
+  r(x - 24, y - 9, 48, 4, '#7a4597');
+  r(x - 24, y - 5, 48, 3, '#40204f');
+  r(x - 28, y - 14, 5, 12, '#4d2763'); r(x + 23, y - 14, 5, 12, '#4d2763');
+  r(x - 28, y - 14, 5, 2, '#7a4597'); r(x + 23, y - 14, 5, 2, '#7a4597');
+  // small neon cup sign on the backrest
+  const on = 0.7 + 0.3 * Math.sin(t * 3);
+  ctx.globalAlpha = on;
+  r(x - 3, y - 26, 6, 4, PAL.amber); r(x + 3, y - 25, 1, 2, PAL.amber); r(x - 2, y - 28, 1, 1, PAL.amber); r(x + 1, y - 29, 1, 1, PAL.amber);
+  ctx.globalAlpha = 1;
+  glow(x, y - 25, 10, PAL.amber, 0.25);
+}
+
+export function drawLoungeFront(x, y, t, fx) {
+  r(x - 10, y + 4, 20, 3, PAL.wood); r(x - 9, y + 7, 2, 3, PAL.woodD); r(x + 7, y + 7, 2, 3, PAL.woodD);
+  r(x - 6, y + 1, 3, 3, PAL.paper); r(x + 3, y + 1, 3, 3, PAL.paper); px(x + 6, y + 2, PAL.paper);
+  if (fx && Math.random() < 0.05) fx.spawn('steam', x - 5, y, {});
+  // plant
+  r(x + 30, y - 4, 6, 6, PAL.woodD);
+  for (let i = 0; i < 5; i++) r(x + 29 + i * 2, y - 10 + (i % 2) * 2, 2, 6 - (i % 2) * 2, i % 2 ? '#3f9b4c' : '#5cc56a');
+}
+
 export function propPortal(x, y, t) {
   for (let i = 0; i < 6; i++) {
     const a = t * 4 + i;
@@ -320,15 +350,25 @@ export const PROPS = {
 // ---------------------------------------------------------------- people
 // (x, y) = feet centre. pose: stand | walk | work | raise | sip | sweep | point
 export function drawPerson(x, y, o) {
-  const { t = 0, pose = 'stand', facing = 'front', coat = PAL.coat, skin = SKINS[0], hair = HAIRS[0], head = false, alpha = 1, phase = 0 } = o;
+  const { t = 0, facing = 'front', coat = PAL.coat, skin = SKINS[0], hair = HAIRS[0], head = false, alpha = 1, phase = 0, clipboard = false } = o;
+  let { pose = 'stand' } = o;
   x = Math.round(x); y = Math.round(y);
   ctx.globalAlpha = alpha;
-  // shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 5, y - 1, 11, 2);
-  // legs
-  const step = pose === 'walk' ? Math.round(Math.sin(phase) * 1.5) : 0;
-  r(x - 3, y - 6, 2, 5 + step, PAL.pants); r(x + 1, y - 6, 2, 5 - step, PAL.pants);
-  r(x - 3, y - 1 + step, 3, 1, PAL.shoe); r(x + 1, y - 1 - step, 3, 1, PAL.shoe);
+  if (pose === 'sit') {
+    // seated: shins in front of the seat, body raised onto the cushion
+    r(x - 3, y - 5, 2, 4, PAL.pants); r(x + 1, y - 5, 2, 4, PAL.pants);
+    r(x - 4, y - 1, 3, 1, PAL.shoe); r(x + 1, y - 1, 3, 1, PAL.shoe);
+    r(x - 4, y - 8, 9, 3, PAL.pants); // thighs
+    y -= 4;
+    pose = 'sip';
+  } else {
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 5, y - 1, 11, 2);
+    // legs
+    const step = pose === 'walk' ? Math.round(Math.sin(phase) * 1.5) : 0;
+    r(x - 3, y - 6, 2, 5 + step, PAL.pants); r(x + 1, y - 6, 2, 5 - step, PAL.pants);
+    r(x - 3, y - 1 + step, 3, 1, PAL.shoe); r(x + 1, y - 1 - step, 3, 1, PAL.shoe);
+  }
   // coat
   const coatS = shade(coat);
   r(x - 4, y - 14, 9, 9, coat);
@@ -366,7 +406,7 @@ export function drawPerson(x, y, o) {
     r(x + 5, y - 13 - swing, 2, 6, coatS); r(x + 5, y - 7 - swing, 2, 1, skin);
   }
   // clipboard (lab head)
-  if (head && (pose === 'stand' || pose === 'walk' || pose === 'point')) {
+  if ((head || clipboard) && (pose === 'stand' || pose === 'walk' || pose === 'point')) {
     r(x - 8, y - 12, 4, 5, PAL.wood); r(x - 7, y - 11, 2, 3, PAL.paper); px(x - 7, y - 13, PAL.metal);
   }
   // head
