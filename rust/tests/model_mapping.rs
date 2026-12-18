@@ -456,3 +456,141 @@ fn demo_swarm_start_sanitized() {
     let ev = sanitize(&json!({ "type": "agent_start", "sid": "demo", "phase": "Implement", "batch": "wf_demo1", "label": "impl:1", "aid": "w1" }), 0.0).unwrap();
     assert_eq!((ev.phase.as_deref(), ev.batch.as_deref()), (Some("Implement"), Some("wf_demo1")));
 }
+
+// ---- repos.test.mjs / world.test.mjs: repo, country, xmsg sanitize; _xto from the hook ----
+
+#[test]
+fn sanitize_repo_keeps_key_name_branch_kind_only() {
+    let r = sanitize(
+        &json!({ "type": "repo", "sid": "s", "aid": "main", "ts": 1,
+            "repo": { "key": "abc123def456", "name": "x".repeat(80), "branch": "b".repeat(90), "kind": "worktree", "root": "/secret/root" },
+            "home": true, "paths": ["/secret"], "_paths": ["/secret"] }),
+        0.0,
+    )
+    .unwrap();
+    let rr = r.repo.as_ref().unwrap();
+    assert_eq!(rr.key, "abc123def456");
+    assert!(rr.name.chars().count() <= 40 && rr.branch.chars().count() <= 60);
+    assert_eq!(rr.kind, "worktree");
+    assert_eq!(r.home, Some(true));
+    let text = stringify(&r);
+    assert!(!text.contains("/secret"), "{text}");
+    assert!(text.contains(r#""type":"repo","repo":{"key":"abc123def456","name":""#), "{text}");
+    assert!(text.ends_with(r#""kind":"worktree"},"home":true}"#), "{text}");
+    for bad in [
+        json!({ "type": "repo", "sid": "s", "repo": { "key": "../x", "name": "n", "kind": "repo" } }),
+        json!({ "type": "repo", "sid": "s", "repo": { "key": "k", "name": "n", "kind": "evil" } }),
+        json!({ "type": "repo", "sid": "s" }),
+        json!({ "type": "repo", "sid": "s", "repo": { "key": "k".repeat(65), "kind": "repo" } }),
+    ] {
+        assert!(sanitize(&bad, 0.0).is_none(), "{bad}");
+    }
+    // home only when === true; name / branch String(x || '')
+    let r = sanitize(
+        &json!({ "type": "repo", "ts": 1, "repo": { "key": "k", "name": 7, "kind": "repo" }, "home": 1 }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(
+        stringify(&r),
+        r#"{"ts":1,"sid":"session","aid":"main","type":"repo","repo":{"key":"k","name":"7","branch":"","kind":"repo"}}"#
+    );
+    // a non-repo event never carries repo / paths
+    let t = sanitize(
+        &json!({ "type": "tool_start", "sid": "s", "tool": "Read", "paths": ["/secret/a"], "_paths": ["/secret/a"], "repo": { "key": "k", "name": "n", "kind": "repo" } }),
+        0.0,
+    )
+    .unwrap();
+    let text = stringify(&t);
+    assert!(!text.contains("paths") && !text.contains("repo"), "{text}");
+}
+
+#[test]
+fn sanitize_country_and_xmsg_whitelists() {
+    assert!(sanitize(&json!({ "type": "country", "sid": "s", "name": "x", "key": "/home/me" }), 0.0).is_none());
+    let c = sanitize(
+        &json!({ "type": "country", "ts": 1, "sid": "s", "name": "Long name ".repeat(6), "key": "p0123", "cwd": "/home/me/app", "message": "hi" }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(c.name.as_deref().unwrap().chars().count(), 32);
+    assert_eq!(c.cwd, None);
+    let text = stringify(&c);
+    assert!(
+        text.starts_with(r#"{"ts":1,"sid":"s","aid":"main","type":"country","key":"p0123","name":"Long"#),
+        "{text}"
+    );
+    assert!(!text.contains("message"));
+
+    for bad in [
+        json!({ "type": "xmsg", "sid": "s", "k": "k1", "toSid": "t", "kind": "telepathy" }),
+        json!({ "type": "xmsg", "sid": "s", "k": "k1", "toSid": "../x", "kind": "xsession" }),
+        json!({ "type": "xmsg", "sid": "s", "k": "x".repeat(81), "toSid": "t", "kind": "xsession" }),
+        json!({ "type": "xmsg", "sid": "s", "k": "a b", "toSid": "t", "kind": "xsession" }),
+        json!({ "type": "xmsg", "sid": "s", "toSid": "t", "kind": "xsession" }),
+    ] {
+        assert!(sanitize(&bad, 0.0).is_none(), "{bad}");
+    }
+    let x = sanitize(
+        &json!({ "type": "xmsg", "ts": 5, "sid": "s", "k": "toolu_1", "toSid": "t", "toAid": "bad aid!", "kind": "xsession",
+            "body": "secret", "summary": "x", "_xto": "y", "tool": "SendMessage", "station": "talk", "cwd": "/a/b",
+            "label": "L", "talkTo": "main", "talkKind": "task" }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(
+        stringify(&x),
+        r#"{"ts":5,"sid":"s","aid":"main","type":"xmsg","k":"toolu_1","toSid":"t","kind":"xsession","toAid":"main"}"#
+    );
+    let x = sanitize(
+        &json!({ "type": "xmsg", "ts": 5, "k": "in:u1.x", "toSid": "t", "toAid": "a-1", "kind": "handback" }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(x.to_aid.as_deref(), Some("a-1"));
+    assert_eq!(x.k.as_deref(), Some("in:u1.x"));
+}
+
+#[test]
+fn hook_sub_agent_send_message_target_is_xto_and_sanitize_drops_it() {
+    let sub = |input: Value| {
+        one(
+            json!({ "hook_event_name": "PreToolUse", "agent_id": "a9", "tool_name": "SendMessage", "tool_input": input }),
+        )
+    };
+    let e = sub(json!({ "to": "bbbbbbbb-2222", "message": "hi" }));
+    assert_eq!(e["_xto"], "bbbbbbbb-2222");
+    assert_eq!(e["talkTo"], "main");
+    assert_eq!(e["talkKind"], "report");
+    assert!(stringify(&e).ends_with(r#""talkTo":"main","talkKind":"report","_xto":"bbbbbbbb-2222"}"#), "{e}");
+    assert_eq!(sub(json!({ "recipient": "Brimstone" }))["_xto"], "Brimstone");
+    assert_eq!(sub(json!({ "to": "", "recipient": "R" }))["_xto"], "R");
+    assert!(sub(json!({ "to": "main" })).get("_xto").is_none());
+    assert!(sub(json!({ "to": 5 })).get("_xto").is_none());
+    assert!(sub(json!({})).get("_xto").is_none());
+    assert_eq!(sub(json!({ "to": "ab cd ".repeat(30) }))["_xto"], format!("{}…", &"ab cd ".repeat(11)[..63]));
+    // the head's SendMessage: talkTo carries the target, no _xto
+    let h =
+        one(json!({ "hook_event_name": "PreToolUse", "tool_name": "SendMessage", "tool_input": { "to": "other" } }));
+    assert!(h.get("_xto").is_none());
+    assert_eq!(h["talkTo"], "other");
+    // not a talk tool
+    let r = one(
+        json!({ "hook_event_name": "PreToolUse", "agent_id": "a9", "tool_name": "Read", "tool_input": { "to": "x" } }),
+    );
+    assert!(r.get("_xto").is_none());
+    // sanitize never passes it (nor _xin / _paths)
+    let mut raw = sub(json!({ "to": "peer" }));
+    raw["_xin"] = json!({ "refs": ["x"], "handback": true });
+    raw["_paths"] = json!(["/home/u/a"]);
+    let text = stringify(&sanitize(&raw, 0.0).unwrap());
+    assert!(!text.contains("_x") && !text.contains("_paths") && !text.contains("peer"), "{text}");
+}
+
+#[test]
+fn hook_events_never_carry_paths() {
+    let h = one(
+        json!({ "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": { "file_path": "/home/u/proj/a.js" } }),
+    );
+    assert!(h.get("_paths").is_none() && h.get("paths").is_none());
+}

@@ -2,7 +2,7 @@
 //!
 //! Every event source builds a raw `serde_json::Value` and goes through [`sanitize`].
 
-use crate::event::{LabEvent, Lines, Tokens, EVENT_TYPES};
+use crate::event::{LabEvent, Lines, RepoRef, Tokens, EVENT_TYPES};
 use crate::js::{is_finite, js_regex, js_round, js_string, num, truthy, utf16_prefix, JsNum};
 use crate::redact::{short, short_value};
 use indexmap::IndexMap;
@@ -630,6 +630,15 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
                 for (k, v) in talk {
                     ev.set(&k, Some(v));
                 }
+                // a sub-agent's SendMessage target (talkTo is always 'main' for it): only used by
+                // the server to spot messages to other sessions, dropped by sanitize
+                if aid != "main" && tool_input.is_some_and(|v| v.is_object() || v.is_array()) {
+                    let ti = tool_input.unwrap();
+                    let xto = first_truthy(ti, &["to"]).or_else(|| get(ti, "recipient"));
+                    if let Some(x) = xto.and_then(Value::as_str).filter(|x| !x.is_empty() && *x != "main") {
+                        ev.set("_xto", Some(s(&short(x, 64))));
+                    }
+                }
             }
             vec![ev]
         }
@@ -879,5 +888,63 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
         };
         out.tokens = Some(Tokens { ctx: n(get(tk, "ctx")), out: n(get(tk, "out")), out_delta: n(get(tk, "outDelta")) });
     }
+    match kind {
+        "repo" => {
+            // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
+            let r = f("repo").filter(|v| v.is_object() || v.is_array())?;
+            let key = get(r, "key").and_then(Value::as_str).filter(|k| safe_key(k))?;
+            let rk = get(r, "kind").and_then(Value::as_str).filter(|k| REPO_KINDS.contains(k))?;
+            out.repo = Some(RepoRef {
+                key: key.into(),
+                name: short(&text_or_empty(get(r, "name")), 40),
+                branch: short(&text_or_empty(get(r, "branch")), 60),
+                kind: rk.into(),
+            });
+            if f("home") == Some(&Value::Bool(true)) {
+                out.home = Some(true);
+            }
+        }
+        "country" => {
+            // { name (display name, <=32), key (hashed project folder) }: never a path
+            let key = f("key").and_then(Value::as_str).filter(|k| safe_key(k))?;
+            out.key = Some(key.into());
+            out.name = Some(short(&text_or_empty(f("name")), 32));
+            out.cwd = None;
+        }
+        "xmsg" => {
+            // a message between agents / sessions: ids + kind only, never the message
+            let k = f("k").and_then(Value::as_str).filter(|k| xmsg_key(k))?;
+            let to_sid = f("toSid").and_then(Value::as_str).filter(|k| safe_key(k))?;
+            let xk = f("kind").and_then(Value::as_str).filter(|k| XMSG_KINDS.contains(k))?;
+            out.k = Some(k.into());
+            out.to_sid = Some(to_sid.into());
+            out.xkind = Some(xk.into());
+            out.to_aid = Some(f("toAid").and_then(Value::as_str).filter(|k| safe_key(k)).unwrap_or("main").into());
+            out.summary = None;
+            out.tool = None;
+            out.station = None;
+            out.cwd = None;
+            out.label = None;
+            out.talk_to = None;
+            out.talk_kind = None;
+        }
+        _ => {}
+    }
     Some(out)
+}
+
+/// XMSG_KINDS in lib/mapping.mjs.
+pub const XMSG_KINDS: &[&str] = &["send", "handback", "xsession"];
+/// REPO_KINDS in lib/mapping.mjs.
+pub const REPO_KINDS: &[&str] = &["repo", "submodule", "worktree"];
+
+/// SAFE_KEY `/^[\w-]{1,64}$/` (also the repo key check).
+pub fn safe_key(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+/// `/^[\w:.-]{1,80}$/` (xmsg dedupe key).
+fn xmsg_key(k: &str) -> bool {
+    (1..=80).contains(&k.len())
+        && k.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':' | b'.'))
 }

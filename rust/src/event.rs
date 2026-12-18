@@ -22,7 +22,23 @@ pub const EVENT_TYPES: &[&str] = &[
     "usage",
     "think",
     "statusline",
+    "repo",
+    "country",
+    "xmsg",
 ];
+
+/// `repo` event payload `{key, name, branch, kind}` (key = hashed path; never a path itself).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RepoRef {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub kind: String,
+}
 
 /// `lines: {add, del}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -94,15 +110,39 @@ pub struct LabEvent {
     pub tool_use_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tokens: Option<Tokens>,
+    /// `repo` events: `{key, name, branch, kind}`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub repo: Option<RepoRef>,
+    /// `repo` events: the session's home repo (only ever `true`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub home: Option<bool>,
+    /// `country` events: hashed project folder.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub key: Option<String>,
+    /// `country` events: display name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// `xmsg` events: dedupe key.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub k: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub to_sid: Option<String>,
+    /// `xmsg` events: `send` | `handback` | `xsession` (wire key `kind`).
+    #[serde(rename = "kind", skip_serializing_if = "Option::is_none", default)]
+    pub xkind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub to_aid: Option<String>,
 }
 
-/// `snapshot(state)` shape: `{sessions, feed, seq}` (state.lastFeed is never serialised).
+/// `snapshot(state)` shape: `{sessions, feed, seq, links}` (state.lastFeed is never serialised).
 /// Sessions are kept as JSON values here; the typed records live in `state.rs`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub sessions: JsMap<Value>,
     pub feed: Vec<Value>,
     pub seq: JsNum,
+    #[serde(default)]
+    pub links: Vec<Value>,
 }
 
 /// `assets: {css, js}` (dev mode; first 12 hex of the sha1s).
