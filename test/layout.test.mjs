@@ -197,3 +197,13 @@ test('assignSlot: lowest free without groups; groups share a bay and spill; full
   assert.equal(assignSlot(L, used, 'wf/Fix', bays), -1);
   assert.equal(assignSlot(L, used, null), -1);
 });
+
+test('assignSlot: a burst that becomes a group late joins the bay of its first members', () => {
+  const L0 = buildLayout(0);
+  // a1 and a2 came in before the burst had 3 members (no group): slots 0, 1 in bay A
+  assert.equal(L0.slots[assignSlot(L0, new Map([[0, null], [1, null]]), 'c:a1')].bay, 1, 'without adopting: the 3rd member is sent away');
+  // the app re-tags a1/a2 with the group key and pins the group to a1's bay
+  const i = assignSlot(L0, new Map([[0, 'c:a1'], [1, 'c:a1']]), 'c:a1', new Map([['c:a1', L0.slots[0].bay]]));
+  assert.equal(L0.slots[i].bay, 0);
+  assert.equal(i, 4);
+});
