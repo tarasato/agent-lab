@@ -851,9 +851,12 @@ export function createWorld(env) {
     const W0 = view.width, H0 = view.height;
     const k = W0 / cam.w;
     const ch = cam.w / aspect();
-    // low-res buffer = the visible part of the world at 1 world px per buffer px
-    const ix = Math.floor(cam.x), iy = Math.floor(cam.y);
-    const bw = Math.ceil(cam.w) + 2, bh = Math.ceil(ch) + 2;
+    // low-res buffer = the visible part of the world at bs buffer px per world px: 1 when zoomed in
+    // (crisp pixel art, scaled up below), the display scale k when zoomed out (never more buffer
+    // pixels than the canvas shows, whatever the size of the world)
+    const bs = Math.min(1, k);
+    const ix = Math.floor(cam.x * bs), iy = Math.floor(cam.y * bs);
+    const bw = Math.ceil(cam.w * bs) + 2, bh = Math.ceil(ch * bs) + 2;
     const BW = Math.ceil(bw / 64) * 64, BH = Math.ceil(bh / 64) * 64;
     if (buf.width !== BW || buf.height !== BH) { buf.width = BW; buf.height = BH; }
     bctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -861,24 +864,24 @@ export function createWorld(env) {
     bctx.imageSmoothingEnabled = false;
     CA.setCtx(bctx); A.setCtx(bctx);
     // the sea between the islands: a few stars
-    for (let gy = Math.floor(iy / 48); gy <= Math.floor((iy + bh) / 48); gy++) for (let gx = Math.floor(ix / 48); gx <= Math.floor((ix + bw) / 48); gx++) {
+    for (let gy = Math.floor(cam.y / 48); gy <= Math.floor((cam.y + ch) / 48); gy++) for (let gx = Math.floor(cam.x / 48); gx <= Math.floor((cam.x + cam.w) / 48); gx++) {
       const h = W.hash(gx + ',' + gy);
       if (h % 3) continue;
       bctx.fillStyle = h % 7 ? '#262c4c' : '#9fb3ff';
-      bctx.fillRect(gx * 48 + (h >>> 4) % 48 - ix, gy * 48 + (h >>> 10) % 48 - iy, 1, 1);
+      bctx.fillRect(Math.floor((gx * 48 + (h >>> 4) % 48) * bs) - ix, Math.floor((gy * 48 + (h >>> 10) % 48) * bs) - iy, 1, 1);
     }
     for (const K of countries.values()) {
       if (!K.city || !K.wc || !countryInView(K, 24)) continue;
-      const ox = K.wc.x - ix, oy = K.wc.y - iy;
+      const ox = K.wc.x * bs - ix, oy = K.wc.y * bs - iy;
       bctx.setTransform(1, 0, 0, 1, 0, 0);
-      bctx.drawImage(layerOf(K), ox, oy, K.city.w, K.city.h);
+      bctx.drawImage(layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
       const tint = K.amb && !K.sleeping ? CA.skyTint(K.amb.sky.night) : null;
-      if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox, oy, K.city.w, K.city.h); }
-      bctx.setTransform(1, 0, 0, 1, ox, oy);
+      if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox, oy, K.city.w * bs, K.city.h * bs); }
+      bctx.setTransform(bs, 0, 0, bs, ox, oy);
       drawCountry(K, t, nowMs, nowP, { x: cam.x - K.wc.x, y: cam.y - K.wc.y, w: cam.w });
     }
     // messengers (world px)
-    bctx.setTransform(1, 0, 0, 1, -ix, -iy);
+    bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
     for (const m of messengers) {
       const p = messengerAt(m, nowP);
       if (p.alpha <= 0 || !C.inView(cam, { x: p.x - 12, y: p.y - 30, w: 24, h: 36 }, 0, aspect())) continue;
@@ -892,7 +895,8 @@ export function createWorld(env) {
     vctx.setTransform(1, 0, 0, 1, 0, 0);
     vctx.imageSmoothingEnabled = false;
     vctx.fillStyle = CA.CPAL.void; vctx.fillRect(0, 0, W0, H0);
-    vctx.drawImage(buf, 0, 0, bw, bh, -(cam.x - ix) * k, -(cam.y - iy) * k, bw * k, bh * k);
+    const up = k / bs;
+    vctx.drawImage(buf, 0, 0, bw, bh, -(cam.x * bs - ix) * up, -(cam.y * bs - iy) * up, bw * up, bh * up);
     overlay(t, nowMs, k);
   }
 
@@ -1451,6 +1455,7 @@ export function createWorld(env) {
       const first = countries.get(hudSid());
       return {
         world, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, hudBox, banners,
+        buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,
         /** Screen px of an actor's feet (world = country offset + local). */
         toScreen(key) { const hit = actorOf(key); if (!hit || !cam) return null; const k = view.width / cam.w; return { x: (hit.K.wc.x + hit.a.x - cam.x) * k, y: (hit.K.wc.y + hit.a.y - cam.y) * k }; },
