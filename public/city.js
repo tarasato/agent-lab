@@ -251,8 +251,19 @@ export function createCity(env) {
 
   // ---------------------------------------------------------- camera
   const dpr = () => window.devicePixelRatio || 1;
-  const maxW = () => Math.max(city.w, city.h * C.ASPECT) * 1.05;
-  const clamp = (c) => C.camClamp(c, city, { minW: MIN_W, maxW: maxW() });
+  let topFrac = 0; // uiTop(), measured once per frame
+  const maxW = () => Math.max(city.w, (city.h * C.ASPECT) / (1 - topFrac)) * 1.05;
+  /** Fraction of the view height under the herald board / toolbar (kept clear of the action). */
+  function uiTop() {
+    if (!active || !view.height) return 0;
+    let bottom = hudBox ? hudBox.y + hudBox.h : 0;
+    if (!bar.hidden) {
+      const vr = view.getBoundingClientRect(), br = bar.getBoundingClientRect();
+      if (vr.height) bottom = Math.max(bottom, (br.bottom - vr.top) * (view.height / vr.height));
+    }
+    return bottom ? Math.min(0.45, (bottom + 4 * dpr()) / view.height) : 0;
+  }
+  const clamp = (c) => C.camClamp(c, city, { minW: MIN_W, maxW: maxW(), top: topFrac });
 
   function autoTarget() {
     const pts = [];
@@ -277,7 +288,7 @@ export function createCity(env) {
       pts.push({ x: c.x + c.w / 2, y: c.y }, { x: c.x + c.w / 2, y: c.y + c.h });
     }
     const bb = C.boundsOf(pts, crowd > 8 ? 24 : 56);
-    return clamp(C.camFit(bb, { pad: 0, minW: crowd > 8 ? 380 : 440, maxW: maxW() }));
+    return clamp(C.camFit(bb, { pad: 0, minW: crowd > 8 ? 380 : 440, maxW: maxW(), top: topFrac }));
   }
 
   function updateCam(dt) {
@@ -293,7 +304,7 @@ export function createCity(env) {
 
   function overview() {
     mode = 'auto'; followKey = null;
-    cam = clamp(C.camFit({ x: 0, y: 0, w: city.w, h: city.h }, { pad: 0, maxW: maxW() }));
+    cam = clamp(C.camFit({ x: 0, y: 0, w: city.w, h: city.h }, { pad: 0, maxW: maxW(), top: topFrac }));
     renderCard();
   }
   function zoomBy(f, fx0 = 0.5, fy0 = 0.5) {
@@ -834,6 +845,7 @@ export function createCity(env) {
       const nowMs = now(), nowP = performance.now();
       sync(nowMs, nowP);
       step(dt, nowP);
+      topFrac = uiTop();
       updateCam(dt);
       draw(nowMs, nowP);
     },
