@@ -2,8 +2,9 @@ import { createState, applyEvent, latestSession, displayNames } from '/lib/state
 import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
 import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { groupAgents } from '/lib/groups.mjs';
+import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
+import { ambience } from '/lib/ambience.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -504,7 +505,10 @@ function draw() {
   const researchers = [...actors.values()].filter((a) => !a.head);
   const doorOpen = [...actors.values()].some((a) => Math.hypot(a.x - DOOR.x, a.y - DOOR.y) < 22) ? 1 : 0;
   const bars = [...actors.values()].map((a) => ({ level: a.agent && a.agent.status === 'working' ? 1 : 0.2, color: a.head ? PAL.cyan : a.coat }));
-  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0, lampOn, phaseBoard: tier >= 1 && frameGroups.length > 0 });
+  // the room mirrors the focused session's status line (lib/ambience.mjs)
+  const sesE = state.sessions[focusId()];
+  const env = sesE ? ambience(sesE, nowMs, { idleAfterMs: IDLE_AFTER, groups: frameGroups }) : null;
+  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0, lampOn, phaseBoard: tier >= 1 && frameGroups.length > 0, env });
 
   // counters + shared stations
   A.drawCounter(32, 152, t); A.drawCounter(238, 330, t);
@@ -520,6 +524,18 @@ function draw() {
   items.push({ y: ROCKET_PAD.y, draw: () => A.propRocket(ROCKET_PAD.x, ROCKET_PAD.y, t, headSt === 'rocket', headRes, nowMs, fx) });
   items.push({ y: BIN.y, draw: () => A.propRecycleBin(BIN.x, BIN.y, t, headSt === 'recycle', fx) });
   items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, !head || head.walking || head.reading ? false : (headSt === 'console' || headSt === 'summon' || headSt === 'waiting'), fx) });
+  // status corner under the sign: coolant tank (context) · reactor (effort) · power cabinet (limits, cost)
+  const EP = A.ENV_POS;
+  items.push({ y: EP.reactor.y, draw: () => {
+    A.propCoolantTank(EP.tank.x, EP.tank.y, t, env && env.ctx, fx);
+    A.propReactor(EP.reactor.x, EP.reactor.y, t, env && env.reactor, fx);
+    A.propCabinet(EP.cabinet.x, EP.cabinet.y, t, env && env.limits, env && env.cost);
+  } });
+  // compaction: cleaning robots sweep the walking lanes
+  if (env && env.cleaning.crew) for (let i = 0; i < env.cleaning.crew; i++) {
+    const p = cleanerPos(i, t);
+    items.push({ y: p.y, draw: () => A.drawCleaner(p.x, p.y, t, p.dir, fx) });
+  }
   for (const so of L.sofas) {
     items.push({ y: so.y - 0.5, draw: () => A.drawLoungeBack(so.x, so.y, t) });
     items.push({ y: so.y + 0.5, draw: () => A.drawLoungeFront(so.x, so.y, t, fx) });
@@ -550,6 +566,7 @@ function draw() {
   for (const it of items) it.draw();
   if (headSt === 'summon') A.propPortal(DOOR.x, DOOR.y - 14, t);
   fx.draw();
+  if (env) A.drawHaze(t, env.haze, env.lampDim);
   if (revealing && reveal < REVEAL_MS) {
     // the new wing starts dark and fades in
     bctx.fillStyle = `rgba(5,7,13,${(0.85 * (1 - reveal / REVEAL_MS)).toFixed(3)})`;
@@ -562,6 +579,14 @@ function draw() {
   vctx.clearRect(0, 0, view.width, view.height);
   vctx.drawImage(buf, 0, 0, camW, (camW * 9) / 16, 0, 0, view.width, view.height);
   drawOverlay(t, nowMs);
+}
+
+/** Cleaning robot i: ping-pongs along a walking lane (lane 100 stays clear of the rocket pad). */
+function cleanerPos(i, t) {
+  const lane = L.lanes[i % L.lanes.length];
+  const x0 = 40, x1 = lane === L.lanes[0] ? 328 : L.w - 40;
+  const span = x1 - x0, d = (t * 18 + i * 137) % (2 * span);
+  return d < span ? { x: x0 + d, y: lane + 2, dir: 1 } : { x: x1 - (d - span), y: lane + 2, dir: -1 };
 }
 
 function drawBenchProp(a, s, t, nowMs) {
@@ -893,6 +918,18 @@ function drawIcon(id, cnv) {
       case 'walk': A.setCtx(sc); sc.fillStyle = '#05070d'; sc.fillRect(2, 6, 12, 24); person(26, 30, 'walk'); break;
       case 'tag': person(x, y + 1, 'stand', { coat: A.COATS[2] }); break;
       case 'monitor': sc.fillStyle = '#5a6488'; sc.fillRect(3, 5, 34, 22); sc.fillStyle = '#03140c'; sc.fillRect(5, 7, 30, 18); sc.fillStyle = '#7dff9a'; [16, 22, 12, 26, 18].forEach((w, i) => sc.fillRect(7, 9 + i * 3, w, 1)); sc.fillStyle = '#ffe066'; sc.fillRect(7, 24, 2, 1); break;
+      // the environment (lib/ambience.mjs)
+      case 'env-ctx': A.propCoolantTank(12, 30, t, { level: 0.3, tone: 'ok' }, null); A.propCoolantTank(28, 30, t, { level: 0.9, tone: 'crit' }, null); sc.fillStyle = 'rgba(170,184,210,0.14)'; sc.fillRect(0, 22, 40, 10); break;
+      case 'env-limits': A.propCabinet(20, 30, t, { five: { level: 0.85, tone: 'crit' }, seven: { level: 0.3, tone: 'ok' }, alarm: 'crit' }, null); break;
+      case 'env-cost': A.drawCoinJar(13, 29, { coins: 3 }); A.drawCoinJar(28, 29, { coins: 12 }); break;
+      case 'env-reactor': A.propReactor(11, 30, t, { level: 0.2 }, null); A.propReactor(29, 30, t, { level: 1 }, null); break;
+      case 'env-sky': A.drawWindow(t, 0, 6, { night: 0 }); A.drawWindow(t, 20, 6, { night: 1 }); break;
+      case 'env-clean': A.drawCleaner(12, 26, t, 1, null); A.drawCleaner(30, 20, t + 0.5, -1, null); break;
+      case 'env-hum': {
+        sc.fillStyle = '#3b4566'; sc.fillRect(0, 14, 40, 3); sc.fillStyle = '#56628c'; sc.fillRect(0, 14, 40, 1);
+        PHASE_COLORS.slice(0, 3).forEach((c, i) => { sc.fillStyle = c; sc.fillRect(3 + i * 13, 15, 5, 1); sc.fillRect(4 + i * 13, 14, 3, 1); sc.fillRect(4 + i * 13, 16, 3, 1); });
+        break;
+      }
       default: if (A.PROPS[id]) A.PROPS[id](x, y, t, true, null, 0, null);
     }
   } finally { A.setCtx(bctx); }
@@ -906,15 +943,20 @@ function renderGuide() {
   $('guide-close').textContent = T.guide.close;
   $('guide-note').textContent = T.guide.note;
   box.innerHTML = '';
+  let envHead = false;
   for (const e of buildLegend()) {
     const [name, meaning] = T.legend[e.id] || [e.id, ''];
+    if (e.env && !envHead) {
+      envHead = true;
+      const h = document.createElement('li'); h.className = 'section'; h.textContent = T.guide.env; box.appendChild(h);
+    }
     const li = document.createElement('li');
     const cnv = document.createElement('canvas');
     cnv.width = ICON_W * 2; cnv.height = ICON_H * 2; cnv.className = 'icon';
     drawIcon(e.id, cnv);
     const body = document.createElement('div');
-    const tools = e.tools.length ? `<div class="tools"><span>${esc(T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
-    const trig = e.triggers.length ? `<div class="tools"><span>${esc(T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+    const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? T.guide.source : T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+    const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? T.guide.levels : T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
     body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
     li.append(cnv, body);
     box.appendChild(li);
