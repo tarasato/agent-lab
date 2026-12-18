@@ -1,4 +1,4 @@
-import { createState, applyEvent, latestSession } from '/lib/state.mjs';
+import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -40,6 +40,7 @@ let connected = false;
 const actors = new Map();
 const fx = new A.Particles();
 const now = () => Date.now() + clockOffset;
+const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
 
 // ------------------------------------------------------------ canvas
 const view = document.getElementById('lab');
@@ -298,17 +299,23 @@ function drawOverlay(t, nowMs) {
     return;
   }
 
+  const names = namesFor(sid);
   for (const a of actors.values()) {
     const ag = a.agent; if (!ag) continue;
     const x = a.x * k; const topY = (a.y - 25) * k;
     // name tag
-    const name = a.head ? T.head : (ag.label || T.researcher);
+    const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
     c.font = font(fs, 700);
     const nm = clip(c, name, Math.max(k * 46, fs * 7));
     const nw = c.measureText(nm).width + fs * 0.8;
     c.globalAlpha = a.alpha ?? 1;
     roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
     c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
+    if (!a.head && ag.agentType && !a.walking) {
+      c.font = font(Math.round(fs * 0.78), 500);
+      c.fillStyle = 'rgba(199,207,232,0.8)';
+      c.fillText(clip(c, ag.agentType, Math.max(k * 40, fs * 7)), x, (a.y + 15) * k);
+    }
     // speech bubble
     if (!a.walking || a.mode === 'work') {
       let text = '';
@@ -380,6 +387,7 @@ function renderPanel(force) {
 
   const sid = focusId();
   const s = sid && state.sessions[sid];
+  const names = namesFor(sid);
   const list = $('agents');
   list.innerHTML = '';
   if (s) {
@@ -393,7 +401,7 @@ function renderPanel(force) {
       const elapsed = (ag.endedAt || now()) - ag.startedAt;
       const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
       const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
-      li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : ag.label || T.researcher)}</b><span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
+      li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${tools}${tok}</div>`;
       list.appendChild(li);
@@ -406,7 +414,7 @@ function renderPanel(force) {
   if (!items.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = T.empty; feed.appendChild(li); }
   for (const f of items) {
     const li = document.createElement('li');
-    const who = f.aid === 'main' ? T.head : f.label || T.researcher;
+    const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
     let what;
     if (f.type === 'tool_start') what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
     else if (f.type === 'tool_end') { what = `${T.ev.fail} · ${f.summary || f.tool}`; li.className = 'bad'; }
