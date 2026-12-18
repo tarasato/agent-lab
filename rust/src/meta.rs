@@ -63,7 +63,7 @@ pub(crate) fn safe_readdir(d: &Path) -> Vec<String> {
 pub(crate) fn read_json(file: &Path) -> Option<Value> {
     let bytes = std::fs::read(file).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    serde_json::from_str(&text).ok()
+    crate::js::parse_json(&text).ok()
 }
 
 /// `readAgentMeta(file, batch = '')`: None when unreadable / not JSON.

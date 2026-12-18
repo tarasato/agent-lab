@@ -308,7 +308,7 @@ pub fn parse_jsonl(text: &str, sid: &str, aid: &str, clock: SharedClock) -> Vec<
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(j) = serde_json::from_str::<Value>(line) {
+        if let Ok(j) = crate::js::parse_json(line) {
             out.extend(p.parse(&j));
         }
     }
@@ -330,7 +330,7 @@ pub fn read_tail_objects(file: &Path, bytes: u64) -> (Vec<Value>, u64) {
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(j) = serde_json::from_str::<Value>(line) {
+        if let Ok(j) = crate::js::parse_json(line) {
             objs.push(j);
         }
     }

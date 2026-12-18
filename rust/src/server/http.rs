@@ -220,7 +220,7 @@ pub async fn handle(
                 }
             }
         }
-        let Ok(j) = serde_json::from_str::<serde_json::Value>(&text) else {
+        let Ok(j) = crate::js::parse_json(&text) else {
             return Ok(simple(StatusCode::BAD_REQUEST, ""));
         };
         // Node publishes before it answers: wait until the actor has applied the post, so whatever

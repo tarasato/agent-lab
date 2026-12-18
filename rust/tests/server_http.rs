@@ -328,3 +328,23 @@ async fn closed_lab_stops_accepting() {
     let refused = eventually(2000, || async { tokio::net::TcpStream::connect(s.addr).await.is_err() }).await;
     assert!(refused, "listener closed with the lab");
 }
+
+#[tokio::test]
+async fn lone_surrogate_escapes_are_accepted_like_json_parse() {
+    // the hook client cuts strings in UTF-16 units (redact.short): an emoji at the cut leaves a
+    // lone high surrogate, which JSON.stringify writes as `\ud83d`. Node's JSON.parse takes it.
+    let tmp = TempDir::new("http");
+    let s = start(opts(tmp.path())).await;
+    let body = format!(
+        r#"{{"events":[{{"ts":{T0},"sid":"s1","aid":"main","type":"tool_start","tool":"Bash","station":"rocket","summary":"hi \ud83d"}}]}}"#
+    );
+    let r =
+        request(s.addr, "POST", "/hook", Some("127.0.0.1"), &[("Content-Type", "application/json")], body.as_bytes())
+            .await
+            .unwrap();
+    assert_eq!(r.status, 204);
+    s.flush().await;
+    let st = s.state().await;
+    assert_eq!(st["sessions"]["s1"]["agents"]["main"]["summary"], "hi \u{fffd}");
+    s.h.close().await;
+}
