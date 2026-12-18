@@ -1,5 +1,5 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
-import { buildLegend } from '/lib/legend.mjs';
+import { buildLegend, buildCityLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
 import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
@@ -9,6 +9,9 @@ import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W
 import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop } from './btop.js';
 import * as A from './art.js';
+import * as CA from './city-art.js';
+import { createCity } from './city.js';
+import { buildCity } from '/lib/city.mjs';
 
 const { PAL } = A;
 
@@ -80,6 +83,19 @@ buf.width = L.w; buf.height = L.h;
 const bctx = buf.getContext('2d');
 A.setCtx(bctx);
 A.setWorld({ w: L.w, h: L.h, tier: 0 });
+
+// City theme (a second renderer on the same canvas; the side panel, guide and data are shared)
+let theme = (() => {
+  const q = new URLSearchParams(location.search).get('theme');
+  if (q === 'city' || q === 'lab') return q;
+  try { return localStorage.getItem('agentlab.theme') === 'city' ? 'city' : 'lab'; } catch { return 'lab'; }
+})();
+const city = createCity({
+  view, T, labCtx: bctx, now, looks: (k) => looks(k), idleAfter: IDLE_AFTER,
+  getSession: () => { const id = focusId(); return id ? state.sessions[id] : null; },
+  getNames: () => namesFor(focusId()),
+  effectiveStation: (ag) => effectiveStation(ag),
+});
 
 function applyLayout(t) {
   tier = t; L = buildLayout(t); nav = buildNav(L); lower = null;
@@ -499,11 +515,14 @@ function refreshGroups() {
 function frame(ts) {
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts; tSec += dt;
-  syncActors();
-  refreshGroups();
-  stepActors(dt);
-  fx.step(dt);
-  draw(dt);
+  if (theme === 'city') city.frame(dt);
+  else {
+    syncActors();
+    refreshGroups();
+    stepActors(dt);
+    fx.step(dt);
+    draw(dt);
+  }
   requestAnimationFrame(frame);
 }
 
@@ -1042,15 +1061,58 @@ function drawIcon(id, cnv) {
   g.drawImage(small, 0, 0, cnv.width, cnv.height);
 }
 
+// City guide icons: the district drawn small (from the same art as the city)
+const ICON_CITY = buildCity([]);
+function drawCityIcon(id, cnv) {
+  const g = cnv.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  const small = document.createElement('canvas');
+  small.width = 120; small.height = 96;
+  const sc = small.getContext('2d');
+  sc.fillStyle = '#121a2e'; sc.fillRect(0, 0, 120, 96);
+  CA.setCtx(sc); A.setCtx(sc);
+  const t = 1.3;
+  const fakeFx = { spawn() {} };
+  try {
+    const b = ICON_CITY.byId[id];
+    if (b) {
+      const ox = b.x + b.w / 2 - 60, oy = b.y + b.h - 92;
+      sc.translate(-ox, -oy);
+      CA.drawDistrict(b);
+      CA.drawBuildingFx(b, t, { n: 1, res: id === 'colosseum' ? { ok: true, at: 0 } : null, now: 600, mail: id === 'gate' ? { age: 400, source: 'telegram', opened: false } : null, summon: true, recycle: true }, fakeFx);
+      if (id === 'skyport') CA.drawAirship(b, t, null, 0, fakeFx);
+      const p = { x: b.door.x, y: b.door.y + 10 };
+      A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1] });
+    } else if (id === 'quarter') {
+      sc.fillStyle = '#1b1f38'; sc.fillRect(0, 30, 120, 66);
+      [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
+      A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
+    } else if (id === 'portal') {
+      A.drawPerson(60, 80, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], clipboard: true, alpha: 0.7 });
+      CA.drawPortalFlash(60, 80, 0.3);
+    } else if (id === 'beacon') {
+      A.drawPerson(60, 84, { t, pose: 'raise', coat: A.COATS[3], skin: A.SKINS[1], hair: A.HAIRS[2] }); CA.drawBeacon(60, 84, t);
+    } else if (id === 'hud') {
+      sc.fillStyle = 'rgba(3,12,10,0.9)'; sc.fillRect(10, 18, 100, 60); sc.fillStyle = '#7dff9a'; [70, 54, 80, 40, 62].forEach((w, i) => sc.fillRect(16, 26 + i * 10, w, 3)); sc.fillStyle = '#ffe066'; sc.fillRect(16, 66, 6, 3);
+    }
+  } finally { sc.setTransform(1, 0, 0, 1, 0, 0); A.setCtx(bctx); }
+  g.clearRect(0, 0, cnv.width, cnv.height);
+  g.drawImage(small, 0, 0, cnv.width, cnv.height);
+}
+
 function renderGuide() {
   const box = $('guide-list');
-  $('guide-title').textContent = T.guide.title;
+  const isCity = theme === 'city';
+  $('guide-title').textContent = isCity ? T.city.title : T.guide.title;
   $('guide-close').textContent = T.guide.close;
-  $('guide-note').textContent = T.guide.note;
+  $('guide-note').textContent = isCity ? `${T.city.note} · ${T.city.hint}` : T.guide.note;
+  $('theme-l').textContent = T.theme.label;
+  for (const b of document.querySelectorAll('#theme-pick button')) { b.textContent = T.theme[b.dataset.theme]; b.classList.toggle('on', b.dataset.theme === theme); }
+  $('theme-pick').title = T.theme.hint;
   box.innerHTML = '';
   let envHead = false;
-  for (const e of buildLegend()) {
-    const [name, meaning] = T.legend[e.id] || [e.id, ''];
+  for (const e of isCity ? buildCityLegend() : buildLegend()) {
+    const [name, meaning] = (isCity ? T.city.legend[e.id] : T.legend[e.id]) || [e.id, ''];
     if (e.env && !envHead) {
       envHead = true;
       const h = document.createElement('li'); h.className = 'section'; h.textContent = T.guide.env; box.appendChild(h);
@@ -1058,7 +1120,7 @@ function renderGuide() {
     const li = document.createElement('li');
     const cnv = document.createElement('canvas');
     cnv.width = ICON_W * 2; cnv.height = ICON_H * 2; cnv.className = 'icon';
-    drawIcon(e.id, cnv);
+    if (isCity) { cnv.width = 120; cnv.height = 96; drawCityIcon(e.id, cnv); } else drawIcon(e.id, cnv);
     const body = document.createElement('div');
     const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? T.guide.source : T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
     const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? T.guide.levels : T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
@@ -1085,6 +1147,7 @@ function renderPanel(force) {
   $('title').textContent = T.title;
   $('subtitle').textContent = T.subtitle;
   $('guide-btn').textContent = T.guide.button;
+  $('theme-btn').textContent = `${T.theme.label}: ${T.theme[theme]}`;
   $('agents-h').textContent = T.agents;
   $('feed-h').textContent = T.feed;
   $('session-l').textContent = T.session;
@@ -1194,6 +1257,17 @@ const closedGroups = new Set();   // collapsed phase groups (kept across re-rend
 const expandedAgents = new Set(); // compact rows opened by a click
 const showAllDone = new Set();    // lists whose older done agents are shown
 
+// ------------------------------------------------------------ theme: Lab (default) / City
+function setTheme(t, remember = true) {
+  theme = t === 'city' ? 'city' : 'lab';
+  if (remember) { try { localStorage.setItem('agentlab.theme', theme); } catch { /* private mode */ } }
+  document.body.classList.toggle('theme-city', theme === 'city');
+  actors.clear(); doorQueue = []; // the lab crew walks back in when we return
+  if (theme === 'city') city.reset();
+  city.setActive(theme === 'city');
+  renderPanel(true);
+}
+
 // ------------------------------------------------------------ event log: hide / expand
 const expanded = new Set();
 let allExpanded = false;
@@ -1230,7 +1304,7 @@ setInterval(() => {
 }, 1000);
 setInterval(() => renderPanel(true), 5000);
 
-$('session').addEventListener('change', (e) => { focusChoice = e.target.value; actors.clear(); renderPanel(true); });
+$('session').addEventListener('change', (e) => { focusChoice = e.target.value; actors.clear(); city.reset(); renderPanel(true); });
 $('feed').addEventListener('click', (e) => {
   const li = e.target.closest('li.entry'); if (!li) return;
   const n = Number(li.dataset.n);
@@ -1242,6 +1316,7 @@ $('agents').addEventListener('click', (e) => {
   const more = e.target.closest('li.more');
   if (more) { showAllDone.add(more.dataset.key); renderPanel(true); return; }
   const li = e.target.closest('li.agent'); if (!li) return;
+  if (theme === 'city') city.focusAgent(li.dataset.aid);
   if (expandedAgents.has(li.dataset.aid)) expandedAgents.delete(li.dataset.aid); else expandedAgents.add(li.dataset.aid);
   li.classList.toggle('expanded');
 });
@@ -1258,7 +1333,13 @@ window.addEventListener('keydown', (e) => {
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
 $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('guide').hidden = true; hideTip(); } });
+window.addEventListener('keydown', (e) => {
+  if (theme === 'city' && $('guide').hidden && city.onKey(e)) { e.preventDefault(); return; }
+  if (e.key === 'Escape') { $('guide').hidden = true; hideTip(); }
+  if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setTheme(theme === 'city' ? 'lab' : 'city');
+});
+$('theme-btn').addEventListener('click', () => setTheme(theme === 'city' ? 'lab' : 'city'));
+$('theme-pick').addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (b) setTheme(b.dataset.theme); });
 
 // ------------------------------------------------------------ touch: bottom sheet + long-press tooltips
 // Sheet handle: tap = open / close, drag or flick up / down, tabs pick the section (and open it).
@@ -1336,9 +1417,10 @@ document.addEventListener('contextmenu', (e) => { if (e.pointerType === 'touch' 
   try { hidden = localStorage.getItem('agentlab.logHidden') === '1'; tab = localStorage.getItem('agentlab.sheetTab') === 'log' ? 'log' : 'crew'; } catch { /* private mode */ }
   setSheetTab(tab); setLogHidden(hidden);
 }
+setTheme(theme, false);
 restoreUi();
 try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch { /* ignore */ }
 resize();
 connect();
 requestAnimationFrame(frame);
-window.__agentLab = { get state() { return state; }, actors, get tier() { return tier; }, get camW() { return camW; }, get queued() { return lab.queued; }, get layout() { return L; }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };
+window.__agentLab = { get state() { return state; }, actors, get theme() { return theme; }, setTheme, get city() { return city.debug; }, get tier() { return tier; }, get camW() { return camW; }, get queued() { return lab.queued; }, get layout() { return L; }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };

@@ -86,9 +86,14 @@ test('buildCity: districts never overlap, doors / spots / houses are on walkable
     assert.deepEqual(path[path.length - 1], h.door);
     for (const p of path) assert.ok(cellFree(city, p), 'waypoint on walkable ground');
   }
-  // the city grows downwards with the quarters, and is at least the core when empty
+  // quarters sit east of the core (landscape); a long workflow grows the city south, with parks on the spare land
   const empty = buildCity([]);
-  assert.ok(city.h > empty.h && city.w === empty.w);
+  assert.ok(city.w > empty.w && city.h > empty.h);
+  for (const q of city.quarters) for (const b of city.buildings) assert.ok(q.x >= b.x + b.w, 'quarters are east of every district');
+  assert.ok(city.parks.length >= 1);
+  const small = buildCity(cityQuarters(ses([{ id: 'a', startedAt: 1 }])));
+  assert.equal(small.h, empty.h, 'a small team keeps the city landscape');
+  assert.ok(small.w / small.h > 1.7);
 });
 
 test('findPath: walks around buildings (every leg stays on walkable cells) and is not much longer than needed', () => {
@@ -168,6 +173,9 @@ test('city guide: generated from the mapping tables, every district explained', 
   assert.ok(lib.tools.includes('Read') && lib.tools.includes('Grep'));
   assert.ok(legend.find((e) => e.id === 'skyport').triggers.includes('git push'));
   assert.ok(legend.find((e) => e.id === 'colosseum').triggers.includes('npm test'));
+  assert.deepEqual(legend.find((e) => e.id === 'teleport').tools, ['mcp__*']);
+  assert.ok(legend.find((e) => e.id === 'gate').tools.includes('UserPromptSubmit'));
+  assert.ok(legend.find((e) => e.id === 'guild').tools.includes('Agent') && legend.find((e) => e.id === 'guild').tools.includes('SubagentStart'));
   for (const lang of Object.keys(I18N)) for (const e of legend) {
     const [name, meaning] = (I18N[lang].city && I18N[lang].city.legend[e.id]) || [];
     assert.ok(name && meaning, `${lang} city text missing for ${e.id}`);
