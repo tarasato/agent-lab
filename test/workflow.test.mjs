@@ -199,3 +199,35 @@ test('tail: a plain sub-agent that ended comes back when it is resumed (SendMess
     fs.rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test('tail dev restart: an ended plain sub-agent handed over by position() still walks back in on resume', async () => {
+  const f = fixture({ agents: {} });
+  const sub = path.join(f.sessionDir, 'subagents');
+  const endTurn = (id) => L({ type: 'assistant', timestamp: new Date().toISOString(), message: { id, usage, stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } });
+  const resume = () => L({ type: 'user', isMeta: true, timestamp: new Date().toISOString(), message: { content: 'The coordinator sent a message while you were working' } });
+  fs.writeFileSync(path.join(sub, 'agent-p1.jsonl'), working('p1') + '\n');
+  const got = [];
+  const t1 = new TranscriptTailer({ projectDir: f.dir, emit: (e) => got.push(...e), pollMs: 20 });
+  t1.start();
+  let t2 = null;
+  try {
+    const of = (type, aid) => got.filter((e) => e.type === type && e.aid === aid).length;
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), endTurn('p1e') + '\n');
+    await sleep(250);
+    assert.equal(of('agent_stop', 'p1'), 1);
+    const pos = t1.position();
+    t1.stop();
+    assert.equal(pos.agents[Object.keys(pos.agents)[0]].done, true, 'revivable agent keeps its position');
+    t2 = new TranscriptTailer({ projectDir: f.dir, emit: (e) => got.push(...e), pollMs: 20 });
+    t2.start({ resume: pos });
+    await sleep(100);
+    assert.equal(of('agent_start', 'p1'), 1, 'no second walk-in on restart');
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), resume() + '\n' + working('p1r') + '\n');
+    await sleep(250);
+    assert.equal(of('agent_start', 'p1'), 2, 'walks back in after the restart');
+    assert.ok(got.some((e) => e.type === 'tool_start' && e.toolUseId === 'tp1r'));
+  } finally {
+    t1.stop(); if (t2) t2.stop();
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
