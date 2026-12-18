@@ -25,17 +25,16 @@ const DIM = '#5b6588', TXT = '#cfd6f2', HI = '#ffffff';
 const COL = { cpu: '#3ef0ff', mem: '#ffc247', net: '#9b7bff', disk: '#7dff6a', proc: '#ff4fd8', gpu: '#ff9f80' };
 const ROLE = { claude: '#3ef0ff', agent: '#ff4fd8', runner: '#ffc247', '': TXT };
 
-/** btop's green → yellow → red scale for 0..100. */
+/** btop's green → yellow → red scale for 0..100 (whole percents, from a table: no string work per call). */
 export function heat(p) {
-  const v = Math.max(0, Math.min(100, Number(p) || 0));
-  if (v < 50) return mix('#4fd16a', '#ffd23f', v / 50);
-  return mix('#ffd23f', '#ff4d5e', (v - 50) / 50);
+  return HEAT[Math.round(Math.max(0, Math.min(100, Number(p) || 0)))];
 }
 function mix(a, b, k) {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
   const ch = (s) => Math.round(((pa >> s) & 255) * (1 - k) + ((pb >> s) & 255) * k);
   return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
 }
+const HEAT = Array.from({ length: 101 }, (_, v) => (v < 50 ? mix('#4fd16a', '#ffd23f', v / 50) : mix('#ffd23f', '#ff4d5e', (v - 50) / 50)));
 
 /**
  * Draw the monitor into screen box {x, y, w, h}.
@@ -102,22 +101,25 @@ function frame({ c, fs, cw, mono }, x, y, w, h, title, color, right = '') {
   c.font = mono();
 }
 
-/** Graph of 0..1 values as braille-like dot columns, newest at the right. */
+/**
+ * Graph of 0..1 values as braille-like dot columns, newest at the right. Drawn row by row: one
+ * colour and one fill per dot row (not one fillStyle + fillRect per dot).
+ */
 function dotGraph({ c, cw, lh }, x, y, w, h, values, colorOf, up = true) {
   const colW = cw / 2, n = Math.floor(w / colW);
   const rowsDots = Math.max(1, Math.floor(h / (lh / 4)));
   const dot = Math.max(1, Math.min(colW, lh / 4) * 0.62);
   const vals = values.slice(-n);
   const off = n - vals.length;
-  for (let i = 0; i < vals.length; i++) {
-    const v = Math.max(0, Math.min(1, vals[i]));
-    const k = Math.round(v * rowsDots);
-    const cx = x + (off + i) * colW + (colW - dot) / 2;
-    for (let j = 0; j < k; j++) {
-      c.fillStyle = colorOf((j + 1) / rowsDots);
-      const yy = up ? y + h - (j + 1) * (h / rowsDots) + (h / rowsDots - dot) / 2 : y + j * (h / rowsDots) + (h / rowsDots - dot) / 2;
-      c.fillRect(cx, yy, dot, dot);
-    }
+  const ks = vals.map((v) => Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * rowsDots));
+  const top = Math.max(0, ...ks);
+  const rowH = h / rowsDots;
+  for (let j = 0; j < top; j++) {
+    const yy = up ? y + h - (j + 1) * rowH + (rowH - dot) / 2 : y + j * rowH + (rowH - dot) / 2;
+    c.fillStyle = colorOf((j + 1) / rowsDots);
+    c.beginPath();
+    for (let i = 0; i < ks.length; i++) if (ks[i] > j) c.rect(x + (off + i) * colW + (colW - dot) / 2, yy, dot, dot);
+    c.fill();
   }
 }
 
