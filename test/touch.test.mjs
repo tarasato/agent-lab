@@ -57,6 +57,11 @@ test('phoneLayout: btop takes every pixel above the sheet (tall in portrait)', (
   // the City theme fills the stage the same way (its camera takes any shape)
   assert.deepEqual(phoneLayout({ w: 390, h: 700, peek: 52, open: true, fill: true }), bo);
   assert.deepEqual(phoneLayout({ w: 390, h: 700, peek: 52, open: false, fill: true }), b);
+  // the thought log tab opens the sheet to a set share (60 %)
+  const th = phoneLayout({ w: 390, h: 700, peek: 52, open: true, fill: true, frac: 0.6 });
+  assert.equal(th.sheetH, 420);
+  assert.equal(th.stageH, 280);
+  assert.equal(phoneLayout({ w: 390, h: 700, peek: 52, open: false, fill: true, frac: 0.6 }).sheetH, 52, 'closed is closed');
   const tiny = phoneLayout({ w: 0, h: 0 });
   assert.ok(tiny.canvasW >= 120 && tiny.canvasH >= 67);
 });
@@ -95,7 +100,7 @@ test('every keyboard shortcut has an on-screen control', () => {
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button,
   // Escape → guide close. There is one blended world: no theme switch (no T key, no theme button).
-  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'tab-thoughts', 'sec-thoughts', 'btop-btn', 'guide-btn', 'guide-close', 'tip', 'conn-banner']) assert.ok(html.includes(`id="${id}"`), id);
   for (const id of ['theme-btn', 'theme-pick', 'session']) assert.ok(!html.includes(`id="${id}"`), `${id} is gone`);
   assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
   assert.match(app, /e\.key === 'b' \|\| e\.key === 'B'/);
@@ -116,4 +121,37 @@ test('every City shortcut has an on-screen control (toolbar or info card)', () =
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) assert.ok(city.includes(`view.addEventListener('${ev}'`), ev);
   assert.match(city, /camPinch/);
   assert.match(city, /LONG_PRESS_MS/);
+});
+
+test('no page header: every remaining shortcut has a control (sr-only button + a canvas act in the world)', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const city = fs.readFileSync(new URL('../public/city.js', import.meta.url), 'utf8');
+  const cityLib = fs.readFileSync(new URL('../lib/city.mjs', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /<header[\s>]/i, 'the header is gone');
+  for (const id of ['title', 'subtitle', 'mode', 'conn']) assert.ok(!html.includes(`id="${id}"`), `#${id} is gone (it lives in the world now)`);
+  // keyboard / screen reader: visually hidden but focusable buttons in <nav id="scene-controls">
+  const nav = html.match(/<nav id="scene-controls"[^>]*>([\s\S]*?)<\/nav>/);
+  assert.ok(nav, '<nav id="scene-controls">');
+  for (const id of ['btop-btn', 'guide-btn', 'log-toggle', 'log-show']) {
+    const m = nav[1].match(new RegExp(`<button id="${id}"[^>]*>`));
+    assert.ok(m, `#${id} in the nav`);
+    assert.match(m[0], /class="sr-only"/, `#${id} is sr-only`);
+    assert.doesNotMatch(m[0], /tabindex="-1"|aria-hidden/, `#${id} stays focusable`);
+  }
+  const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sr-only\s*\{[^}]*clip/, 'sr-only hides visually');
+  assert.match(css, /\.sr-only:focus-visible/, 'and shows the button again when focused');
+  // touch / mouse: each shortcut act is a canvas control in the world (landmark + holo-compass)
+  const shortcut = { b: 'btop', l: 'panel' };
+  for (const act of ['btop', 'guide', 'panel']) {
+    assert.match(city, new RegExp(`COMPASS_ACTS = \\[[^\\]]*'${act}'`), `compass button for ${act}`);
+    assert.match(cityLib, new RegExp(`act: '${act}'`), `landmark for ${act}`);
+  }
+  assert.match(city, /'control'/, 'landmarks are hit-test entities of kind control');
+  assert.match(city, /onAct\(hit\.act/, 'a tap on a control calls env.onAct');
+  for (const [key, act] of Object.entries(shortcut)) assert.match(app, new RegExp(`act === '${act}'`), `${key.toUpperCase()} → ${act} also reachable from the canvas`);
+  // the connection: the banner + the rack beacon; mode / subtitle: the notice board
+  assert.match(app, /connState:/);
+  assert.match(app, /boardInfo:/);
 });

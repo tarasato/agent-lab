@@ -121,6 +121,7 @@ test('UI state round trip keeps only UI choices and expires', () => {
 test('dev mode knows the City theme files: browser modules reload, lib/city.mjs restarts + reloads', () => {
   assert.deepEqual(classifyChange('public/city.js'), { server: false, browser: 'js' });
   assert.deepEqual(classifyChange('public/city-art.js'), { server: false, browser: 'js' });
+  assert.deepEqual(classifyChange('public/thoughts.js'), { server: false, browser: 'js' });
   assert.deepEqual(classifyChange('lib/city.mjs'), { server: true, browser: 'js' });
   assert.ok(SHARED_LIB.has('lib/city.mjs'));
   // the world model is shared with the browser; repo detection, cross-session and the thought log are server-only

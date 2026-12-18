@@ -59,6 +59,8 @@ function harness({ w = 1280, h = 720 } = {}) {
   const intervals = [];
   const tips = [];
   const acts = [];
+  const thoughts = [];
+  let hides = 0;
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
   const city = createWorld({
@@ -66,12 +68,13 @@ function harness({ w = 1280, h = 720 } = {}) {
     looks: () => ({ coat: '#336699', skin: '#ffddaa', hair: '#222222', phase: 0, hairStyle: 'short', goggles: null }),
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
+    openThoughts: (sid, aid) => thoughts.push([sid, aid]), hideTip: () => { hides++; },
   });
   globalThis.setInterval = realSetInterval;
   const [bar, card] = wrap.children.slice(1);
   city.setActive(true);
   return {
-    city, view, card, bar, tips, acts, state,
+    city, view, card, bar, tips, acts, thoughts, state, get hides() { return hides; },
     /** One session on the map (replaces all others). */
     set session(s) { state.sessions = s ? { [s.id]: s } : {}; }, get session() { return Object.values(state.sessions)[0] || null; },
     set sessions(list) { state.sessions = Object.fromEntries(list.map((s) => [s.id, s])); },
@@ -366,22 +369,107 @@ test('world: a sleeping country rests (no paths, idle at home) and says Zzz', ()
   assert.ok(K.actors.get('z1/a1').path.length > 0 || K.actors.get('z1/a1').destKey.startsWith('library'), 'walks to work');
 });
 
-test('world: tapping a landmark opens its card; its button asks the app for btop / the guide / the panel', () => {
+test('world: tapping a landmark control calls env.onAct (rack = btop, board = guide, obelisk = panel); the flag pole still flies', () => {
   const h = harness();
   h.session = mkSession('s1', [agent('a1', 1)]);
   h.tick(16, 60);
   const K = h.city.debug.countries.get('s1');
-  const rack = K.city.landmarks.find((m) => m.id === 'rack');
-  h.city.debug.cam.x = 0; // make sure the plaza is on screen: overview
+  h.city.onKey({ key: '0' }); // overview: the plaza is on screen
+  h.tick(16, 1);
+  const tapAt = (m, type = 'mouse') => {
+    const { cam } = h.city.debug;
+    const k = h.view.width / cam.w;
+    const p = h.city.debug.worldOf('s1', { x: m.x + m.w / 2, y: m.y + m.h / 2 });
+    const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: (p.x - cam.x) * k, clientY: (p.y - cam.y) * k });
+    ev('pointerdown'); ev('pointerup');
+  };
+  const lm = (id) => K.city.landmarks.find((m) => m.id === id);
+  tapAt(lm('rack'));
+  assert.deepEqual(h.acts, ['btop'], 'rack tower → btop');
+  assert.equal(h.city.debug.selected, null, 'a control acts, it does not select');
+  assert.ok(h.card.hidden, 'and opens no card');
+  tapAt(lm('board'), 'touch'); tapAt(lm('obelisk'));
+  assert.deepEqual(h.acts, ['btop', 'guide', 'panel']);
+  tapAt(lm('flag'));
+  assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'landmark', 'the flag pole is a landmark (fly + repo list)');
+  assert.ok(h.card.innerHTML.includes('data-act="fly"'));
+  assert.equal(h.acts.length, 3);
+});
+
+test('world: the holo-compass (top left, 44 px buttons) fires the same acts from any camera position', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.tick(16, 60);
+  const tap = (x, y, type = 'touch') => { const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: x, clientY: y }); ev('pointerdown'); ev('pointerup'); };
+  // zoomed right in on the agent: no landmark on screen
+  h.city.focusAgent('a1'); h.tick(16, 200);
+  for (let i = 0; i < 4; i++) h.city.onKey({ key: '+' });
+  h.tick(16, 2);
+  // button centres: 8 + 22, then every 44 + 4 px
+  tap(30, 30); tap(78, 30, 'mouse'); tap(126, 30);
+  assert.deepEqual(h.acts, ['btop', 'guide', 'panel']);
+  // the corners of the 44 px targets still count, just outside does not
+  tap(9, 51); tap(8 + 44 + 2, 30);
+  assert.deepEqual(h.acts, ['btop', 'guide', 'panel', 'btop'], 'the 4 px gap between buttons is not a button');
+  // the herald board moved below the compass
+  assert.ok(h.city.debug.hudBox.y >= 8 + 44, `herald board under the compass (y ${h.city.debug.hudBox.y})`);
+  // mouse hover: pointer cursor + tooltip; leaving hides it. Long-press (touch) = the same tooltip
+  h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 30, clientY: 30 });
+  assert.equal(h.view.style.cursor, 'pointer');
+  assert.match(h.tips.at(-1).text, /btop/i);
+  const hides = h.hides;
+  h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 600, clientY: 600 });
+  assert.equal(h.hides, hides + 1, 'tooltip hidden off the control');
+  const timers = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+  try {
+    h.view.fire('pointerdown', { type: 'pointerdown', pointerId: 1, pointerType: 'touch', clientX: 126, clientY: 30 });
+    timers.shift()();
+    assert.match(h.tips.at(-1).text, /panel/i);
+    h.view.fire('pointerup', { type: 'pointerup', pointerId: 1, pointerType: 'touch', clientX: 126, clientY: 30 });
+    assert.equal(h.acts.length, 4, 'a long-press shows the tooltip and does not act');
+  } finally { globalThis.setTimeout = realSetTimeout; }
+});
+
+test('world: tapping an agent opens its card and calls env.openThoughts(sid, aid); the card has a Thoughts button', () => {
+  const h = harness();
+  h.session = mkSession('s7', [agent('a1', 1)]);
+  h.tick(16, 120);
+  const { x: sx, y: sy } = h.screenOf('s7/a1');
+  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: sx, clientY: sy });
+  ev('pointerdown'); ev('pointerup');
+  assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's7/a1' });
+  assert.deepEqual(h.thoughts, [['s7', 'a1']]);
+  assert.ok(h.card.innerHTML.includes('data-act="thoughts"'));
+  h.card.fire('click', { target: { closest: () => ({ dataset: { act: 'thoughts' } }) } });
+  assert.deepEqual(h.thoughts, [['s7', 'a1'], ['s7', 'a1']]);
+  // the head too (aid 'main'); a drag is not a tap
+  const hd = h.screenOf('s7/main');
+  const ev2 = (type, x) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: hd.y });
+  ev2('pointerdown', hd.x); ev2('pointerup', hd.x);
+  assert.deepEqual(h.thoughts.at(-1), ['s7', 'main']);
+  ev2('pointerdown', hd.x); ev2('pointermove', hd.x + 60); ev2('pointerup', hd.x + 60);
+  assert.equal(h.thoughts.length, 3);
+});
+
+test('world: touch hit slop keeps a small agent tappable when zoomed out (max(0, 22/scale − half the box))', () => {
+  const h = harness({ w: 800, h: 450 });
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.tick(16, 120);
   h.city.onKey({ key: '0' });
+  for (let i = 0; i < 3; i++) h.city.onKey({ key: '-' });
+  h.tick(16, 2);
   const { cam } = h.city.debug;
   const k = h.view.width / cam.w;
-  const p = h.city.debug.worldOf('s1', { x: rack.x + rack.w / 2, y: rack.y + rack.h / 2 });
-  const sx = (p.x - cam.x) * k, sy = (p.y - cam.y) * k;
-  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: sx, clientY: sy });
-  ev('pointerdown'); ev('pointerup');
-  assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'landmark');
-  assert.ok(h.card.innerHTML.includes('data-act="lm"'));
-  h.card.fire('click', { target: { closest: () => ({ dataset: { act: 'lm' } }) } });
-  assert.deepEqual(h.acts, ['btop']);
+  assert.ok(k < 1.6, `zoomed out (scale ${k.toFixed(2)})`);
+  const p = h.city.debug.toScreen('s1/a1');
+  // 16 px right of the feet: outside the 14-px-wide sprite box (7 world px half-width) at this scale
+  const x = p.x + Math.max(7 * k + 4, 16), y = p.y - 10 * k;
+  assert.ok(x - p.x > 7 * k + 2, 'the point is off the sprite');
+  const tap = (type) => { const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: x, clientY: y }); ev('pointerdown'); ev('pointerup'); };
+  tap('mouse');
+  assert.ok(!h.city.debug.selected || h.city.debug.selected.kind !== 'agent', 'a mouse needs the sprite');
+  tap('touch');
+  assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' }, 'a finger gets the slop');
 });

@@ -737,7 +737,7 @@ function drawPlaza(city) {
 /**
  * Landmarks (one set per country): the arcane server-rack tower (btop; LEDs follow the machine's
  * CPU), the notice board (Guide), the control obelisk (side panel; beacon = usage limits) and the
- * flag pole (country flag). info: { sys: {on, cpu, hist}, alarm: 'none'|'warn'|'crit', flag, sleeping }.
+ * flag pole (country flag). info: { sys: {on, cpu, hist}, conn: 'ok'|'warn'|'bad', alarm: 'none'|'warn'|'crit', flag, sleeping }.
  */
 export function drawLandmark(m, t, info = {}) {
   const { x: cx, y: by } = m.base;
@@ -756,9 +756,14 @@ export function drawLandmark(m, t, info = {}) {
       const c = j >= 6 ? CPAL.red : j >= 4 ? CPAL.amber : CPAL.lime;
       for (let i = 0; i < 3; i++) px(x + 5 + i * 3, ly + 1, on && (Math.floor(t * 6 + i + j) % 5) ? c : '#2a3050');
     }
-    // beacon on top: connection to the machine monitor
-    px(cx, y - 6, sys.on ? (Math.floor(t * 2) % 2 ? CPAL.cyan : '#1a6a7a') : '#4a2a30');
-    if (sys.on) glow(cx, y - 6, 6, CPAL.cyan, 0.3);
+    // beacon on top: the live connection to this server (ok = slow cyan blink, rebuilding = amber,
+    // lost = fast red blink); a dim stub when the machine monitor sends no samples
+    const conn = info.conn || 'ok';
+    const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
+    const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
+    r(cx - 1, y - 7, 3, 2, '#3a4270');
+    px(cx, y - 8, blink ? bc : sys.on || conn !== 'ok' ? '#1a3a4a' : '#4a2a30');
+    if (blink) glow(cx, y - 8, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
   } else if (m.id === 'board') {
     const x = cx - 20, y = by - 34;
     r(x + 3, y + 16, 2, 18, CPAL.woodD); r(x + 35, y + 16, 2, 18, CPAL.woodD);

@@ -7,7 +7,8 @@ import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop } from './btop.js';
 import * as A from './art.js';
 import * as CA from './city-art.js';
-import { createWorld } from './city.js';
+import { createWorld, COMPASS_ACTS } from './city.js';
+import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
 import { flagFor } from '/lib/world.mjs';
 
@@ -39,18 +40,32 @@ const world = createWorld({
   defaultSid: () => latestSession(state),
   effectiveStation: (ag) => effectiveStation(ag),
   sysInfo: () => rackInfo(),
-  showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch)
+  showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
+  hideTip: () => hideTip(),
   onFocus: () => renderPanel(true),
   onAct: (act) => landmarkAct(act),
+  openThoughts: (sid, aid) => openThoughts(sid, aid),
+  // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
+  boardInfo: () => ({ subtitle: T.subtitle, mode: modes.map((m) => T.modes[m] || m).join(' + ') }),
+  connState: () => (!connected ? 'bad' : pending ? 'warn' : 'ok'),
+  controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
-/** A landmark was used: the rack tower opens btop, the notice board the guide, the obelisk the panel. */
+/** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act) {
-  if (act === 'btop') setBtop(true);
-  else if (act === 'guide') { $('guide').hidden = false; renderGuide(); }
+  if (act === 'btop') setBtop(!btopOn);
+  else if (act === 'guide') { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); }
   else if (act === 'panel') setLogHidden(!$('main').classList.contains('log-hidden'));
+  btopKey = ''; // the compass on the btop view shows the new state
 }
+// btop covers the canvas (the world is inactive): the holo-compass drawn on top still works
+// (only presses that began on the btop view: the world's own tap that just opened btop is not one)
+let btopPress = false;
+view.addEventListener('pointerdown', (e) => { btopPress = btopOn && !!world.compassAtEvent(e); });
+view.addEventListener('pointerup', (e) => { if (btopOn && btopPress) { const act = world.compassAtEvent(e); if (act) landmarkAct(act); } btopPress = false; });
+view.addEventListener('pointermove', (e) => { if (btopOn) view.style.cursor = world.compassAtEvent(e) ? 'pointer' : ''; });
 
 const phoneMQ = window.matchMedia(`(max-width: ${PHONE_MAX_W}px)`);
+const THOUGHTS_SHEET = 0.6; // phone: the thought log tab opens the sheet to 60 % of the screen
 function setCanvasSize(cssW, cssH) {
   const dpr = window.devicePixelRatio || 1;
   view.style.width = cssW + 'px';
@@ -64,7 +79,7 @@ function resize() {
   if (phoneMQ.matches) {
     // phone: the panel is a bottom sheet; the world (or the btop view) takes the space above it
     const handle = document.getElementById('sheet-handle');
-    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn, fill: true });
+    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn, fill: true, frac: sheetTab === 'thoughts' ? THOUGHTS_SHEET : null });
     main.style.setProperty('--stage-h', lay.stageH + 'px');
     main.style.setProperty('--sheet-h', lay.sheetH + 'px');
     setCanvasSize(Math.max(120, lay.canvasW - 2), Math.max(68, lay.canvasH - 2));
@@ -117,7 +132,9 @@ function connect() {
   es.addEventListener('sys', (e) => { try { pushSample(sysHist, JSON.parse(e.data)); } catch { /* ignore a bad sample */ } });
   es.addEventListener('ev', (e) => {
     const target = pending || state;
-    for (const ev of JSON.parse(e.data)) applyEvent(target, ev);
+    const evs = JSON.parse(e.data);
+    for (const ev of evs) applyEvent(target, ev);
+    thoughts.onEvents(evs); // the shown agent did something: refetch its new entries (debounced)
     const ids = Object.values(target.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
     for (const id of ids) delete target.sessions[id];
     if (pending && sessionCount(pending)) { adopt(pending); return; }
@@ -226,6 +243,7 @@ function drawBtopView() {
   btopKey = key; btopAt = nowP;
   vctx.clearRect(0, 0, view.width, view.height);
   drawBtop(vctx, { x: 0, y: 0, w: view.width, h: view.height }, sysHist, { dpr, linkOf, groups: frameGroups });
+  world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
 
 // ------------------------------------------------------------ btop links
@@ -269,7 +287,6 @@ function rackInfo() {
 function setBtop(on) {
   btopOn = on; btopKey = '';
   world.setActive(!on); // the world toolbar / card / gestures step aside for btop
-  $('btop-btn').classList.toggle('on', on);
   $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
   if (phoneMQ.matches) resize(); // portrait phone: btop takes the full height above the sheet
   try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
@@ -350,6 +367,19 @@ function drawCityIcon(id, cnv) {
       const c = ICON_CITY.byId.citadel; sc.translate(-(c.x + c.w / 2 - 60), -(c.y + c.h - 92)); CA.drawDistrict(c); sc.setTransform(1, 0, 0, 1, 0, 0);
       sc.fillStyle = 'rgba(3,4,14,0.55)'; sc.fillRect(0, 0, 120, 96);
       sc.fillStyle = '#c9d4ff'; sc.font = '800 22px sans-serif'; sc.fillText('Zzz', 40, 50);
+    } else if (id === 'compass') {
+      COMPASS_ACTS.forEach((act, i) => {
+        const cx = 22 + i * 38, cy = 48;
+        sc.strokeStyle = ['#7dff6a', '#ff9bea', '#3ef0ff'][i]; sc.lineWidth = 2;
+        sc.beginPath(); sc.arc(cx, cy, 16, 0, Math.PI * 2); sc.stroke();
+        drawGlyph(sc, ['tool', 'text', 'mail'][i], sc.strokeStyle, cx - 8, cy - 8, 2);
+      });
+    } else if (id === 'thoughts') {
+      [['thinking', '#b9a7ff'], ['text', '#e8ecff'], ['tool', '#ffc247'], ['ok', '#7dff6a'], ['mail', '#3ef0ff']].forEach(([g, c], i) => {
+        sc.fillStyle = 'rgba(255,255,255,0.06)'; sc.fillRect(8, 6 + i * 17, 104, 15);
+        drawGlyph(sc, g, c, 12, 9 + i * 17, 1.25);
+        sc.fillStyle = c; sc.globalAlpha = 0.6; sc.fillRect(28, 11 + i * 17, 40 + ((i * 23) % 40), 3); sc.globalAlpha = 1;
+      });
     } else if (LANDMARK_ICON[id]) {
       const m = { ...ICON_CITY.landmarks.find((x) => x.id === LANDMARK_ICON[id]) };
       m.base = { x: 60, y: 84 };
@@ -400,19 +430,14 @@ function renderPanel(force) {
   const t = Date.now();
   if (!force && t - lastPanel < PANEL_MS) return;
   lastPanel = t;
-  $('title').textContent = T.title;
-  $('subtitle').textContent = T.subtitle;
   $('guide-btn').textContent = T.guide.button;
   const fsid = focusId();
   const fses = fsid && state.sessions[fsid];
   $('agents-h').textContent = fses ? `${T.agents} · ${(fses.country && fses.country.name) || fses.label || fsid.slice(0, 8)}` : T.agents;
   $('feed-h').textContent = T.feed;
-  $('conn').textContent = !connected ? T.disconnected : pending ? T.rebuilding : T.connected;
-  $('conn').className = 'pill ' + (!connected ? 'bad' : pending ? 'warn' : 'ok');
   const banner = !connected ? T.reconnecting : pending ? T.rebuildingLong : '';
   $('conn-banner').textContent = banner; $('conn-banner').hidden = !banner;
   $('main').classList.toggle('stale', !connected || !!pending);
-  $('mode').textContent = modes.map((m) => T.modes[m] || m).join(' + ');
 
   const sid = focusId();
   const s = sid && state.sessions[sid];
@@ -493,8 +518,13 @@ function renderPanel(force) {
   const live = s ? Object.values(s.agents).filter((a) => a.status !== 'done').length : 0;
   $('tab-crew').textContent = `${T.agents}${live ? ' · ' + live : ''}`;
   $('tab-log').textContent = T.feed;
-  $('log-toggle').textContent = T.log.hide;
-  $('log-show').textContent = T.log.show;
+  $('tab-thoughts').textContent = T.thoughts.tab;
+  $('log-toggle').textContent = T.sheet.closeLabel;
+  $('log-show').textContent = T.sheet.openLabel;
+  $('thoughts-h').textContent = T.thoughts.title;
+  $('thoughts-close').textContent = '×';
+  $('thoughts-close').setAttribute('aria-label', T.thoughts.close); $('thoughts-close').title = T.thoughts.close;
+  thoughtsWho();
   if (!$('guide').hidden) renderGuide();
 }
 
@@ -508,21 +538,78 @@ let allExpanded = false;
 function setLogHidden(hidden) {
   $('main').classList.toggle('log-hidden', hidden);
   $('log-show').hidden = !hidden;
+  $('log-toggle').hidden = hidden;
   $('sheet-toggle').textContent = hidden ? T.sheet.open : T.sheet.close;
   $('sheet-toggle').setAttribute('aria-expanded', hidden ? 'false' : 'true');
   $('sheet-toggle').setAttribute('aria-label', hidden ? T.sheet.openLabel : T.sheet.closeLabel);
   $('sheet-toggle').title = (hidden ? T.sheet.openLabel : T.sheet.closeLabel) + ' (L)';
   try { localStorage.setItem('agentlab.logHidden', hidden ? '1' : '0'); } catch { /* private mode */ }
+  thoughts.setActive(thoughtsShown());
   resize();
 }
-/** Phone sheet tab: 'crew' (agents) or 'log' (event log). Desktop shows both. */
+/** Phone sheet tab: 'crew' (agents), 'log' (event log) or 'thoughts' (thought log). Desktop shows crew + log (or the thought log). */
+let sheetTab = 'crew';
 function setSheetTab(tab) {
-  const log = tab === 'log';
-  $('main').classList.toggle('tab-log', log);
-  $('tab-crew').classList.toggle('on', !log); $('tab-crew').setAttribute('aria-pressed', log ? 'false' : 'true');
-  $('tab-log').classList.toggle('on', log); $('tab-log').setAttribute('aria-pressed', log ? 'true' : 'false');
-  try { localStorage.setItem('agentlab.sheetTab', log ? 'log' : 'crew'); } catch { /* private mode */ }
+  sheetTab = tab === 'log' || tab === 'thoughts' ? tab : 'crew';
+  $('main').classList.toggle('tab-log', sheetTab === 'log');
+  $('main').classList.toggle('tab-th', sheetTab === 'thoughts');
+  for (const [id, t] of [['tab-crew', 'crew'], ['tab-log', 'log'], ['tab-thoughts', 'thoughts']]) {
+    $(id).classList.toggle('on', sheetTab === t); $(id).setAttribute('aria-pressed', sheetTab === t ? 'true' : 'false');
+  }
+  if (sheetTab !== 'thoughts') { try { localStorage.setItem('agentlab.sheetTab', sheetTab); } catch { /* private mode */ } }
+  thoughts.setActive(thoughtsShown());
+  if (phoneMQ.matches) resize(); // the thought log takes 60 % of the screen
 }
+
+// ------------------------------------------------------------ thought log (side panel / third sheet tab)
+// Tapping an agent in the world opens its thought log: newest first, older pages as you scroll,
+// new entries on top (refetched when the agent's events arrive, plus a slow poll). Local-only:
+// from another device the server answers 403 and the panel says so.
+let thoughtsOn = false; // desktop: the side panel shows the thought log instead of the crew / log
+const thoughtView = createThoughtView({ list: $('thoughts'), note: $('thoughts-note'), T, scroller: () => thoughtScroller() });
+const thoughts = createThoughtLog({
+  fetch: (url, o) => fetch(url, o),
+  onUpdate: (ch) => { thoughtView.update(ch); fillThoughts(); },
+});
+const thoughtScroller = () => (phoneMQ.matches ? $('sheet-body') : document.querySelector('aside'));
+/** Shown right now (and so polling): desktop = opened + panel visible; phone = its tab + sheet open. */
+function thoughtsShown() {
+  if ($('main').classList.contains('log-hidden')) return false;
+  return phoneMQ.matches ? sheetTab === 'thoughts' : thoughtsOn;
+}
+function thoughtsWho() {
+  const { sid, aid } = thoughts.state;
+  const ses = sid && state.sessions[sid];
+  const name = !sid ? '' : aid === 'main' ? T.head : namesFor(sid)[aid] || (ses && ses.agents[aid] && ses.agents[aid].label) || T.researcher;
+  const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
+  $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
+}
+function openThoughts(sid, aid) {
+  thoughtsOn = true;
+  $('main').classList.add('th-open');
+  thoughts.open(sid, aid);
+  thoughtsWho();
+  if (phoneMQ.matches) setSheetTab('thoughts');
+  if ($('main').classList.contains('log-hidden')) setLogHidden(false);
+  else { thoughts.setActive(thoughtsShown()); if (phoneMQ.matches) resize(); }
+  const sc = thoughtScroller(); if (sc) sc.scrollTop = 0;
+}
+function closeThoughts() {
+  thoughtsOn = false;
+  $('main').classList.remove('th-open');
+  if (sheetTab === 'thoughts') setSheetTab('crew');
+  thoughts.setActive(false);
+}
+/** Infinite scroll: near the bottom (or a list too short to scroll) → the next older page. */
+function fillThoughts() {
+  requestAnimationFrame(() => {
+    const sc = thoughtScroller();
+    if (thoughtsShown() && thoughts.state.next !== null && nearBottom(sc)) thoughts.more();
+  });
+}
+for (const el of [document.querySelector('aside'), $('sheet-body')]) el.addEventListener('scroll', () => { if (thoughtsShown() && nearBottom(el)) thoughts.more(); }, { passive: true });
+$('thoughts-close').addEventListener('click', closeThoughts);
+$('thoughts').addEventListener('click', (e) => { const li = e.target.closest('li.thought'); if (li && !String(window.getSelection && window.getSelection()).length) li.classList.toggle('open'); });
 
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]); }
@@ -575,6 +662,7 @@ window.addEventListener('keydown', (e) => {
 // Sheet handle: tap = open / close, drag or flick up / down, tabs pick the section (and open it).
 $('tab-crew').addEventListener('click', () => { setSheetTab('crew'); setLogHidden(false); });
 $('tab-log').addEventListener('click', () => { setSheetTab('log'); setLogHidden(false); });
+$('tab-thoughts').addEventListener('click', () => { setSheetTab('thoughts'); setLogHidden(false); });
 $('sheet-toggle').addEventListener('click', () => setLogHidden(!$('main').classList.contains('log-hidden')));
 {
   const handle = $('sheet-handle');
@@ -645,6 +733,7 @@ document.addEventListener('contextmenu', (e) => { if (e.pointerType === 'touch' 
 {
   let hidden = false, tab = 'crew';
   try { hidden = localStorage.getItem('agentlab.logHidden') === '1'; tab = localStorage.getItem('agentlab.sheetTab') === 'log' ? 'log' : 'crew'; } catch { /* private mode */ }
+  thoughtView.update({ type: 'reset', entries: [], state: thoughts.state }); // "tap an agent…" until one is picked
   setSheetTab(tab); setLogHidden(hidden);
 }
 world.setActive(true);
@@ -653,4 +742,4 @@ try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch 
 resize();
 connect();
 requestAnimationFrame(frame);
-window.__agentLab = { get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };
+window.__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid, aid) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };

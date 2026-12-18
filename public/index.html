@@ -9,33 +9,36 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="logo"></span><div><h1 id="title">Agent Lab</h1><p id="subtitle"></p></div></div>
-  <div class="controls">
-    <span id="mode" class="pill mode"></span>
-    <span id="conn" class="pill"></span>
-    <button id="btop-btn" class="btop-btn" type="button" title="System monitor (B)">Btop</button>
-    <button id="guide-btn" class="guide-btn" type="button">Guide</button>
-  </div>
-</header>
+<nav id="scene-controls" aria-label="Lab controls">
+  <button id="btop-btn" class="sr-only" type="button" aria-pressed="false" title="System monitor (B)">Btop</button>
+  <button id="guide-btn" class="sr-only" type="button" title="Guide">Guide</button>
+  <button id="log-toggle" class="sr-only" type="button" title="Hide the panel (L)">Hide the panel</button>
+  <button id="log-show" class="sr-only" type="button" title="Show the panel (L)" hidden>Show the panel</button>
+</nav>
 <main id="main">
-  <button id="log-show" type="button" class="log-show" title="Show the panel (L)" hidden></button>
   <section class="stage"><div class="canvas-wrap"><canvas id="lab"></canvas><div id="conn-banner" class="conn-banner" role="status" hidden></div></div></section>
   <aside id="sheet">
     <div id="sheet-handle" class="sheet-handle">
       <span class="grab" aria-hidden="true"></span>
       <button id="tab-crew" type="button" class="tab"></button>
       <button id="tab-log" type="button" class="tab"></button>
+      <button id="tab-thoughts" type="button" class="tab"></button>
       <span class="spacer"></span>
       <button id="sheet-toggle" type="button" class="sheet-toggle" aria-controls="sheet-body"></button>
     </div>
     <div id="sheet-body" class="sheet-body">
+      <section id="sec-thoughts" class="sec sec-thoughts">
+        <div class="panel-head"><h2 id="thoughts-h"></h2><span class="spacer"></span><button id="thoughts-close" type="button" class="mini"></button></div>
+        <p id="thoughts-who" class="sub"></p>
+        <p id="thoughts-note" class="note" role="status"></p>
+        <ul id="thoughts"></ul>
+      </section>
       <section class="sec sec-crew">
         <h2 id="agents-h"></h2>
         <ul id="agents"></ul>
       </section>
       <section class="sec sec-log">
-        <div class="panel-head"><h2 id="feed-h"></h2><span class="spacer"></span><button id="expand-all" type="button" class="mini"></button><button id="log-toggle" type="button" class="mini" title="Hide the panel (L)"></button></div>
+        <div class="panel-head"><h2 id="feed-h"></h2><span class="spacer"></span><button id="expand-all" type="button" class="mini"></button></div>
         <ul id="feed"></ul>
       </section>
     </div>
