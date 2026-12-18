@@ -22,20 +22,34 @@
 <main id="main">
   <button id="log-show" type="button" class="log-show" title="Show the panel (L)" hidden></button>
   <section class="stage"><div class="canvas-wrap"><canvas id="lab"></canvas><div id="conn-banner" class="conn-banner" role="status" hidden></div></div></section>
-  <aside>
-    <h2 id="agents-h"></h2>
-    <ul id="agents"></ul>
-    <div class="panel-head"><h2 id="feed-h"></h2><span class="spacer"></span><button id="expand-all" type="button" class="mini"></button><button id="log-toggle" type="button" class="mini" title="Hide the panel (L)"></button></div>
-    <ul id="feed"></ul>
+  <aside id="sheet">
+    <div id="sheet-handle" class="sheet-handle">
+      <span class="grab" aria-hidden="true"></span>
+      <button id="tab-crew" type="button" class="tab"></button>
+      <button id="tab-log" type="button" class="tab"></button>
+      <span class="spacer"></span>
+      <button id="sheet-toggle" type="button" class="sheet-toggle" aria-controls="sheet-body"></button>
+    </div>
+    <div id="sheet-body" class="sheet-body">
+      <section class="sec sec-crew">
+        <h2 id="agents-h"></h2>
+        <ul id="agents"></ul>
+      </section>
+      <section class="sec sec-log">
+        <div class="panel-head"><h2 id="feed-h"></h2><span class="spacer"></span><button id="expand-all" type="button" class="mini"></button><button id="log-toggle" type="button" class="mini" title="Hide the panel (L)"></button></div>
+        <ul id="feed"></ul>
+      </section>
+    </div>
   </aside>
 </main>
 <div id="guide" class="guide" hidden>
   <div class="guide-box" role="dialog" aria-labelledby="guide-title">
-    <div class="guide-head"><h2 id="guide-title"></h2><button id="guide-close" type="button"></button></div>
+    <div class="guide-head"><h2 id="guide-title"></h2><button id="guide-close" type="button" class="guide-close"></button></div>
     <ul id="guide-list"></ul>
     <p id="guide-note" class="note"></p>
   </div>
 </div>
+<div id="tip" class="tip" role="tooltip" hidden></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>
