@@ -425,6 +425,8 @@ function draw() {
   const nowP = performance.now();
   camW = cameraAt(cam.from, cam.to, cam.t0, nowP, ZOOM_MS);
   scale = view.width / camW;
+  // btop covers the whole screen: no hidden lab render underneath
+  if (btopOn) { drawBtopView(); return; }
   const reveal = nowP - revealAt;
   const oldW = TIERS[revealFromTier].w, oldH = TIERS[revealFromTier].h;
   const revealing = reveal < REVEAL_MS + 1500 && tier > revealFromTier;
@@ -497,7 +499,19 @@ function draw() {
   vctx.clearRect(0, 0, view.width, view.height);
   vctx.drawImage(buf, 0, 0, camW, (camW * 9) / 16, 0, 0, view.width, view.height);
   drawOverlay(t, nowMs);
-  if (btopOn) drawBtop(vctx, { x: 0, y: 0, w: view.width, h: view.height }, sysHist, { dpr: window.devicePixelRatio || 1, linkOf, groups: frameGroups });
+}
+
+// The monitor only changes with a new sample (about once a second): redraw it then, on a
+// resize / focus change, and once a second for names and phases; the canvas keeps the picture.
+let btopKey = '', btopAt = -1e9;
+function drawBtopView() {
+  const dpr = window.devicePixelRatio || 1;
+  const key = `${sysHist.at}|${view.width}x${view.height}|${dpr}|${focusId()}|${frameGroups.length}`;
+  const nowP = performance.now();
+  if (key === btopKey && nowP - btopAt < 1000) return;
+  btopKey = key; btopAt = nowP;
+  vctx.clearRect(0, 0, view.width, view.height);
+  drawBtop(vctx, { x: 0, y: 0, w: view.width, h: view.height }, sysHist, { dpr, linkOf, groups: frameGroups });
 }
 
 // ------------------------------------------------------------ btop links
@@ -540,7 +554,7 @@ function rackInfo() {
   return { on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io };
 }
 function setBtop(on) {
-  btopOn = on;
+  btopOn = on; btopKey = '';
   $('btop-btn').classList.toggle('on', on);
   try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
 }
