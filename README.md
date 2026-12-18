@@ -1,96 +1,93 @@
 # Agent Lab
 
-ห้องทดลองพิกเซลอาร์ตแบบสด ที่แสดงว่า **Claude Code** (เอเจนต์หลัก) และ **sub-agent** ทุกตัวกำลังทำอะไรอยู่ตอนนี้
-*A real-time pixel-art laboratory that shows what Claude Code and its sub-agents are doing.*
+A real-time pixel-art laboratory that shows what **Claude Code** and its **sub-agents** are doing right now.
 
 ![Agent Lab demo](docs/screens/agent-lab-demo.gif)
 
 | | |
 |---|---|
-| ![mail](docs/screens/desktop-th-mail-drop.png) | ![reading](docs/screens/desktop-th-mail-read.png) |
-| ![team](docs/screens/desktop-th-team-working.png) | ![talking](docs/screens/desktop-th-talking.png) |
-| ![coffee](docs/screens/desktop-th-coffee-sofa.png) | ![guide](docs/screens/desktop-th-guide.png) |
-| ![tube](docs/screens/desktop-th-tube-send.png) | ![tube stuck](docs/screens/desktop-th-tube-stuck.png) |
-| ![approval](docs/screens/desktop-th-waiting-approval.png) | ![phone](docs/screens/phone-th.png) |
+| ![message arrives](docs/screens/desktop-mail-drop.png) | ![reading the message](docs/screens/desktop-mail-read.png) |
+| ![team at work](docs/screens/desktop-team-working.png) | ![talking](docs/screens/desktop-talking.png) |
+| ![tube send](docs/screens/desktop-tube-send.png) | ![tube stuck](docs/screens/desktop-tube-stuck.png) |
+| ![coffee corner](docs/screens/desktop-coffee-sofa.png) | ![guide](docs/screens/desktop-guide.png) |
+| ![waiting for approval](docs/screens/desktop-waiting-approval.png) | ![phone](docs/screens/phone.png) |
 
-ภาพทั้งหมดในโฟลเดอร์ `docs/screens/` มาจากโหมดเดโม (ข้อมูลสังเคราะห์)
+All screenshots in `docs/screens/` come from demo mode (synthetic data).
 
-## ในแล็บมีอะไร
+## What you see
 
-- **หัวหน้าแล็บ** (ชายหนุ่มผมสีเงินดกฟู ใส่แว่นกันสารเคมีแบบมีสายรัด — ดันขึ้นไว้บนหัวตอนพักกาแฟ / อ่านข้อความ — เสื้อกาวน์ขาว + คลิปบอร์ด) = เอเจนต์หลัก ทำงานที่โต๊ะปฏิบัติการเคมีกลางห้อง แล้วเดินไปที่สถานีตามงานที่ทำ
-- **นักวิจัย** = sub-agent แต่ละตัว เดินเข้าทางประตูไปที่โต๊ะว่าง มีป้ายชื่อเป็นคำอธิบายงาน (description) พอเสร็จก็เดินออก
+- **Lab Head** = the main agent: a young scientist with thick silver hair, chemical safety goggles (pushed up on the head during coffee breaks and while reading), white coat and clipboard. Works at the chemistry bench in the middle of the room and walks to the station that matches the current activity.
+- **Researchers** = sub-agents. Each walks in through the door, picks up the task (clipboard) from the Lab Head, works at a free bench under a name tag (the task description, type underneath), reports back and walks out when done.
 
-| งานของ Claude Code | ในแล็บ |
+| Claude Code activity | In the lab |
 |---|---|
-| ข้อความใหม่จากผู้ใช้ (UserPromptSubmit · ข้อความ Telegram ผ่าน channel) | แคปซูลตกลงมาในท่อส่งเอกสาร "ติ๊ง!" มีไอคอนบอกที่มา (เครื่องบินกระดาษ = Telegram · `>` = terminal) หัวหน้าเดินมาเปิดอ่าน — ไม่แสดงเนื้อหา |
-| คิด / วางแผน / เครื่องมืออื่น | โต๊ะปฏิบัติการเคมีกลางห้อง: ผสมสาร ตะเกียงบุนเซนติดไฟ |
-| Read / Grep / Glob | ส่องกล้องจุลทรรศน์ |
-| Edit / Write | พิมพ์คอมพิวเตอร์ (จดบันทึก) |
-| Bash ทั่วไป | ขวดทดลองเดือดปุด ๆ |
-| Bash ที่เป็น test / build | เครื่องปั่นเหวี่ยง: ไฟเขียวถ้าผ่าน ควันดำถ้าล้ม |
-| push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `firebase deploy`, `supabase functions deploy`, `docker push` … ดูรายการเต็มในปุ่ม "คู่มือ" หรือ `ROCKET_TRIGGERS` ใน `lib/mapping.mjs`) | จรวดจิ๋วออกตัว (พุ่งขึ้น = สำเร็จ · เอียงมีควัน = ล้ม) |
-| WebSearch / WebFetch | จานดาวเทียมส่งสัญญาณ |
-| เครื่องมือ MCP / บริการภายนอก | ท่อส่งเอกสาร: แคปซูลพุ่งขึ้นท่อ = เรียกใช้ · ตกกลับลงมา + ไฟเขียว = ได้คำตอบ · ค้างกลางท่อ + ไฟแดง = ล้ม |
-| Agent / Task (เรียก sub-agent) | ประตูเรืองแสง · นักวิจัยใหม่เดินมารับคลิปบอร์ดจากหัวหน้าก่อนไปโต๊ะ |
-| SendMessage / sub-agent ส่งรายงานตอนจบ | เดินมาหากันแล้วคุยสลับบอลลูน ("ส่งงานใหม่" / "ส่งรายงาน" — ไม่แสดงเนื้อหาข้อความ) |
-| รออนุมัติ (permission) | ยกมือ + บอลลูน "!" สีเหลือง |
-| ว่าง / จบรอบ | ไปนั่งโซฟามุมกาแฟ จิบกาแฟ |
-| อัดย่อบริบท (compaction) | กวาดของลงถังรีไซเคิล |
+| New user message (UserPromptSubmit, Telegram channel message) | A capsule drops down the pneumatic tube with a "Ding!" and a source icon (paper plane = Telegram, `>` = terminal); the Lab Head walks over and reads it. The text is never shown. |
+| Thinking / planning / other tools | Chemistry bench: mixing reagents, Bunsen burner on |
+| Read / Grep / Glob | Microscope |
+| Edit / Write | Computer |
+| Bash | Bubbling flask |
+| Tests / builds (`npm test`, `pytest`, `cargo test`, …) | Centrifuge: green light = pass, black smoke = fail |
+| Push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `firebase deploy`, `supabase functions deploy`, `docker push`, … full list in the Guide or `ROCKET_TRIGGERS` in `lib/mapping.mjs`) | Mini rocket: lift-off = success, tilt + smoke = fail |
+| WebSearch / WebFetch | Satellite dish |
+| MCP tools / external services | Pneumatic tube: capsule whooshes up = call, drops back + green light = reply, stuck + red light = failed |
+| Agent / Task (launch a sub-agent) | Glowing door, hand-over of the clipboard |
+| SendMessage / a sub-agent reporting back | The two walk to each other and talk ("New task" / "Report" — never the content) |
+| Waiting for approval (permission) | Raised hand + yellow "!" |
+| Idle / turn done | Sits on the sofa in the coffee corner |
+| Context compaction | Sweeping into the recycling bin |
 
-ปุ่ม **คู่มือ** มุมขวาบน: อธิบายทุกสัญลักษณ์พร้อมไอคอนพิกเซล (ไทย / EN) สร้างจากตารางเดียวกับที่ใช้วาดฉาก จึงตรงกับของจริงเสมอ
+The **Guide** button (top right) explains every symbol with a mini pixel icon. It is generated from the same tables the renderer uses, so it never drifts.
 
-แผงด้านข้าง: รายชื่อทีม · เวลาที่ใช้ของแต่ละตัว · จำนวนครั้งของแต่ละเครื่องมือ · โทเคน (ถ้าอ่านได้จาก transcript) · บันทึกเหตุการณ์สด · สลับภาษาไทย / English (ค่าเริ่มต้นภาษาไทย) · เลือกเซสชันได้
+The side panel shows the crew, elapsed time per agent, tool counts, tokens (when available from transcripts), a live event log and a session picker. The whole app fits the browser window; only the side panel scrolls. Hide / show the panel with its **Hide ▶** button or the **L** key (remembered); the lab then takes the full width. Long event-log entries are cut to one line — click one to expand it (click again or ▲ to collapse), or use **Expand all / Collapse all**.
 
-### จอใหญ่กลางห้อง = status line
+### The big wall monitor = your status line
 
-จอบนผนังแสดงข้อมูลชุดเดียวกับ status line ของ Claude Code เรียงลำดับและใช้ป้ายเหมือนกัน:
-`โฟลเดอร์ · branch` / `model (effort)` / `ctx ▓▓░░ % (ใช้/ขนาด)` / `5h % ↻ เวลา · 7d % ↻ วัน` / `$ค่าใช้จ่าย · เวลา · +เพิ่ม/-ลบ`
+The wall monitor shows the same fields, in the same order, as a Claude Code status line:
+`folder · branch` / `model (effort)` / `ctx ▓▓░░ % (used/size)` / `5h % ↻ time · 7d % ↻ day` / `$cost · duration · +added/-removed`, plus a bottom row `Agents: 2 working · 1 idle · 3 total` (Lab Head + unfinished sub-agents).
 
-- แถวล่างสุดของจอนับเอเจนต์ในเซสชัน: `Agent: 2 ทำงาน · 1 ว่าง · 3 ทั้งหมด` (หัวหน้า + sub-agent ที่ยังไม่จบ)
-- ปกติ Agent Lab คำนวณเองจากสิ่งที่มี: โฟลเดอร์ · branch และ model (จาก transcript) · บริบทโดยประมาณ (`≈`) · เวลาโดยประมาณ · บรรทัดที่แก้ (นับจาก Edit/Write) — ส่วนที่รู้ได้จาก Claude Code อย่างเดียว (effort, 5h / 7d, ค่าใช้จ่าย) แสดงเป็น `—`
-- อยากได้ค่าจริงครบ: ครอบคำสั่ง statusLine เดิมด้วย `scripts/statusline-tee.mjs` (ผลที่แสดงใน terminal เหมือนเดิมทุกอย่าง แค่ส่ง JSON เดียวกันมาที่ Agent Lab บนเครื่องด้วย):
+- By default Agent Lab derives what it can: folder, branch and model (from the transcript), context use (≈ estimate), duration (≈) and lines changed (counted from Edit / Write). Values only Claude Code knows (effort, 5h / 7d limits, cost) show as `—`.
+- For exact values, wrap your existing statusLine command with `scripts/statusline-tee.mjs`. Your terminal status line stays exactly the same; the same JSON is also posted to Agent Lab on this machine:
   ```json
-  "statusLine": { "type": "command", "command": "node /path/to/agent-lab/scripts/statusline-tee.mjs -- <คำสั่ง statusLine เดิม>" }
+  "statusLine": { "type": "command", "command": "node /path/to/agent-lab/scripts/statusline-tee.mjs -- <your existing statusLine command>" }
   ```
-  เซิร์ฟเวอร์เก็บแค่ช่องที่แสดง และตัด path เหลือชื่อโฟลเดอร์สุดท้าย
+  The server keeps only the fields it shows and reduces paths to the last folder name.
 
-## วิธีรัน
+## Run
 
-ต้องมี Node.js 18 ขึ้นไป ไม่มี dependency ให้ติดตั้ง
-
-```bash
-npm start          # รับเหตุการณ์จาก hook  → http://localhost:6767
-npm run demo       # เดโม: เล่นเซสชันสังเคราะห์วนไปเรื่อย ๆ ไม่ต้องตั้ง hook
-npm run tail       # อ่าน transcript ของโปรเจกต์ที่ใช้ล่าสุดแบบอ่านอย่างเดียว ไม่ต้องตั้ง hook
-node server.mjs --tail <ชื่อโฟลเดอร์ใต้ ~/.claude/projects>   # เลือกโปรเจกต์เอง
-node server.mjs --lan  # เปิดให้มือถือในวง LAN ดูได้ (ค่าเริ่มต้นฟังแค่ 127.0.0.1 พอร์ต 6767)
-npm test           # unit test (node:test)
-```
-
-พอร์ตเริ่มต้น **6767** (เดิม 4777) · ตัวเลือก: `--port <n>` (หรือตัวแปร `AGENT_LAB_PORT`) · `--projects-root <dir>` · ใช้ `--tail` ร่วมกับโหมด hook ได้
-
-### โหมด tail (ไม่ต้องตั้ง hook)
-
-อ่านไฟล์ `~/.claude/projects/<project>/<session>.jsonl` และ `<session>/subagents/agent-*.jsonl` (+ `.meta.json`) **แบบอ่านอย่างเดียว** เอาเฉพาะเซสชันที่ขยับในช่วง 30 นาทีล่าสุด
-ข้อจำกัด: transcript ไม่มีเหตุการณ์ "รออนุมัติ" จึงจะไม่เห็นท่ายกมือ (ต้องใช้ hook)
-
-## ติดตั้ง hook (ให้เห็นแบบสดทุกเหตุการณ์)
+Node.js 18+, no dependencies to install.
 
 ```bash
-node scripts/install-hooks.mjs --dry-run   # ดูก่อนว่าจะเพิ่มอะไร (ไม่แก้ไฟล์)
-node scripts/install-hooks.mjs --apply     # สำรองไฟล์เป็น settings.json.bak-agent-lab-<เวลา> แล้วค่อยรวม hook เข้าไป
-node scripts/install-hooks.mjs uninstall   # สำรองไฟล์ แล้วเอาเฉพาะ hook ของ Agent Lab ออก
+npm start          # receive hook events → http://localhost:6767
+npm run demo       # demo: replays a synthetic session in a loop, no hooks needed
+npm run tail       # read the latest project's transcripts (read-only), no hooks needed
+node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
+node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
+npm test           # unit tests (node:test)
 ```
 
-- เขียนลง `~/.claude/settings.json` (user scope) แบบ **รวม** — hook / permission / ค่าเดิมทั้งหมดอยู่ครบ ไฟล์เดิมไม่ใช่ JSON ที่ถูกต้อง = ไม่แตะ
-- hook ที่เพิ่ม: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`
-- ตัว hook (`hooks/agent-lab-hook.mjs`) ส่งแบบยิงแล้วลืม: timeout สั้น (0.8 วินาที, ตัดเองที่ 1.5 วินาที), ไม่พิมพ์อะไรออก stdout, ออกด้วย exit 0 เสมอ — ถ้าเซิร์ฟเวอร์ไม่ได้เปิด Claude Code ก็ทำงานต่อตามปกติ
-- hook ส่งไปที่ `127.0.0.1:6767` ถ้าไม่มีใครฟังจะลอง 4777 (พอร์ตเดิม) ให้อีกครั้ง · เปลี่ยนได้ด้วย `AGENT_LAB_PORT` หรือ `AGENT_LAB_URL` (รับเฉพาะ localhost)
-- ค่าใช้จ่าย: เปิด node หนึ่งครั้งต่อเหตุการณ์ (ราว 50–100 ms ต่อครั้ง)
+Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks.
 
-### เปิดเซิร์ฟเวอร์อัตโนมัติตอนล็อกอิน Windows (ไม่บังคับ)
+### Tail mode (no hooks)
 
-สร้าง shortcut ในโฟลเดอร์ Startup (รันใน PowerShell — แก้ path ให้ตรงกับที่ clone ไว้):
+Reads `~/.claude/projects/<project>/<session>.jsonl` and `<session>/subagents/agent-*.jsonl` (+ `.meta.json`) **read-only**, for sessions active in the last 30 minutes. Limitation: transcripts have no "waiting for approval" event, so the raised hand needs hooks.
+
+## Install the hooks (live view of every event)
+
+```bash
+node scripts/install-hooks.mjs --dry-run   # show what would be added (changes nothing)
+node scripts/install-hooks.mjs --apply     # back up settings.json (settings.json.bak-agent-lab-<time>), then merge
+node scripts/install-hooks.mjs uninstall   # back up, then remove only the Agent Lab hooks
+```
+
+- Writes to `~/.claude/settings.json` (user scope) by **merging**: existing hooks, permissions and other keys are kept. An invalid JSON file is never touched.
+- Hooks added: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`.
+- The hook (`hooks/agent-lab-hook.mjs`) is fire-and-forget: short timeout (0.6 s per try, hard cap 1.5 s), prints nothing, always exits 0 — if the server is not running, Claude Code carries on as usual.
+- It posts to `127.0.0.1:6767` and falls back to the old default 4777. Override with `AGENT_LAB_PORT` or `AGENT_LAB_URL` (localhost only).
+- Cost: one short node process per event (about 50–100 ms).
+
+### Start the server at Windows logon (optional)
+
+Create a shortcut in the Startup folder (PowerShell; adjust the path):
 
 ```powershell
 $dir = "C:\path\to\agent-lab"
@@ -102,44 +99,37 @@ $s.WindowStyle = 7   # minimized
 $s.Save()
 ```
 
-ลบ shortcut นั้นทิ้งเมื่อไม่ต้องการแล้ว
+## Privacy
 
-## ความเป็นส่วนตัว
+- Nothing leaves the machine: the server listens on `127.0.0.1` only (unless `--lan`) and makes no outbound calls.
+- `POST /hook` and `POST /statusline` are accepted only from this machine and refused for browser requests (an `Origin` header or a non-JSON content type), so other web pages cannot inject events.
+- Tool inputs are reduced to short summaries: file name (no path), the first word(s) of a command (e.g. `git push`), the host of a URL, the MCP tool name. Prompts and messages are never shown — only where they came from (Telegram / terminal).
+- Everything passes through the redaction filter (`lib/redact.mjs`): `sk-…` `eyJ…` (JWT) `sb_…` `sbp_…` `ghp_…` `github_pat_…` `xox…` `AKIA…` `AIza…` `password=` `token=` `api_key=` `Authorization: Bearer …`, credentials in URLs, private keys and long key-like strings. Redaction runs inside the hook (raw input never leaves the hook process) and again in the server.
+- Tail mode opens transcripts read-only and never writes under `~/.claude`.
+- Mind screenshots you share: sub-agent task names and file names can reveal what you are working on.
 
-- ข้อมูลไม่ออกจากเครื่อง: เซิร์ฟเวอร์ฟังที่ `127.0.0.1` เท่านั้น (เว้นแต่ใส่ `--lan`) และไม่มีการเรียกออกอินเทอร์เน็ต
-- รับ `POST /hook` จากเครื่องตัวเองเท่านั้น และปฏิเสธคำขอที่มาจากเบราว์เซอร์ (มี `Origin` หรือไม่ใช่ `application/json`) กันเว็บอื่นยิงเข้ามา
-- ไม่แสดงเนื้อหาของเครื่องมือ: เหลือแค่สรุปสั้น ๆ — ชื่อไฟล์ (ไม่มี path), คำแรกของคำสั่ง (เช่น `git push`), ชื่อโดเมนของ URL, ชื่อเครื่องมือ MCP · ข้อความที่ผู้ใช้พิมพ์ (prompt) ไม่ถูกแสดง
-- ทุกข้อความผ่านตัวกรองความลับ (`lib/redact.mjs`): `sk-…` `eyJ…` (JWT) `sb_…` `sbp_…` `ghp_…` `github_pat_…` `xox…` `AKIA…` `AIza…` `password=` `token=` `api_key=` `Authorization: Bearer …` รหัสใน URL `user:pass@` private key และสตริงยาวที่ดูเหมือนกุญแจ
-- ตัวกรองทำงานตั้งแต่ใน hook (ข้อมูลดิบไม่ถูกส่งออกจาก process ของ hook) และกรองซ้ำที่เซิร์ฟเวอร์อีกชั้น
-- โหมด tail เปิดไฟล์ transcript แบบอ่านอย่างเดียว ไม่เขียนอะไรลงโฟลเดอร์ `~/.claude`
-- ระวังเวลาแคปหน้าจอแชร์: ชื่องานของ sub-agent และชื่อไฟล์อาจบอกได้ว่ากำลังทำโปรเจกต์อะไร
-
-## โครงสร้าง
+## Layout
 
 ```
-server.mjs                 HTTP + SSE (ไม่มี dependency), โหมด hook / tail / demo
-hooks/agent-lab-hook.mjs   hook ของ Claude Code → POST สรุปเหตุการณ์ไปที่เซิร์ฟเวอร์
-lib/mapping.mjs            เหตุการณ์ → สถานี/แอนิเมชัน, สรุปอินพุตของเครื่องมือ
-lib/redact.mjs             ตัวกรองความลับ
-lib/statusline.mjs         เนื้อหาจอใหญ่ (status line)
-lib/legend.mjs             ข้อมูลปุ่มคู่มือ (สร้างจากตารางใน mapping)
-scripts/statusline-tee.mjs (ไม่บังคับ) ส่ง JSON ของ status line มาที่จอใหญ่
-lib/state.mjs              reducer ที่ใช้ร่วมกันทั้งเซิร์ฟเวอร์และเบราว์เซอร์
-lib/transcript.mjs         อ่าน transcript JSONL (โหมด tail)
-lib/demo.mjs               เซสชันสังเคราะห์สำหรับเดโม
-public/                    หน้าเว็บ: canvas พิกเซลอาร์ตวาดด้วยโค้ดทั้งหมด (ไม่มีไฟล์ภาพ)
-scripts/install-hooks.mjs  ติดตั้ง / ถอน hook
-test/                      unit test
+server.mjs                  HTTP + SSE (no dependencies): hook / tail / demo modes
+hooks/agent-lab-hook.mjs    Claude Code hook → posts event summaries to the server
+lib/mapping.mjs             events → stations / animations, tool-input summaries, trigger tables
+lib/redact.mjs              secret redaction
+lib/state.mjs               reducer shared by the server and the browser
+lib/transcript.mjs          transcript JSONL reader (tail mode)
+lib/statusline.mjs          wall monitor content (status line + agent count)
+lib/legend.mjs              Guide data (built from the mapping tables)
+lib/demo.mjs                synthetic demo session
+public/                     web page: pixel art drawn in code (no image assets)
+scripts/install-hooks.mjs   install / remove the hooks
+scripts/statusline-tee.mjs  (optional) forward the status line JSON to the wall monitor
+test/                       unit tests
 ```
 
 ---
 
-## English (short)
+## ภาษาไทย (สรุป)
 
-Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head (a young scientist with thick silver hair, chemical safety goggles, white coat and clipboard); every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields + an agent count row (working / idle / total) (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
-
-- `npm start` (hooks) · `npm run demo` (synthetic session) · `npm run tail` (read-only transcripts, no hooks) · `--lan` to view from a phone · `npm test`
-- Hooks: `node scripts/install-hooks.mjs --dry-run`, then `--apply` (backs up `~/.claude/settings.json` and merges; existing hooks are kept), `uninstall` to remove only Agent Lab entries. The hook is fire-and-forget, prints nothing and always exits 0.
-- Privacy: localhost only by default, no network calls, tool inputs reduced to short summaries, secrets redacted in the hook and again in the server, prompts are never shown.
+Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
 
 License: MIT

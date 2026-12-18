@@ -1,48 +1,5 @@
+// UI strings (English only).
 export const I18N = {
-  th: {
-    title: 'แล็บเอเจนต์', subtitle: 'ห้องทดลองของ Claude Code แบบสด',
-    head: 'หัวหน้าแล็บ', researcher: 'นักวิจัย',
-    agents: 'ทีมในแล็บ', feed: 'บันทึกเหตุการณ์', session: 'เซสชัน', auto: 'อัตโนมัติ (ล่าสุด)',
-    connected: 'เชื่อมต่อแล้ว', disconnected: 'หลุดการเชื่อมต่อ — กำลังต่อใหม่', mode: 'โหมด',
-    modes: { hooks: 'ฮุกสด', tail: 'อ่านทรานสคริปต์', demo: 'เดโม' },
-    empty: 'ยังไม่มีเหตุการณ์ — เปิด Claude Code หรือรัน npm run demo',
-    tools: 'เครื่องมือ', tokens: 'โทเคน', ctx: 'บริบท', out: 'ตอบ', elapsed: 'เวลา', more: 'รอคิวอีก',
-    status: { working: 'กำลังทำงาน', idle: 'พักดื่มกาแฟ', waiting: 'รออนุมัติ', done: 'เสร็จแล้ว', entering: 'กำลังเข้าแล็บ' },
-    station: {
-      microscope: 'ส่องกล้อง', computer: 'จดบันทึก', flask: 'ทดลองสาร', centrifuge: 'ปั่นทดสอบ', antenna: 'รับสัญญาณ',
-      rocket: 'ปล่อยจรวด', tube: 'ส่งท่อเอกสาร', summon: 'เรียกผู้ช่วย', talk: 'คุยงาน', console: 'คิดอยู่', coffee: 'จิบกาแฟ', waiting: 'ขออนุญาต', recycle: 'เก็บกวาดบริบท',
-    },
-    mail: { read: 'ข้อความใหม่', ding: 'ติ๊ง!' },
-    monitor: { agents: 'Agent:', working: 'ทำงาน', idle: 'ว่าง', total: 'ทั้งหมด' },
-    talk: { task: 'ส่งงานใหม่', taskAck: 'รับทราบ!', report: 'ส่งรายงาน', reportAck: 'ขอบคุณ', chat: 'ส่งข้อความ' },
-    ev: {
-      session: 'เปิดแล็บ', prompt: 'ได้รับคำสั่งใหม่', agent_start: 'เข้าแล็บ', agent_stop: 'ส่งรายงานแล้วออกจากแล็บ', stop: 'จบรอบ พักกาแฟ',
-      compact: 'อัดย่อบริบท', session_end: 'ปิดแล็บ', wait: 'ยกมือรออนุมัติ', fail: 'ล้มเหลว',
-    },
-    guide: {
-      button: 'คู่มือ', title: 'คู่มือสัญลักษณ์ในแล็บ', close: 'ปิด', tools: 'เครื่องมือ', triggers: 'คำสั่งที่ทำให้เกิด',
-      note: 'รายการนี้สร้างจากตารางเดียวกับที่ใช้วาดฉาก จึงตรงกับของจริงเสมอ · แสดงแค่สรุปสั้น ๆ ไม่แสดงเนื้อหาข้อความหรือความลับ',
-    },
-    legend: {
-      microscope: ['กล้องจุลทรรศน์', 'อ่าน / ค้นไฟล์'],
-      computer: ['คอมพิวเตอร์', 'แก้ / เขียนไฟล์'],
-      flask: ['ขวดทดลองเดือด', 'รันคำสั่ง shell ทั่วไป'],
-      centrifuge: ['เครื่องปั่นเหวี่ยง', 'เทสต์ / build · ไฟเขียว = ผ่าน · ควันดำ = ล้ม'],
-      antenna: ['จานดาวเทียม', 'ค้นเว็บ / โหลดหน้าเว็บ'],
-      rocket: ['จรวดจิ๋ว', 'ส่งงานออกไปที่อื่น: push / deploy / publish · พุ่งขึ้น = สำเร็จ · เอียงมีควัน = ล้ม'],
-      tube: ['ท่อส่งเอกสาร', 'รับข้อความจากเจ้าของ (แคปซูลตกลงมา "ติ๊ง!" ไอคอนเครื่องบินกระดาษ = Telegram · > = terminal แล้วหัวหน้าเดินมาเปิดอ่าน ไม่แสดงเนื้อหา) + เครื่องมือ MCP / บริการภายนอก · ส่งแคปซูลขึ้นท่อ = เรียกใช้ · แคปซูลตกกลับ + ไฟเขียว = ได้คำตอบ · ค้างกลางท่อ + ไฟแดง = ล้ม'],
-      summon: ['ประตูเรืองแสง + ยื่นคลิปบอร์ด', 'หัวหน้าเรียก sub-agent ใหม่ แล้วยื่นงานให้'],
-      talk: ['เดินมาคุยกัน', 'ส่งข้อความระหว่างเอเจนต์ / sub-agent ส่งรายงานก่อนกลับ'],
-      console: ['โต๊ะปฏิบัติการเคมี', 'หัวหน้าคิด / วางแผน / ใช้เครื่องมือทั่วไป · ผสมสาร ตะเกียงติดไฟ'],
-      coffee: ['โซฟามุมกาแฟ', 'ว่าง / จบรอบ: นั่งจิบกาแฟ'],
-      waiting: ['ยกมือ + "!" สีเหลือง', 'รอผู้ใช้อนุมัติ (permission)'],
-      recycle: ['ถังรีไซเคิล + ไม้กวาด', 'ย่อบริบท (compaction)'],
-      walk: ['เดินเข้า / ออกทางประตู', 'sub-agent เริ่ม / จบงาน'],
-      monitor: ['จอใหญ่กลางห้อง', 'ข้อมูลเดียวกับ status line ของ Claude Code (≈ = ค่าประมาณ · — = ไม่มีข้อมูล) · แถวล่างสุดนับเอเจนต์ในเซสชัน: ทำงาน / ว่าง / ทั้งหมด (หัวหน้า + sub-agent ที่ยังไม่จบ)'],
-      tag: ['ป้ายชื่อ + ตัวหนังสือเล็กใต้โต๊ะ', 'คำอธิบายงานของ sub-agent และประเภท (เช่น general-purpose) · ชื่อซ้ำจะมี #2'],
-    },
-    lang: 'EN',
-  },
   en: {
     title: 'Agent Lab', subtitle: 'Live Claude Code laboratory',
     head: 'Lab Head', researcher: 'Researcher',
@@ -57,6 +14,7 @@ export const I18N = {
       rocket: 'Launching', tube: 'Tube mail', summon: 'Summoning', talk: 'Talking', console: 'Thinking', coffee: 'Coffee', waiting: 'Asking', recycle: 'Compacting',
     },
     mail: { read: 'New message', ding: 'Ding!' },
+    log: { hide: 'Hide ▶', show: '◀ Log', expandAll: 'Expand all', collapseAll: 'Collapse all', more: 'click to expand', less: '▲' },
     monitor: { agents: 'Agents:', working: 'working', idle: 'idle', total: 'total' },
     talk: { task: 'New task', taskAck: 'On it!', report: 'Report', reportAck: 'Thanks', chat: 'Message' },
     ev: {
@@ -85,7 +43,6 @@ export const I18N = {
       monitor: ['Big wall monitor', 'Same fields as your Claude Code status line (≈ = estimate · — = not available) · bottom row counts agents in the session: working / idle / total (head + unfinished sub-agents)'],
       tag: ['Name tag + small text under the bench', 'Sub-agent task description and type (e.g. general-purpose) · duplicates get #2'],
     },
-    lang: 'ไทย',
   },
 };
 

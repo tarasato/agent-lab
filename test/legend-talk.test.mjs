@@ -18,7 +18,7 @@ test('guide is generated from the mapping and fully translated', () => {
   const legend = buildLegend();
   const ids = legend.map((e) => e.id);
   for (const st of STATIONS) assert.ok(ids.includes(st), `station ${st} missing from guide`);
-  for (const lang of ['th', 'en']) {
+  for (const lang of Object.keys(I18N)) {
     for (const e of legend) {
       const [name, meaning] = I18N[lang].legend[e.id] || [];
       assert.ok(name && meaning, `${lang} text missing for ${e.id}`);
@@ -71,6 +71,27 @@ test('MCP tools go to the pneumatic tube; failures are kept for the red light', 
   assert.deepEqual(s.sessions.s.agents.main.result, { station: 'tube', ok: false, at: 5 });
   const tube = buildLegend().find((e) => e.id === 'tube');
   assert.ok(tube.tools.includes('mcp__*') && tube.tools.includes('UserPromptSubmit'));
-  assert.match(I18N.th.legend.tube[0], /ท่อส่งเอกสาร/);
+  assert.deepEqual(Object.keys(I18N), ['en'], 'English-only UI');
   assert.match(I18N.en.legend.tube[0], /Pneumatic tube/);
+});
+
+test('UI strings are English only (no Thai text in the UI files)', async () => {
+  const fs = await import('node:fs');
+  for (const f of ['public/i18n.js', 'public/app.js', 'public/index.html']) {
+    const src = fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+    assert.ok(!/[\u0E00-\u0E7F]/.test(src), `${f} contains Thai text`);
+  }
+  assert.equal(I18N.en.monitor.agents, 'Agents:');
+  assert.equal(I18N.en.mail.read, 'New message');
+  assert.equal(I18N.en.talk.task, 'New task');
+});
+
+test('event log controls exist: hide/show (L) and expand/collapse', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const id of ['log-toggle', 'log-show', 'expand-all', 'feed']) assert.ok(html.includes(`id="${id}"`), id);
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
+  assert.match(app, /localStorage\.setItem\('agentlab\.logHidden'/);
+  for (const k of ['hide', 'show', 'expandAll', 'collapseAll', 'less']) assert.ok(I18N.en.log[k], k);
 });
