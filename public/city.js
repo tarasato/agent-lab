@@ -869,6 +869,6 @@ export function createCity(env) {
       if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W));
       renderCard();
     },
-    get debug() { return { city, actors, cam, mode, selected, followKey }; },
+    get debug() { return { city, actors, cam, mode, selected, followKey, hudBox }; },
   };
 }
