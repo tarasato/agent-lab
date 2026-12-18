@@ -46,6 +46,7 @@
 จอบนผนังแสดงข้อมูลชุดเดียวกับ status line ของ Claude Code เรียงลำดับและใช้ป้ายเหมือนกัน:
 `โฟลเดอร์ · branch` / `model (effort)` / `ctx ▓▓░░ % (ใช้/ขนาด)` / `5h % ↻ เวลา · 7d % ↻ วัน` / `$ค่าใช้จ่าย · เวลา · +เพิ่ม/-ลบ`
 
+- แถวล่างสุดของจอนับเอเจนต์ในเซสชัน: `Agent: 2 ทำงาน · 1 ว่าง · 3 ทั้งหมด` (หัวหน้า + sub-agent ที่ยังไม่จบ)
 - ปกติ Agent Lab คำนวณเองจากสิ่งที่มี: โฟลเดอร์ · branch และ model (จาก transcript) · บริบทโดยประมาณ (`≈`) · เวลาโดยประมาณ · บรรทัดที่แก้ (นับจาก Edit/Write) — ส่วนที่รู้ได้จาก Claude Code อย่างเดียว (effort, 5h / 7d, ค่าใช้จ่าย) แสดงเป็น `—`
 - อยากได้ค่าจริงครบ: ครอบคำสั่ง statusLine เดิมด้วย `scripts/statusline-tee.mjs` (ผลที่แสดงใน terminal เหมือนเดิมทุกอย่าง แค่ส่ง JSON เดียวกันมาที่ Agent Lab บนเครื่องด้วย):
   ```json
@@ -135,7 +136,7 @@ test/                      unit test
 
 ## English (short)
 
-Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
+Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields + an agent count row (working / idle / total) (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
 
 - `npm start` (hooks) · `npm run demo` (synthetic session) · `npm run tail` (read-only transcripts, no hooks) · `--lan` to view from a phone · `npm test`
 - Hooks: `node scripts/install-hooks.mjs --dry-run`, then `--apply` (backs up `~/.claude/settings.json` and merges; existing hooks are kept), `uninstall` to remove only Agent Lab entries. The hook is fire-and-forget, prints nothing and always exits 0.

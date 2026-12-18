@@ -1,6 +1,6 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
-import { statusLines } from '/lib/statusline.mjs';
+import { statusLines, agentCounts } from '/lib/statusline.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -425,7 +425,10 @@ function drawOverlay(t, nowMs) {
   const sesM = state.sessions[focusId()];
   if (sesM) {
     const M = A.MONITOR.text;
-    const { lines, exact } = statusLines(sesM, sesM.agents.main, nowMs);
+    const { lines: slLines, exact } = statusLines(sesM, sesM.agents.main, nowMs);
+    const n = agentCounts(sesM, nowMs, IDLE_AFTER);
+    const G = '#7dff9a', D = '#3f8f57';
+    const lines = [...slLines, [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', D], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', D], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]]];
     const lh = M.h / lines.length;
     const mfs = Math.max(Math.round(8 * (window.devicePixelRatio || 1)), Math.floor(lh * k * 0.78));
     c.save();
@@ -565,6 +568,7 @@ function drawIcon(id, cnv) {
       case 'recycle': A.propRecycleBin(x + 8, y, t, true, null); person(x - 6, y + 1, 'sweep'); break;
       case 'walk': A.setCtx(sc); sc.fillStyle = '#05070d'; sc.fillRect(2, 6, 12, 24); person(26, 30, 'walk'); break;
       case 'tag': person(x, y + 1, 'stand', { coat: A.COATS[2] }); break;
+      case 'monitor': sc.fillStyle = '#5a6488'; sc.fillRect(3, 5, 34, 22); sc.fillStyle = '#03140c'; sc.fillRect(5, 7, 30, 18); sc.fillStyle = '#7dff9a'; [16, 22, 12, 26, 18].forEach((w, i) => sc.fillRect(7, 9 + i * 3, w, 1)); sc.fillStyle = '#ffe066'; sc.fillRect(7, 24, 2, 1); break;
       default: if (A.PROPS[id]) A.PROPS[id](x, y, t, true, null, 0, null);
     }
   } finally { A.setCtx(bctx); }
