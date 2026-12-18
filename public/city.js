@@ -84,8 +84,11 @@ export function createCity(env) {
     if (m === memSig && g === geoSig) return;
     memSig = m;
     city = C.buildCity(qs);
-    if (g !== geoSig) { geoSig = g; staticLayer = null; mini = null; spots.clear(); for (const a of actors.values()) { a.spot = null; a.destKey = null; } }
-    else for (const a of actors.values()) if (a.destKey === 'home') a.destKey = null; // houses may have moved
+    if (g !== geoSig) { geoSig = g; staticLayer = null; mini = null; }
+    // The core districts (and their spots, the portal) never move; only the quarters do. Who walks
+    // home to a house that moved is re-routed by sync() (the destination moved); here only walks
+    // that now cut through a new house are re-routed, not the whole crowd.
+    for (const a of actors.values()) if (a.path.length && !C.pathClear(city.grid, a, a.path)) a.path = walkTo(a, a.path[a.path.length - 1]);
     qOf = new Map();
     for (const q of city.quarters) for (const st of q.streets) for (const h of st.houses) qOf.set(h.aid, { q, s: st });
   }
