@@ -38,11 +38,11 @@
 ต้องมี Node.js 18 ขึ้นไป ไม่มี dependency ให้ติดตั้ง
 
 ```bash
-npm start          # รับเหตุการณ์จาก hook  → http://localhost:4777
+npm start          # รับเหตุการณ์จาก hook  → http://localhost:6767
 npm run demo       # เดโม: เล่นเซสชันสังเคราะห์วนไปเรื่อย ๆ ไม่ต้องตั้ง hook
 npm run tail       # อ่าน transcript ของโปรเจกต์ที่ใช้ล่าสุดแบบอ่านอย่างเดียว ไม่ต้องตั้ง hook
 node server.mjs --tail <ชื่อโฟลเดอร์ใต้ ~/.claude/projects>   # เลือกโปรเจกต์เอง
-node server.mjs --lan  # เปิดให้มือถือในวง LAN ดูได้ (ค่าเริ่มต้นฟังแค่ 127.0.0.1)
+node server.mjs --lan  # เปิดให้มือถือในวง LAN ดูได้ (ค่าเริ่มต้นฟังแค่ 127.0.0.1 พอร์ต 6767)
 npm test           # unit test (node:test)
 ```
 

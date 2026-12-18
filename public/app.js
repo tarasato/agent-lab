@@ -1,4 +1,5 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
+import { buildLegend } from '/lib/legend.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -6,7 +7,6 @@ const { W, H, PAL } = A;
 
 // ------------------------------------------------------------ layout
 const STATION_POS = {
-  coffee: { x: 44, y: 90, face: 'back' },
   microscope: { x: 78, y: 90, face: 'back' },
   computer: { x: 108, y: 90, face: 'back' },
   flask: { x: 138, y: 90, face: 'back' },
@@ -17,17 +17,23 @@ const STATION_POS = {
   recycle: { x: 356, y: 128, face: 'front' },
   console: { x: 192, y: 112, face: 'front' },
   summon: { x: 192, y: 112, face: 'front' },
+  talk: { x: 192, y: 112, face: 'front' },
 };
 const COUNTER_PROPS = { microscope: 78, computer: 108, flask: 138, centrifuge: 252, antenna: 282, robotarm: 312 };
 const ROCKET_PAD = { x: 352, y: 102 };
 const BIN = { x: 372, y: 128 };
 const SLOTS = [
   { x: 52, y: 152 }, { x: 116, y: 152 }, { x: 268, y: 152 }, { x: 332, y: 152 },
-  { x: 52, y: 200 }, { x: 116, y: 200 }, { x: 192, y: 200 }, { x: 268, y: 200 }, { x: 332, y: 200 },
+  { x: 52, y: 200 }, { x: 116, y: 200 }, { x: 268, y: 200 }, { x: 332, y: 200 },
 ];
+const LOUNGE = { x: 192, y: 198 };
+const SEATS = [{ x: 192, y: 198 }, { x: 178, y: 198 }, { x: 206, y: 198 }]; // seat 0 = the head's
 const DOOR = { x: 17, y: 68 };
+const CORRIDORS = [26, 150, 236, 360];
 const MIN_DWELL = 1100;
 const IDLE_AFTER = 75 * 1000;
+const TALK_MS = 4500;
+const FRESH_MS = 20 * 1000;
 
 // ------------------------------------------------------------ state
 let lang = localStorage.getItem('agentlab.lang') || 'th';
@@ -110,45 +116,115 @@ function looks(key) {
 
 function burstAtDoor() { for (let i = 0; i < 14; i++) fx.spawn('confetti', DOOR.x, DOOR.y - 10); }
 
+// ------------------------------------------------------------ routing
+// Two walking lanes (y=100 above the first row of benches, y=176 between the rows)
+// joined by vertical corridors that avoid the furniture.
+const laneOf = (y) => (y < 170 ? 100 : 176);
+function pathBetween(fx0, fy0, x, y) {
+  const lf = laneOf(fy0), lt = laneOf(y);
+  if (lf === lt) {
+    if (Math.abs(fx0 - x) < 4 || (fy0 <= 120 && y <= 120)) return [{ x, y }];
+    return [{ x: fx0, y: lf }, { x, y: lf }, { x, y }];
+  }
+  const mid = (fx0 + x) / 2;
+  const cx = CORRIDORS.reduce((b, c) => (Math.abs(c - mid) < Math.abs(b - mid) ? c : b), CORRIDORS[0]);
+  return [{ x: fx0, y: lf }, { x: cx, y: lf }, { x: cx, y: lt }, { x, y: lt }, { x, y }];
+}
+function routeTo(act, x, y, extra = []) {
+  act.tx = x; act.ty = y;
+  act.path = [...pathBetween(act.x, act.y, x, y), ...extra];
+}
+function meetPoint(head) {
+  if (!head) return { x: 150, y: 112 };
+  if (Math.abs(head.x - 192) < 40 && Math.abs(head.y - 112) < 12) return { x: 152, y: 112 };
+  return { x: Math.max(30, head.x - 14), y: head.y + 1 };
+}
+
 // ------------------------------------------------------------ actors
 function syncActors() {
   const sid = focusId();
   const s = sid && state.sessions[sid];
   const seen = new Set();
-  if (!s) { for (const a of actors.values()) if (!a.head && a.mode !== 'leave') leave(a); return; }
-  const used = new Set([...actors.values()].filter((a) => a.slot !== undefined && a.mode !== 'gone').map((a) => a.slot));
+  if (!s) { for (const a of actors.values()) if (!a.head && a.mode !== 'leave') leave(a, null); return; }
+  const usedSlots = new Set([...actors.values()].filter((a) => a.slot !== undefined && a.mode !== 'gone').map((a) => a.slot));
+  const usedSeats = new Set([...actors.values()].filter((a) => a.seat !== undefined && a.mode !== 'gone').map((a) => a.seat));
+  let head = [...actors.values()].find((a) => a.head && a.key.startsWith(sid + '/'));
   let overflow = 0;
+  const t = now();
+  const talk = s.talk && t - s.talk.at < TALK_MS ? s.talk : null;
   const list = Object.values(s.agents).sort((a, b) => a.startedAt - b.startedAt);
+
   for (const ag of list) {
     const key = `${sid}/${ag.id}`;
     seen.add(key);
     let act = actors.get(key);
     if (ag.kind === 'head') {
-      if (!act) { act = { key, head: true, x: 192, y: 112, path: [], mode: 'work', ...looks('head'), coat: PAL.coat, hair: '#d8d8e0', skin: A.SKINS[1] }; actors.set(key, act); act.shown = effectiveStation(ag); act.shownAt = now(); }
+      if (!act) {
+        act = { key, head: true, x: 192, y: 112, path: [], mode: 'work', ...looks('head'), coat: PAL.coat, hair: '#d8d8e0', skin: A.SKINS[1] };
+        actors.set(key, act); act.shown = effectiveStation(ag); act.shownAt = t; head = act;
+      }
       act.agent = ag;
       updateShown(act);
-      const target = act.shown === 'waiting' ? null : STATION_POS[act.shown === 'coffee' ? 'coffee' : act.shown] || STATION_POS.console;
-      if (target && (act.tx !== target.x || act.ty !== target.y)) routeTo(act, target.x, target.y);
-      act.face = act.path.length ? 'front' : (target ? target.face : act.face);
       continue;
     }
-    if (ag.status === 'done') { if (act && act.mode !== 'leave' && act.mode !== 'gone') leave(act); if (act) act.agent = ag; continue; }
+    if (ag.status === 'done') {
+      if (act && act.mode !== 'leave' && act.mode !== 'gone') leave(act, head, ag.endedAt && t - ag.endedAt < 15000);
+      if (act) act.agent = ag;
+      continue;
+    }
     if (!act) {
       let slot = -1;
-      for (let i = 0; i < SLOTS.length; i++) if (!used.has(i)) { slot = i; break; }
+      for (let i = 0; i < SLOTS.length; i++) if (!usedSlots.has(i)) { slot = i; break; }
       if (slot < 0) { overflow++; continue; }
-      used.add(slot);
-      act = { key, head: false, x: DOOR.x, y: DOOR.y, path: [], mode: 'enter', slot, ...looks(key), alpha: 0 };
-      actors.set(key, act);
-      act.shown = effectiveStation(ag); act.shownAt = now();
+      usedSlots.add(slot);
       const sp = SLOTS[slot];
-      const lane = sp.y < 170 ? 100 : 176;
-      act.path = [{ x: 26, y: 84 }, { x: 26, y: lane }, { x: sp.x + 5, y: lane }, { x: sp.x + 5, y: sp.y }];
+      act = { key, aid: ag.id, head: false, x: DOOR.x, y: DOOR.y, path: [], mode: 'enter', slot, home: { x: sp.x + 5, y: sp.y }, ...looks(key), alpha: 0 };
+      actors.set(key, act);
+      act.agent = ag;
+      act.shown = effectiveStation(ag); act.shownAt = t;
+      const fresh = t - ag.startedAt < FRESH_MS && head;
+      act.x = 26; act.y = 84;
+      if (fresh) {
+        // hand-over: walk to the lab head, receive the clipboard, then go to the bench
+        const m = meetPoint(head);
+        act.path = [{ x: DOOR.x, y: DOOR.y }, { x: 26, y: 84 }, ...pathBetween(26, 84, m.x, m.y), { x: m.x, y: m.y, wait: 1.6, talk: 'task', then: 'home' }];
+        act.x = DOOR.x; act.y = DOOR.y;
+      } else {
+        act.clip = true;
+        act.path = [{ x: DOOR.x, y: DOOR.y }, ...pathBetween(26, 84, act.home.x, act.home.y)];
+        act.x = DOOR.x; act.y = DOOR.y;
+      }
     }
     act.agent = ag;
     updateShown(act);
+    // coffee corner: sit on the sofa while idle, go back to the bench when work resumes
+    if (act.mode === 'work' && !act.meeting && !act.path.length) {
+      if (act.shown === 'coffee' && act.seat === undefined) {
+        const seat = [1, 2].find((i) => !usedSeats.has(i));
+        if (seat !== undefined) { act.seat = seat; usedSeats.add(seat); routeTo(act, SEATS[seat].x, SEATS[seat].y); }
+      } else if (act.shown !== 'coffee' && act.seat !== undefined) {
+        usedSeats.delete(act.seat); act.seat = undefined; routeTo(act, act.home.x, act.home.y);
+      }
+    }
   }
-  for (const a of actors.values()) if (!seen.has(a.key) && a.mode !== 'leave' && a.mode !== 'gone') { if (a.head) actors.delete(a.key); else leave(a); }
+
+  // lab head: meetings and talks first, then its own station
+  if (head && head.agent) {
+    const meeting = [...actors.values()].some((a) => a.meeting);
+    const partner = talk ? actors.get(`${sid}/${talk.from === 'main' ? talk.to : talk.from}`) : null;
+    let target = null;
+    if (meeting) target = null; // stand still while someone is talking to us
+    else if (partner && partner.mode === 'work' && !partner.path.length) target = { x: Math.min(372, partner.x + 13), y: partner.y, face: 'front', talkWith: partner.key };
+    else if (head.shown === 'coffee') target = { ...SEATS[0], face: 'front', sit: true };
+    else if (head.shown !== 'waiting') target = STATION_POS[head.shown] || STATION_POS.console;
+    head.talkWith = target && target.talkWith ? target.talkWith : null;
+    if (target && (head.tx !== target.x || head.ty !== target.y)) routeTo(head, target.x, target.y);
+    head.sitting = !!(target && target.sit) && !head.path.length;
+    if (!head.path.length && target) head.face = target.face;
+    if (head.path.length) head.face = 'front';
+  }
+
+  for (const a of actors.values()) if (!seen.has(a.key) && a.mode !== 'leave' && a.mode !== 'gone') { if (a.head) actors.delete(a.key); else leave(a, null); }
   state.overflow = overflow;
 }
 
@@ -157,36 +233,44 @@ function updateShown(act) {
   if (want !== act.shown && now() - act.shownAt >= MIN_DWELL) { act.shown = want; act.shownAt = now(); }
 }
 
-function routeTo(act, x, y) {
-  act.tx = x; act.ty = y;
-  const mid = 100;
-  if (Math.abs(act.y - y) > 14 && (act.y > 96 || y > 96) && Math.abs(act.x - x) > 30) act.path = [{ x: act.x, y: mid }, { x, y: mid }, { x, y }];
-  else act.path = [{ x, y }];
-}
-
-function leave(act) {
+function leave(act, head, report) {
   act.mode = 'leave';
-  const sp = act.slot !== undefined ? SLOTS[act.slot] : { x: act.x, y: act.y };
-  const lane = sp.y < 170 ? 100 : 176;
-  act.path = [{ x: act.x, y: lane }, { x: 26, y: lane }, { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
+  act.seat = undefined;
+  const exit = [...pathBetween(act.x, act.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
+  if (report && head) {
+    // walk over to the lab head and hand in the report before leaving
+    const m = meetPoint(head);
+    act.path = [...pathBetween(act.x, act.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.8, talk: 'report', then: 'door' }];
+  } else act.path = exit;
 }
 
 function stepActors(dt) {
+  const tNow = performance.now() / 1000;
   for (const a of actors.values()) {
+    if (a.meeting) {
+      if (tNow < a.meeting.until) { a.walking = false; continue; }
+      const m = a.meeting; a.meeting = null;
+      if (m.talk === 'task') a.clip = true;
+      if (m.then === 'home') { a.path = pathBetween(a.x, a.y, a.home.x, a.home.y); }
+      if (m.then === 'door') a.path = [...pathBetween(a.x, a.y, 26, 84).slice(0, -1), { x: 26, y: 84 }, { x: DOOR.x, y: DOOR.y }];
+    }
     const speed = a.head ? 70 : 55;
     if (a.path.length) {
       const p = a.path[0];
       const dx = p.x - a.x, dy = p.y - a.y, d = Math.hypot(dx, dy);
       const st = speed * dt;
-      if (d <= st) { a.x = p.x; a.y = p.y; a.path.shift(); } else { a.x += (dx / d) * st; a.y += (dy / d) * st; }
-      a.walking = true; a.phase += dt * 12;
+      if (d <= st) {
+        a.x = p.x; a.y = p.y; a.path.shift();
+        if (p.wait) a.meeting = { until: tNow + p.wait, talk: p.talk, then: p.then, start: tNow };
+      } else { a.x += (dx / d) * st; a.y += (dy / d) * st; }
+      a.walking = !a.meeting; a.phase += dt * 12;
     } else {
       a.walking = false;
       if (a.mode === 'enter') a.mode = 'work';
       if (a.mode === 'leave') { a.mode = 'gone'; for (let i = 0; i < 6; i++) fx.spawn('steam', DOOR.x, DOOR.y - 10, {}); }
     }
     if (a.mode === 'enter') a.alpha = Math.min(1, (a.alpha || 0) + dt * 2);
-    if (a.mode === 'leave' && a.path.length <= 1) a.alpha = Math.max(0, (a.alpha ?? 1) - dt * 1.5);
+    if (a.mode === 'leave' && !a.meeting && a.path.length <= 1 && Math.hypot(a.x - DOOR.x, a.y - DOOR.y) < 30) a.alpha = Math.max(0, (a.alpha ?? 1) - dt * 1.5);
   }
   for (const [k, a] of actors) if (a.mode === 'gone') actors.delete(k);
 }
@@ -225,8 +309,10 @@ function draw() {
   items.push({ y: ROCKET_PAD.y, draw: () => A.propRocket(ROCKET_PAD.x, ROCKET_PAD.y, t, headSt === 'rocket', headRes, nowMs, fx) });
   items.push({ y: BIN.y, draw: () => A.propRecycleBin(BIN.x, BIN.y, t, headSt === 'recycle', fx) });
   items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, headSt === 'console' || headSt === 'summon') });
+  items.push({ y: LOUNGE.y - 0.5, draw: () => A.drawLoungeBack(LOUNGE.x, LOUNGE.y, t) });
+  items.push({ y: LOUNGE.y + 0.5, draw: () => A.drawLoungeFront(LOUNGE.x, LOUNGE.y, t, fx) });
   SLOTS.forEach((s, i) => {
-    const occ = researchers.find((a) => a.slot === i && a.mode === 'work');
+    const occ = researchers.find((a) => a.slot === i && a.mode === 'work' && a.seat === undefined && !a.path.length);
     items.push({ y: s.y + 0.5, draw: () => { A.drawBench(s.x, s.y, i % 2); if (occ) drawBenchProp(occ, s, t, nowMs); } });
   });
   for (const a of actors.values()) items.push({ y: a.y, draw: () => drawActor(a, t) });
@@ -250,26 +336,61 @@ function drawBenchProp(a, s, t, nowMs) {
   const fn = A.PROPS[st];
   const px = s.x - 11, py = s.y - 6;
   if (fn) fn(px, py, t, a.mode === 'work' && st === a.shown, res, nowMs, fx);
-  else if (st === 'console' || st === 'waiting') A.propComputer(px, py, t, false);
+  else if (st === 'console' || st === 'waiting' || st === 'talk') A.propComputer(px, py, t, false);
   if (st === 'recycle') A.propRecycleBin(px, py, t, true, fx);
 }
 
+function isSitting(a) {
+  if (a.walking || a.path.length || a.meeting) return false;
+  if (a.head) return !!a.sitting;
+  return a.seat !== undefined && a.shown === 'coffee';
+}
+
 function poseFor(a) {
+  if (a.meeting) return a.meeting.talk === 'task' && !a.clip ? 'stand' : 'point';
   if (a.walking) return 'walk';
+  if (isSitting(a)) return 'sit';
+  if (a.head && ([...actors.values()].some((o) => o.meeting) || a.talkWith)) return 'point';
   const st = a.shown;
   if (st === 'waiting') return 'raise';
-  if (st === 'coffee') return a.head ? (a.face === 'back' ? 'work' : 'sip') : 'sip';
+  if (st === 'coffee') return 'sip';
   if (st === 'recycle') return 'sweep';
-  if (st === 'rocket' || st === 'summon') return 'point';
+  if (st === 'rocket' || st === 'summon' || st === 'talk') return 'point';
   if (st === 'console') return a.head ? 'stand' : 'work';
   return 'work';
 }
 
 function drawActor(a, t) {
   const pose = poseFor(a);
-  const face = a.walking ? 'front' : a.head ? (a.face || 'front') : 'front';
-  A.drawPerson(a.x, a.y, { t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.coat, skin: a.skin, hair: a.hair, head: a.head, alpha: a.alpha ?? 1, phase: a.phase });
-  if (!a.walking && a.shown === 'coffee' && Math.random() < 0.03) fx.spawn('steam', a.x + 2, a.y - 19, {});
+  const face = a.walking || a.meeting || pose === 'sit' ? 'front' : a.head ? (a.face || 'front') : 'front';
+  A.drawPerson(a.x, a.y, { t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.coat, skin: a.skin, hair: a.hair, head: a.head, clipboard: !a.head && a.clip, alpha: a.alpha ?? 1, phase: a.phase });
+  if (pose === 'sit' && Math.random() < 0.03) fx.spawn('steam', a.x + 2, a.y - 23, {});
+}
+
+/** Speech text for an actor (talking takes precedence over activity). */
+function speech(a, t, nowMs, talkNow) {
+  const ag = a.agent;
+  const turn = Math.floor(t * 1.4) % 2; // alternate speakers
+  if (a.meeting) {
+    if (a.meeting.talk === 'task') return turn ? T.talk.taskAck : '';
+    return turn ? '' : T.talk.report;
+  }
+  if (a.head) {
+    const m = [...actors.values()].find((o) => o.meeting);
+    if (m) return m.meeting.talk === 'task' ? (turn ? '' : T.talk.task) : (turn ? T.talk.reportAck : '');
+    if (talkNow && a.talkWith) return turn ? '' : T.talk[talkNow.kind === 'report' ? 'reportAck' : 'task'];
+  } else if (talkNow) {
+    return turn ? (talkNow.kind === 'report' ? T.talk.report : T.talk.taskAck) : '';
+  }
+  if (a.walking || a.mode === 'leave') return '';
+  const st = a.shown;
+  if (st === 'waiting') return '! ' + (ag.summary || T.station.waiting);
+  if (st === 'talk') return T.talk.chat;
+  if (st === 'console') return ag.summary && ag.tool ? `${T.station.console} ${ag.summary}` : '. . .'.slice(0, 1 + (Math.floor(t * 3) % 3) * 2);
+  if (st === 'coffee') return '';
+  if (ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false) return `${T.ev.fail}: ${ag.result.station === 'centrifuge' ? T.station.centrifuge : ag.summary || ''}`;
+  if (T.station[st]) return `${T.station[st]}${ag.summary ? ' · ' + ag.summary : ''}`;
+  return '';
 }
 
 // overlay text (crisp, display resolution)
@@ -292,17 +413,22 @@ function drawOverlay(t, nowMs) {
   if (state.overflow) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${state.overflow} ${T.more}`, DOOR.x * k, 18 * k); }
 
   const sid = focusId();
+  state.focus = sid;
   if (!sid) {
     c.font = font(Math.round(k * 4.5));
     c.fillStyle = '#c7cfe8';
     c.fillText(T.empty, 192 * k, 140 * k);
     return;
   }
+  const s = state.sessions[sid];
+  const talkNow = s.talk && nowMs - s.talk.at < TALK_MS ? s.talk : null;
+  const talkPartner = talkNow ? (talkNow.from === 'main' ? talkNow.to : talkNow.from) : null;
 
   const names = namesFor(sid);
   for (const a of actors.values()) {
     const ag = a.agent; if (!ag) continue;
-    const x = a.x * k; const topY = (a.y - 25) * k;
+    const sit = isSitting(a) ? 4 : 0;
+    const x = a.x * k; const topY = (a.y - 25 - sit) * k;
     // name tag
     const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
     c.font = font(fs, 700);
@@ -311,31 +437,25 @@ function drawOverlay(t, nowMs) {
     c.globalAlpha = a.alpha ?? 1;
     roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
     c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
-    if (!a.head && ag.agentType && !a.walking) {
+    if (!a.head && ag.agentType && !a.walking && a.seat === undefined && !a.meeting) {
       c.font = font(Math.round(fs * 0.78), 500);
       c.fillStyle = 'rgba(199,207,232,0.8)';
       c.fillText(clip(c, ag.agentType, Math.max(k * 40, fs * 7)), x, (a.y + 15) * k);
     }
     // speech bubble
-    if (!a.walking || a.mode === 'work') {
-      let text = '';
-      const st = a.shown;
-      if (a.mode === 'leave') text = '';
-      else if (st === 'waiting') text = '! ' + (ag.summary || T.station.waiting);
-      else if (st === 'console') text = ag.summary && ag.tool ? `${T.station.console} ${ag.summary}` : '. . .'.slice(0, 1 + (Math.floor(t * 3) % 3) * 2);
-      else if (st === 'coffee') text = '';
-      else if (T.station[st]) text = `${T.station[st]}${ag.summary ? ' · ' + ag.summary : ''}`;
-      if (ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false) text = `${T.ev.fail}: ${ag.result.station === 'centrifuge' ? T.station.centrifuge : ag.summary || ''}`;
-      if (text) {
-        c.font = font(fs, 600);
-        const tx = clip(c, text, Math.max(k * 70, fs * 10));
-        const tw = c.measureText(tx).width + fs;
-        const by = topY - fs * 1.75;
-        const warn = st === 'waiting' || (ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
-        roundRect(c, x - tw / 2, by - fs * 0.7, tw, fs * 1.4, fs * 0.45, warn ? 'rgba(255,194,71,0.95)' : 'rgba(240,244,255,0.93)', null);
-        c.beginPath(); c.moveTo(x - fs * 0.3, by + fs * 0.69); c.lineTo(x + fs * 0.3, by + fs * 0.69); c.lineTo(x, by + fs * 1.05); c.fill();
-        c.fillStyle = warn ? '#2a1600' : '#141a30'; c.fillText(tx, x, by);
-      }
+    const partnerTalk = talkNow && !a.head && ag.id === talkPartner ? talkNow : null;
+    const text = speech(a, t, nowMs, a.head ? talkNow : partnerTalk);
+    if (text) {
+      c.font = font(fs, 600);
+      const tx = clip(c, text, Math.max(k * 70, fs * 10));
+      const tw = c.measureText(tx).width + fs;
+      const by = topY - fs * 1.75;
+      const warn = a.shown === 'waiting' && !a.meeting || (ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
+      const talking = a.meeting || (a.head && (a.talkWith || [...actors.values()].some((o) => o.meeting))) || partnerTalk;
+      const fill = warn ? 'rgba(255,194,71,0.95)' : talking ? 'rgba(201,255,236,0.95)' : 'rgba(240,244,255,0.93)';
+      roundRect(c, x - tw / 2, by - fs * 0.7, tw, fs * 1.4, fs * 0.45, fill, null);
+      c.beginPath(); c.moveTo(x - fs * 0.3, by + fs * 0.69); c.lineTo(x + fs * 0.3, by + fs * 0.69); c.lineTo(x, by + fs * 1.05); c.fill();
+      c.fillStyle = warn ? '#2a1600' : '#141a30'; c.fillText(tx, x, by);
     }
     c.globalAlpha = 1;
   }
@@ -356,6 +476,59 @@ function roundRect(c, x, y, w, h, rad, fill, stroke) {
 }
 function hexToRgba(hex, a) { return A.hexA(hex, a); }
 
+// ------------------------------------------------------------ guide (legend)
+const ICON_W = 40, ICON_H = 32;
+function drawIcon(id, cnv) {
+  const g = cnv.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  const small = document.createElement('canvas');
+  small.width = ICON_W; small.height = ICON_H;
+  const sc = small.getContext('2d');
+  sc.fillStyle = '#121a2e'; sc.fillRect(0, 0, ICON_W, ICON_H);
+  A.setCtx(sc);
+  const t = 1.3, x = 20, y = 28;
+  const okRes = (station) => ({ station, ok: true, at: 0 });
+  const person = (px, py, pose, extra = {}) => A.drawPerson(px, py, { t, pose, coat: extra.coat || A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], head: !!extra.head, clipboard: !!extra.clip });
+  try {
+    switch (id) {
+      case 'centrifuge': A.propCentrifuge(x, y, t, false, okRes('centrifuge'), 500, null); break;
+      case 'rocket': A.propRocket(x, y, t, true, { station: 'rocket', ok: true, at: 0 }, 350, null); break;
+      case 'summon': A.propPortal(9, 16, t); person(28, 30, 'point', { head: true, coat: PAL.coat }); break;
+      case 'talk': person(12, 30, 'point', { head: true, coat: PAL.coat }); person(28, 30, 'stand', { clip: true }); break;
+      case 'console': A.drawDesk(x, y + 2, t, true); break;
+      case 'coffee': A.drawLoungeBack(x, y, t); person(x, y, 'sit'); break;
+      case 'waiting': person(x, y + 1, 'raise'); break;
+      case 'recycle': A.propRecycleBin(x + 8, y, t, true, null); person(x - 6, y + 1, 'sweep'); break;
+      case 'walk': A.setCtx(sc); sc.fillStyle = '#05070d'; sc.fillRect(2, 6, 12, 24); person(26, 30, 'walk'); break;
+      case 'tag': person(x, y + 1, 'stand', { coat: A.COATS[2] }); break;
+      default: if (A.PROPS[id]) A.PROPS[id](x, y, t, true, null, 0, null);
+    }
+  } finally { A.setCtx(bctx); }
+  g.clearRect(0, 0, cnv.width, cnv.height);
+  g.drawImage(small, 0, 0, cnv.width, cnv.height);
+}
+
+function renderGuide() {
+  const box = $('guide-list');
+  $('guide-title').textContent = T.guide.title;
+  $('guide-close').textContent = T.guide.close;
+  $('guide-note').textContent = T.guide.note;
+  box.innerHTML = '';
+  for (const e of buildLegend()) {
+    const [name, meaning] = T.legend[e.id] || [e.id, ''];
+    const li = document.createElement('li');
+    const cnv = document.createElement('canvas');
+    cnv.width = ICON_W * 2; cnv.height = ICON_H * 2; cnv.className = 'icon';
+    drawIcon(e.id, cnv);
+    const body = document.createElement('div');
+    const tools = e.tools.length ? `<div class="tools"><span>${esc(T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+    const trig = e.triggers.length ? `<div class="tools"><span>${esc(T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+    body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
+    li.append(cnv, body);
+    box.appendChild(li);
+  }
+}
+
 // ------------------------------------------------------------ panel
 const $ = (id) => document.getElementById(id);
 let lastPanel = 0;
@@ -367,6 +540,7 @@ function renderPanel(force) {
   $('title').textContent = T.title;
   $('subtitle').textContent = T.subtitle;
   $('lang').textContent = T.lang;
+  $('guide-btn').textContent = T.guide.button;
   $('agents-h').textContent = T.agents;
   $('feed-h').textContent = T.feed;
   $('session-l').textContent = T.session;
@@ -416,13 +590,15 @@ function renderPanel(force) {
     const li = document.createElement('li');
     const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
     let what;
-    if (f.type === 'tool_start') what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
+    if (f.type === 'tool_start' && f.station === 'talk') what = T.talk[f.aid === 'main' ? 'task' : 'report'];
+    else if (f.type === 'tool_start') what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
     else if (f.type === 'tool_end') { what = `${T.ev.fail} · ${f.summary || f.tool}`; li.className = 'bad'; }
     else if (f.type === 'wait') { what = `${T.ev.wait}${f.summary ? ' · ' + f.summary : ''}`; li.className = 'warn'; }
     else what = T.ev[f.type] || f.type;
     li.innerHTML = `<time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}`;
     feed.appendChild(li);
   }
+  if (!$('guide').hidden) renderGuide();
 }
 
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
@@ -441,6 +617,10 @@ setInterval(() => renderPanel(true), 5000);
 
 $('lang').addEventListener('click', () => { lang = lang === 'th' ? 'en' : 'th'; T = I18N[lang]; localStorage.setItem('agentlab.lang', lang); renderPanel(true); });
 $('session').addEventListener('change', (e) => { focusChoice = e.target.value; actors.clear(); renderPanel(true); });
+$('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
+$('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
+$('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('guide').hidden = true; });
 
 resize();
 connect();

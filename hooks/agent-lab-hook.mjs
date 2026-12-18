@@ -2,39 +2,68 @@
 // Claude Code hook -> Agent Lab (fire-and-forget).
 // - reads the hook JSON from stdin
 // - keeps only short, redacted summaries (raw tool input never leaves this process)
-// - POSTs them to http://127.0.0.1:<AGENT_LAB_PORT|4777>/hook with a short timeout
+// - POSTs them to http://127.0.0.1:6767/hook (override: AGENT_LAB_PORT, or AGENT_LAB_URL on
+//   this machine only, e.g. http://localhost:6767) with a short timeout
 // - prints nothing and always exits 0, so Claude Code is never blocked or changed
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const done = () => process.exit(0);
-setTimeout(done, 1500); // hard cap, whatever happens
+export const DEFAULT_PORT = 6767;
+export const LEGACY_PORT = 4777; // previous default, still tried as a fallback
 
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (c) => { if (input.length < 4 * 1024 * 1024) input += c; });
-process.stdin.on('error', done);
-process.stdin.on('end', async () => {
-  try {
-    const { normalizeHook } = await import('../lib/mapping.mjs');
-    const p = JSON.parse(input);
-    const readMeta = (agentId) => {
-      if (!p.transcript_path || !p.session_id) return null;
-      const f = path.join(path.dirname(String(p.transcript_path)), String(p.session_id), 'subagents', `agent-${agentId}.meta.json`);
-      if (!fs.existsSync(f)) return null;
-      const m = JSON.parse(fs.readFileSync(f, 'utf8'));
-      return { description: m.description, agentType: m.agentType, toolUseId: m.toolUseId };
-    };
-    const events = normalizeHook(p, { readMeta });
-    if (!events.length) return done();
-    const body = JSON.stringify({ events, transcriptPath: p.transcript_path || undefined });
-    const req = http.request({
-      host: '127.0.0.1', port: Number(process.env.AGENT_LAB_PORT) || 4777, path: '/hook', method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }, timeout: 800,
-    }, (res) => { res.resume(); res.on('end', done); });
-    req.on('timeout', () => { req.destroy(); done(); });
-    req.on('error', done);
-    req.end(body);
-  } catch { done(); }
-});
+/** Where to post. Only loopback targets are allowed: data never leaves the machine. */
+export function target(env = process.env) {
+  let host = '127.0.0.1';
+  let port = Number(env.AGENT_LAB_PORT) || DEFAULT_PORT;
+  if (env.AGENT_LAB_URL) {
+    try {
+      const u = new URL(env.AGENT_LAB_URL);
+      const h = u.hostname.replace(/^\[|\]$/g, '');
+      if (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1'].includes(h)) { host = h === 'localhost' ? '127.0.0.1' : h; port = Number(u.port) || 80; }
+    } catch { /* keep defaults */ }
+  }
+  return { host, port };
+}
+
+const done = () => process.exit(0);
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop())) main();
+
+function main() {
+  setTimeout(done, 1500); // hard cap, whatever happens
+
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { if (input.length < 4 * 1024 * 1024) input += c; });
+  process.stdin.on('error', done);
+  process.stdin.on('end', async () => {
+    try {
+      const { normalizeHook } = await import('../lib/mapping.mjs');
+      const p = JSON.parse(input);
+      const readMeta = (agentId) => {
+        if (!p.transcript_path || !p.session_id) return null;
+        const f = path.join(path.dirname(String(p.transcript_path)), String(p.session_id), 'subagents', `agent-${agentId}.meta.json`);
+        if (!fs.existsSync(f)) return null;
+        const m = JSON.parse(fs.readFileSync(f, 'utf8'));
+        return { description: m.description, agentType: m.agentType, toolUseId: m.toolUseId };
+      };
+      const events = normalizeHook(p, { readMeta });
+      if (!events.length) return done();
+      const body = JSON.stringify({ events, transcriptPath: p.transcript_path || undefined });
+      const targets = [target()];
+      // Transition from the old default port: also try 4777 when nothing is listening on 6767.
+      if (!process.env.AGENT_LAB_PORT && !process.env.AGENT_LAB_URL) targets.push({ host: '127.0.0.1', port: LEGACY_PORT });
+      const post = (i) => {
+        if (i >= targets.length) return done();
+        const req = http.request({
+          ...targets[i], path: '/hook', method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }, timeout: 600,
+        }, (res) => { res.resume(); res.on('end', done); });
+        req.on('timeout', () => { req.destroy(); done(); });
+        req.on('error', () => post(i + 1));
+        req.end(body);
+      };
+      post(0);
+    } catch { done(); }
+  });
+}
