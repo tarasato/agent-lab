@@ -14,13 +14,16 @@ import { startDemo } from './lib/demo.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
+const DEMO_SCENARIOS = ['default', 'swarm'];
+
 export function parseArgs(argv) {
   const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '--lan') o.lan = true;
-    else if (a === '--demo') o.demo = true;
+    else if (a === '--demo') { o.demo = 'default'; if (DEMO_SCENARIOS.includes(argv[i + 1])) o.demo = argv[++i]; }
+    else if (a.startsWith('--demo=')) o.demo = DEMO_SCENARIOS.includes(a.slice(7)) ? a.slice(7) : 'default';
     else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
     else if (a === '--projects-root') o.projectsRoot = argv[++i];
     else if (a === '--quiet') o.quiet = true;
@@ -169,7 +172,7 @@ export function createLabServer(opts) {
       });
     },
     startSources() {
-      if (opts.demo) stoppers.push(startDemo((evs) => publish(evs)));
+      if (opts.demo) stoppers.push(startDemo((evs) => publish(evs), { scenario: opts.demo === true ? 'default' : opts.demo }));
       if (opts.tail) {
         const project = opts.project || latestProject(opts.projectsRoot);
         if (!project) throw new Error('no Claude Code project transcripts found under ' + opts.projectsRoot);
@@ -199,7 +202,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo] [--tail [project-folder]] [--projects-root dir]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm]] [--tail [project-folder]] [--projects-root dir]');
     return;
   }
   const lab = createLabServer(opts);

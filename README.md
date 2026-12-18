@@ -59,6 +59,7 @@ Node.js 18+, no dependencies to install.
 ```bash
 npm start          # receive hook events → http://localhost:6767
 npm run demo       # demo: replays a synthetic session in a loop, no hooks needed
+npm run demo:swarm # demo of a big workflow: ~30 researchers in phases, the lab grows and shrinks back
 npm run tail       # read the latest project's transcripts (read-only), no hooks needed
 node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
 node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
@@ -69,7 +70,25 @@ Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-
 
 ### Tail mode (no hooks)
 
-Reads `~/.claude/projects/<project>/<session>.jsonl` and `<session>/subagents/agent-*.jsonl` (+ `.meta.json`) **read-only**, for sessions active in the last 30 minutes. Limitation: transcripts have no "waiting for approval" event, so the raised hand needs hooks.
+Reads `~/.claude/projects/<project>/<session>.jsonl`, `<session>/subagents/agent-*.jsonl` and workflow sub-agents in `<session>/subagents/workflows/wf_*/agent-*.jsonl` (+ `.meta.json`) **read-only**, for sessions active in the last 30 minutes. Limitation: transcripts have no "waiting for approval" event, so the raised hand needs hooks.
+
+### Big teams
+
+The lab grows with the crew. Up to 8 researchers it is the classic room; with more it grows to 18, 40 and 60 benches (new bays to the east, new rows and sofas to the south, always 16:9). Growing happens at once: the camera zooms out, the new wing fades in, its lamps flicker on and the benches drop into place. When the crew has fit a smaller room for 30 s (and nobody sits in the far wing) the camera zooms back in; nobody is moved to another bench.
+
+- **Door queue:** arrivals come through the door one at a time (350 ms apart). Agents still waiting outside, or more than the 60 benches, show as `+N queued` at the door and on the wall monitor.
+- **Hand-over:** at most 3 newcomers meet the Lab Head at once; the rest walk straight to their bench with the clipboard while the head gives a "New task" batch briefing. The same cap applies to reports on the way out.
+- **Phases:** workflow sub-agents carry their phase name (e.g. Implement / Review / Fix / Verify). Each phase works in its own bay with a coloured stripe on the benches and a plaque such as `IMPLEMENT · 6/12`; a phase board on the east wall lists the phases with done / total, and the side panel groups the crew by phase (collapsible, compact rows above 12 agents). Bursts of 3+ ordinary sub-agents of one type launched within 3 s share a bay the same way.
+- **Labels:** in a crowded or zoomed-out lab, name tags get shorter (or disappear, except for agents that wait for approval or just failed) and only important speech bubbles stay.
+- Workflow meta is read from `~/.claude/projects/<project>/<session>/subagents/workflows/wf_<run>/agent-<id>.meta.json` (`description`, `agentType`, `workflowPhase`), next to the plain `<session>/subagents/agent-<id>.meta.json`. Only the short task description, agent type and phase name are shown, through the same redaction as everything else.
+
+![swarm: phases](docs/screens/desktop-swarm-phases.png)
+
+| | |
+|---|---|
+| ![wing reveal](docs/screens/desktop-wing-reveal.png) | ![door queue](docs/screens/desktop-door-queue.png) |
+| ![coffee on several sofas](docs/screens/desktop-coffee-big.png) | ![panel groups](docs/screens/desktop-panel-groups.png) |
+| ![back to the classic room](docs/screens/desktop-shrink.png) | ![phone](docs/screens/phone-swarm.png) |
 
 ## Install the hooks (live view of every event)
 
@@ -117,9 +136,12 @@ lib/mapping.mjs             events → stations / animations, tool-input summari
 lib/redact.mjs              secret redaction
 lib/state.mjs               reducer shared by the server and the browser
 lib/transcript.mjs          transcript JSONL reader (tail mode)
-lib/statusline.mjs          wall monitor content (status line + agent count)
+lib/statusline.mjs          wall monitor content (status line + agent count) and the phase board rows
+lib/layout.mjs              world tiers, benches, sofas, walking lanes / routes, door queue, camera, label detail
+lib/groups.mjs              groups of researchers (workflow phase / burst of parallel spawns)
+lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
 lib/legend.mjs              Guide data (built from the mapping tables)
-lib/demo.mjs                synthetic demo session
+lib/demo.mjs                synthetic demo sessions (classic and swarm)
 public/                     web page: pixel art drawn in code (no image assets)
 scripts/install-hooks.mjs   install / remove the hooks
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the wall monitor

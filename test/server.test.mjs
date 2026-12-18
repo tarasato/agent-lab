@@ -39,3 +39,14 @@ test('hook exits fast and quietly when the server is not running', async () => {
   assert.deepEqual(res, { c: 0, out: '' });
   assert.ok(Date.now() - t0 < 1800);
 });
+
+test('parseArgs: demo scenarios', async () => {
+  const { parseArgs } = await import('../server.mjs');
+  assert.equal(parseArgs(['--demo']).demo, 'default');
+  assert.equal(parseArgs(['--demo=swarm']).demo, 'swarm');
+  assert.equal(parseArgs(['--demo', 'swarm']).demo, 'swarm');
+  const o = parseArgs(['--demo', '--lan']);
+  assert.deepEqual([o.demo, o.lan], ['default', true]);
+  assert.equal(parseArgs(['--demo=nope']).demo, 'default');
+  assert.equal(parseArgs([]).demo, false);
+});
