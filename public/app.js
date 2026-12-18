@@ -1,7 +1,7 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
-import { statusLines, agentCounts } from '/lib/statusline.mjs';
-import { TIERS, DOOR, ENTRY, buildLayout, buildNav, route, capacity, nextTier, queueSpot, releaseFromQueue, cameraAt, assignSlot } from '/lib/layout.mjs';
+import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
+import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
@@ -357,10 +357,33 @@ function stepActors(dt) {
 // ------------------------------------------------------------ render
 let last = performance.now();
 let tSec = 0;
+// labelled groups of the focused session and the group that owns each bay (refreshed per frame)
+let frameGroups = [];
+let bayOwner = new Map(); // bay index → group
+function refreshGroups() {
+  const s = state.sessions[focusId()];
+  frameGroups = s ? groupAgents(s).filter((g) => g.label) : [];
+  bayOwner = new Map();
+  if (!frameGroups.length) return;
+  const byKey = new Map(frameGroups.map((g) => [g.key, g]));
+  const counts = new Map(); // bay → Map(group key → n)
+  for (const a of actors.values()) {
+    if (a.head || a.mode === 'gone' || a.slot === undefined || !a.group || !byKey.has(a.group)) continue;
+    const sl = L.slots[a.slot]; if (!sl) continue;
+    if (!counts.has(sl.bay)) counts.set(sl.bay, new Map());
+    const m = counts.get(sl.bay); m.set(a.group, (m.get(a.group) || 0) + 1);
+  }
+  for (const [bay, m] of counts) {
+    let best = null; for (const [k, n] of m) if (!best || n > best[1]) best = [k, n];
+    bayOwner.set(bay, byKey.get(best[0]));
+  }
+}
+
 function frame(ts) {
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts; tSec += dt;
   syncActors();
+  refreshGroups();
   stepActors(dt);
   fx.step(dt);
   draw(dt);
@@ -388,7 +411,7 @@ function draw() {
   const researchers = [...actors.values()].filter((a) => !a.head);
   const doorOpen = [...actors.values()].some((a) => Math.hypot(a.x - DOOR.x, a.y - DOOR.y) < 22) ? 1 : 0;
   const bars = [...actors.values()].map((a) => ({ level: a.agent && a.agent.status === 'working' ? 1 : 0.2, color: a.head ? PAL.cyan : a.coat }));
-  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0, lampOn });
+  A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0, lampOn, phaseBoard: tier >= 1 && frameGroups.length > 0 });
 
   // counters + shared stations
   A.drawCounter(32, 152, t); A.drawCounter(238, 330, t);
@@ -424,7 +447,8 @@ function draw() {
     }
     items.push({ y: s.y + 0.5, draw: () => {
       if (alpha <= 0) return;
-      bctx.globalAlpha = alpha; A.drawBench(s.x, s.y + dy, i % 2, i); bctx.globalAlpha = 1;
+      const owner = bayOwner.get(s.bay);
+      bctx.globalAlpha = alpha; A.drawBench(s.x, s.y + dy, i % 2, i, owner ? owner.color : null); bctx.globalAlpha = 1;
       if (occ) drawBenchProp(occ, s, t, nowMs);
     } });
   });
@@ -591,6 +615,36 @@ function drawOverlay(t, nowMs) {
 
   if (lab.queued) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${lab.queued} ${T.more}`, DOOR.x * k, 18 * k); }
 
+  const sesG = state.sessions[focusId()];
+  if (sesG && frameGroups.length) {
+    // phase board on the east wall: one row per phase with done / total
+    if (tier >= 1) {
+      const PB = A.PHASE_BOARD.text;
+      const rows = phaseRows(frameGroups, sesG, 4);
+      const more = frameGroups.length - rows.length;
+      const lines = rows.map((r) => {
+        const filled = Math.round((r.done / Math.max(1, r.total)) * 5);
+        return [[r.label.slice(0, 10).padEnd(10) + ' ', r.color], ['▓'.repeat(filled), r.color], ['░'.repeat(5 - filled), r.color], [` ${r.done}/${r.total}`, '#e8ecff']];
+      });
+      if (more > 0) lines.push([[`+${more} ${T.groups.more}`, '#8892b5']]);
+      monoLines(c, PB, lines, Math.max(3, lines.length), k);
+    }
+    // plaques on the front of each bay: PHASE · done/total
+    const pfs = Math.max(Math.round(9 * dpr), Math.round(k * 3));
+    for (const [bay, g] of bayOwner) {
+      const b = L.bays[bay]; if (!b) continue;
+      const done = g.members.filter((id) => sesG.agents[id] && sesG.agents[id].status === 'done').length;
+      const total = g.members.filter((id) => sesG.agents[id]).length;
+      c.font = font(pfs, 800);
+      const maxW = (b.x1 - b.x0 + 40) * k - pfs;
+      const txt = clip(c, `${g.label.toUpperCase()} · ${done}/${total}`, maxW);
+      const w = c.measureText(txt).width + pfs;
+      const cx = ((b.x0 + b.x1) / 2) * k, cy = (ROW0_Y + 1) * k;
+      roundRect(c, cx - w / 2, cy - pfs * 0.65, w, pfs * 1.3, pfs * 0.3, 'rgba(8,11,24,0.88)', g.color);
+      c.fillStyle = g.color; c.fillText(txt, cx, cy);
+    }
+  }
+
   const sid = focusId();
   state.focus = sid;
   if (!sid) {
@@ -604,19 +658,26 @@ function drawOverlay(t, nowMs) {
   const talkPartner = talkNow ? (talkNow.from === 'main' ? talkNow.to : talkNow.from) : null;
 
   const names = namesFor(sid);
+  // fewer / shorter labels when the lab is crowded or zoomed out (the classic room: everything)
+  let crowd = 0; for (const a of actors.values()) if (!a.head && a.mode !== 'gone') crowd++;
+  const pol = labelPolicy({ n: crowd, k, dpr });
   for (const a of actors.values()) {
     const ag = a.agent; if (!ag) continue;
     const sit = isSitting(a) ? 4 : 0;
     const x = a.x * k; const topY = (a.y - 29 - sit) * k;
-    // name tag
-    const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
-    c.font = font(fs, 700);
-    const nm = clip(c, name, Math.max(k * 46, fs * 7));
-    const nw = c.measureText(nm).width + fs * 0.8;
+    const failed = !!(ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
+    const urgent = a.head || failed || (a.shown === 'waiting' && !a.meeting);
     c.globalAlpha = a.alpha ?? 1;
-    roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
-    c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
-    if (!a.head && ag.agentType && !a.walking && a.seat === undefined && !a.meeting) {
+    // name tag
+    if (pol.tag !== 'none' || urgent) {
+      const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
+      c.font = font(fs, 700);
+      const nm = clip(c, name, pol.tag === 'full' || a.head ? Math.max(k * 46, fs * 7) : Math.max(fs * 3, pol.clipPx - fs * 0.8));
+      const nw = c.measureText(nm).width + fs * 0.8;
+      roundRect(c, x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.18)' : hexToRgba(a.coat, 0.22), a.head ? PAL.cyan : a.coat);
+      c.fillStyle = '#ffffff'; c.fillText(nm, x, topY);
+    }
+    if (pol.type && !a.head && ag.agentType && !a.walking && a.seat === undefined && !a.meeting) {
       c.font = font(Math.round(fs * 0.78), 500);
       c.fillStyle = 'rgba(199,207,232,0.8)';
       c.fillText(clip(c, ag.agentType, Math.max(k * 40, fs * 7)), x, (a.y + 15) * k);
@@ -624,12 +685,13 @@ function drawOverlay(t, nowMs) {
     // speech bubble
     const partnerTalk = talkNow && !a.head && ag.id === talkPartner ? talkNow : null;
     const text = speech(a, t, nowMs, a.head ? talkNow : partnerTalk);
-    if (text) {
+    const important = urgent || a.meeting || partnerTalk || (a.head && a.talkWith);
+    if (text && (pol.bubbles === 'all' || important)) {
       c.font = font(fs, 600);
       const tx = clip(c, text, Math.max(k * 70, fs * 10));
       const tw = c.measureText(tx).width + fs;
       const by = topY - fs * 1.75;
-      const warn = a.shown === 'waiting' && !a.meeting || (ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
+      const warn = a.shown === 'waiting' && !a.meeting || failed;
       const talking = a.meeting || (a.head && (a.talkWith || [...actors.values()].some((o) => o.meeting))) || partnerTalk;
       const fill = warn ? 'rgba(255,194,71,0.95)' : talking ? 'rgba(201,255,236,0.95)' : 'rgba(240,244,255,0.93)';
       roundRect(c, x - tw / 2, by - fs * 0.7, tw, fs * 1.4, fs * 0.45, fill, null);
@@ -638,6 +700,34 @@ function drawOverlay(t, nowMs) {
     }
     c.globalAlpha = 1;
   }
+}
+
+/** Monospace rows of [text, colour] segments inside a wall screen (blocks drawn as bars). */
+function monoLines(c, box, lines, slots, k) {
+  const lh = box.h / slots;
+  const mfs = Math.max(Math.round(8 * (window.devicePixelRatio || 1)), Math.floor(lh * k * 0.78));
+  const mono = (px) => `600 ${px}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+  c.save();
+  c.beginPath(); c.rect(box.x * k, box.y * k, box.w * k, box.h * k); c.clip();
+  c.textAlign = 'left'; c.shadowBlur = k * 1.2;
+  lines.forEach((segs, i) => {
+    c.font = mono(mfs);
+    const full = segs.map(([tx]) => tx).join('');
+    const lf = Math.max(6, Math.floor(mfs * Math.min(1, (box.w * k) / Math.max(1, c.measureText(full).width))));
+    c.font = mono(lf);
+    let x = box.x * k;
+    const y = (box.y + lh * (i + 0.5)) * k;
+    for (const [text, color] of segs) {
+      c.fillStyle = color; c.shadowColor = color;
+      if (/^[▓░]+$/.test(text)) {
+        const cw = c.measureText('0').width;
+        for (let j = 0; j < text.length; j++) { c.globalAlpha = text[j] === '▓' ? 1 : 0.3; c.fillRect(x + j * cw + cw * 0.08, y - lf * 0.32, cw * 0.84, lf * 0.62); }
+        c.globalAlpha = 1; x += cw * text.length;
+      } else { c.fillText(text, x, y); x += c.measureText(text).width; }
+    }
+  });
+  c.restore();
+  c.textAlign = 'center';
 }
 
 function clip(c, s, max) {
@@ -745,11 +835,13 @@ function renderPanel(force) {
   list.innerHTML = '';
   if (s) {
     const ags = Object.values(s.agents).sort((a, b) => (a.kind === 'head' ? -1 : b.kind === 'head' ? 1 : (a.status === 'done') - (b.status === 'done') || b.startedAt - a.startedAt));
-    for (const ag of ags.slice(0, 24)) {
+    const compact = ags.filter((a) => a.kind !== 'head' && a.status !== 'done').length > 12;
+    const row = (ag) => {
       const li = document.createElement('li');
       const st = effectiveStation(ag);
       const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
-      li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '');
+      li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
+      li.dataset.aid = ag.id;
       const color = ag.kind === 'head' ? PAL.cyan : looks(`${sid}/${ag.id}`).coat;
       const elapsed = (ag.endedAt || now()) - ag.startedAt;
       const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
@@ -757,8 +849,37 @@ function renderPanel(force) {
       li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${tools}${tok}</div>`;
-      list.appendChild(li);
+      return li;
+    };
+    // done agents beyond the 10 newest fold into one "N done" line (click to show them)
+    const fill = (ul, members, key) => {
+      let done = 0; const hidden = [];
+      for (const ag of members) {
+        if (ag.status === 'done' && ++done > 10 && !showAllDone.has(key)) { hidden.push(ag); continue; }
+        ul.appendChild(row(ag));
+      }
+      if (hidden.length) { const li = document.createElement('li'); li.className = 'more'; li.dataset.key = key; li.textContent = `+${hidden.length} ${T.groups.done}`; ul.appendChild(li); }
+    };
+    const head = ags.find((a) => a.kind === 'head');
+    if (head) list.appendChild(row(head));
+    const groups = groupAgents(s).filter((g) => g.label);
+    const inGroup = new Set();
+    for (const g of groups) {
+      const members = ags.filter((a) => g.members.includes(a.id));
+      if (!members.length) continue;
+      members.forEach((a) => inGroup.add(a.id));
+      const c = { working: 0, waiting: 0, done: 0 };
+      for (const a of members) c[a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
+      const wrap = document.createElement('li'); wrap.className = 'group-wrap';
+      const det = document.createElement('details'); det.className = 'group'; det.open = !closedGroups.has(g.key);
+      det.addEventListener('toggle', () => { if (det.open) closedGroups.delete(g.key); else closedGroups.add(g.key); });
+      const parts = [`${c.working} ${T.groups.working}`]; if (c.waiting) parts.push(`${c.waiting} ${T.groups.waiting}`); parts.push(`${c.done} ${T.groups.done}`);
+      det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
+      const ul = document.createElement('ul');
+      fill(ul, members, g.key);
+      det.appendChild(ul); wrap.appendChild(det); list.appendChild(wrap);
     }
+    fill(list, ags.filter((a) => a.kind !== 'head' && !inGroup.has(a.id)), '');
   }
 
   const feed = $('feed');
@@ -786,6 +907,10 @@ function renderPanel(force) {
   $('log-show').textContent = T.log.show;
   if (!$('guide').hidden) renderGuide();
 }
+
+const closedGroups = new Set();   // collapsed phase groups (kept across re-renders)
+const expandedAgents = new Set(); // compact rows opened by a click
+const showAllDone = new Set();    // lists whose older done agents are shown
 
 // ------------------------------------------------------------ event log: hide / expand
 const expanded = new Set();
@@ -818,6 +943,13 @@ $('feed').addEventListener('click', (e) => {
   if (allExpanded) { allExpanded = false; for (const x of state.feed) expanded.add(x.n); }
   if (expanded.has(n)) expanded.delete(n); else expanded.add(n);
   renderPanel(true);
+});
+$('agents').addEventListener('click', (e) => {
+  const more = e.target.closest('li.more');
+  if (more) { showAllDone.add(more.dataset.key); renderPanel(true); return; }
+  const li = e.target.closest('li.agent.compact'); if (!li) return;
+  if (expandedAgents.has(li.dataset.aid)) expandedAgents.delete(li.dataset.aid); else expandedAgents.add(li.dataset.aid);
+  li.classList.toggle('expanded');
 });
 $('expand-all').addEventListener('click', () => { allExpanded = !allExpanded; expanded.clear(); renderPanel(true); });
 $('log-toggle').addEventListener('click', () => setLogHidden(true));
