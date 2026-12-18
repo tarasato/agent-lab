@@ -108,14 +108,19 @@ export function createLabServer(opts) {
     const known = (r) => ses && ses.repos && ses.repos[r.key] && ses.repos[r.key].branch === r.branch && ses.repos[r.key].kind === r.kind;
     const out = [];
     const base = { ts: ev.ts, sid: ev.sid, aid: ev.aid, type: 'repo' };
+    // tool paths come first, the session cwd last (lib/repos.mjs toolPaths); a lone path is the cwd
+    const a = ses && ses.agents[ev.aid];
+    const cwdRepo = repoRes.repoOf(list[list.length - 1]);
     let first = null;
-    for (const p of list) { first = repoRes.repoOf(p); if (first) break; }
+    for (const p of list.slice(0, -1)) { first = repoRes.repoOf(p); if (first) break; }
+    // a call with no path of its own (Bash without a leading cd, TodoWrite, Agent …) does not move
+    // the agent: the cwd only places an agent that has no repo yet
+    if (!first && (!a || !a.repo)) first = cwdRepo;
     if (ev.aid === 'main') {
-      // home = the head's cwd (the last path: tool paths come first, the cwd last)
-      const home = list.length > 1 ? repoRes.repoOf(list[list.length - 1]) : first;
+      // home = the head's cwd
+      const home = cwdRepo;
       if (home && (!ses || ses.homeRepo !== home.key || !known(home))) out.push({ ...base, repo: home, home: true });
     }
-    const a = ses && ses.agents[ev.aid];
     if (first && (!a || a.repo !== first.key || !known(first))) out.push({ ...base, repo: first });
     return out;
   }
