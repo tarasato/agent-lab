@@ -52,6 +52,22 @@ The wall monitor shows the same fields, in the same order, as a Claude Code stat
   ```
   The server keeps only the fields it shows and reduces paths to the last folder name.
 
+### The room mirrors the status line
+
+The status corner under the AGENT LAB sign and the room itself follow the same values (`lib/ambience.mjs`, all explained in the **Guide**):
+
+| Status line | In the room |
+|---|---|
+| context % | coolant tank level (green / amber ≥ 50 % / red ≥ 80 %); from 60 % a haze rises over the floor and the lamps dim |
+| 5h / 7d limits | two power gauges (left 5h, right 7d); the beacon glows amber ≥ 50 %, spins red ≥ 80 % |
+| cost | coins in the jar, two per doubling ($1 → 2 … $63 → full) |
+| effort (+ fast) | reactor core: dim at low, white-hot at max; fast mode spins the rings faster |
+| duration | sky in the windows: day < 1 h, dusk 1–3 h, night ≥ 3 h |
+| compaction | cleaning robots sweep the floor (one per compacting agent, head or sub-agent, at most 3) |
+| busy crew | light pulses along the wall pipe, more and faster with 1–8 working agents, in the colours of the active workflow phases (Build / Review / Fix …) |
+
+Without status line data, the gauges, jar and reactor stay dark (standby); context and duration fall back to the lab's estimates.
+
 ## Run
 
 Node.js 18+, no dependencies to install.
@@ -183,6 +199,7 @@ lib/layout.mjs              world tiers, benches, sofas, walking lanes / routes,
 lib/groups.mjs              groups of researchers (workflow phase / burst of parallel spawns)
 lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
 lib/workflow.mjs            sub-agent liveness from files: workflow journal / run status / transcript end, restart backfill
+lib/ambience.mjs            status line → room ambience (tank, gauges, coin jar, reactor, sky, robots, pipe pulses)
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic and swarm)
 public/                     web page: pixel art drawn in code (no image assets)

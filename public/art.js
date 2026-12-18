@@ -182,8 +182,11 @@ export function drawRoom(t, info) {
   const flick = 0.85 + 0.15 * Math.sin(t * 7) * (Math.sin(t * 0.7) > 0.95 ? 1 : 0.1);
   ctx.globalAlpha = flick; r(0, 3, world.w, 1, PAL.cyan); ctx.globalAlpha = 1;
   // light cones from the ceiling lamps (info.lampOn(x) → 0..1 while a new wing lights up)
+  // env.lampDim (0..0.35): a nearly full context dims the lamps a little
+  const env = info.env || null;
+  const lampK = 1 - (env ? env.lampDim : 0);
   for (const lx of worldLamps()) {
-    const on = info.lampOn ? info.lampOn(lx) : 1;
+    const on = (info.lampOn ? info.lampOn(lx) : 1) * lampK;
     if (on <= 0) continue;
     ctx.globalAlpha = on;
     const g = ctx.createLinearGradient(0, 4, 0, 150);
@@ -191,16 +194,19 @@ export function drawRoom(t, info) {
     ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(lx - 6, 4); ctx.lineTo(lx + 6, 4); ctx.lineTo(lx + 34, 150); ctx.lineTo(lx - 34, 150); ctx.closePath(); ctx.fill();
     ctx.globalAlpha = 1;
   }
-  for (const x0 of eastSegments()) drawWindow(t, x0 + 98, 10);
-  // sun ray from the window
-  ctx.globalAlpha = 0.05 + 0.02 * Math.sin(t * 0.8);
-  ctx.fillStyle = '#9fb3ff'; ctx.beginPath(); ctx.moveTo(102, 30); ctx.lineTo(118, 30); ctx.lineTo(150, 110); ctx.lineTo(120, 110); ctx.closePath(); ctx.fill();
+  const sky = env ? env.sky : null;
+  for (const x0 of eastSegments()) drawWindow(t, x0 + 98, 10, sky);
+  // light ray from the window: warm by day, blue moonlight at night
+  const night = sky ? sky.night : 1;
+  ctx.globalAlpha = (0.05 + 0.02 * Math.sin(t * 0.8)) * (1 + (1 - night) * 0.8);
+  ctx.fillStyle = night > 0.5 ? '#9fb3ff' : night > 0.15 ? '#ffb27a' : '#fff2c0'; ctx.beginPath(); ctx.moveTo(102, 30); ctx.lineTo(118, 30); ctx.lineTo(150, 110); ctx.lineTo(120, 110); ctx.closePath(); ctx.fill();
   ctx.globalAlpha = 1;
   glow(192, 120, 70, PAL.cyan, 0.06);
   glow(348, 96, 40, PAL.magenta, 0.05);
   drawDoor(t, info.doorOpen || 0);
-  drawWindow(t, 100, 10);
+  drawWindow(t, 100, 10, sky);
   drawClock(110, 42);
+  if (env) drawPipePulses(t, env.hum);
   drawMonitor(t);
   if (info.phaseBoard) drawPhaseBoard(t);
   // shelf glints
@@ -231,9 +237,39 @@ function drawDoor(t, open) {
   r(x + 23, y + 14, 3, 5, PAL.dark); px(x + 24, y + 15, open ? PAL.lime : (Math.floor(t * 2) % 2 ? PAL.red : '#5a1020'));
 }
 
-function drawWindow(t, x, y) {
-  r(x, y, 20, 20, PAL.trim); r(x + 2, y + 2, 16, 16, '#070b1a');
-  for (let i = 0; i < 6; i++) { const sx = x + 3 + ((i * 37 + Math.floor(t * 2)) % 14); const sy = y + 3 + ((i * 53) % 14); px(sx, sy, i % 2 ? '#9fb3ff' : '#ffffff'); }
+// Sky colours (top, bottom) for day → dusk → night (env.sky.night 0..1).
+const SKY = { day: ['#4f9cf0', '#bfe6ff'], dusk: ['#3b2a6a', '#ff9a5a'], night: ['#070b1a', '#141c3a'] };
+/** Blend two #rrggbb colours (k = 0 → a, 1 → b). */
+export function mixHex(a, b, k) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - k) + ((pb >> sh) & 255) * k);
+  return '#' + ((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0');
+}
+function skyColor(night, row) {
+  const [a, b] = night < 0.5 ? [SKY.day, SKY.dusk] : [SKY.dusk, SKY.night];
+  const k = night < 0.5 ? night * 2 : (night - 0.5) * 2;
+  return mixHex(mixHex(a[0], b[0], k), mixHex(a[1], b[1], k), row);
+}
+
+/** Window; sky = env.sky ({ night 0..1 }) or null for the classic starry night. */
+export function drawWindow(t, x, y, sky = null) {
+  const night = sky ? sky.night : 1;
+  r(x, y, 20, 20, PAL.trim);
+  for (let i = 0; i < 16; i++) r(x + 2, y + 2 + i, 16, 1, skyColor(night, i / 15));
+  if (night < 0.9) {
+    // the sun sinks and reddens towards dusk
+    const sy = y + 4 + Math.round(night * 14), c = night < 0.4 ? '#fff4b0' : '#ffb060';
+    ctx.globalAlpha = 1 - Math.max(0, night - 0.6) * 3;
+    r(x + 12, sy, 3, 3, c); px(x + 13, sy - 1, c); px(x + 13, sy + 3, c); px(x + 11, sy + 1, c); px(x + 15, sy + 1, c);
+    ctx.globalAlpha = 1;
+    if (night < 0.4) { const cx = x + 2 + ((Math.floor(t * 1.5) + 3) % 16); r(cx, y + 12, 4, 1, '#ffffff'); r(cx + 1, y + 11, 2, 1, '#ffffff'); }
+  }
+  if (night > 0.5) {
+    ctx.globalAlpha = Math.min(1, (night - 0.5) * 2);
+    for (let i = 0; i < 6; i++) { const sx = x + 3 + ((i * 37 + Math.floor(t * 2)) % 14); const sy = y + 3 + ((i * 53) % 14); px(sx, sy, i % 2 ? '#9fb3ff' : '#ffffff'); }
+    if (sky) { r(x + 4, y + 4, 2, 3, '#f2f5fb'); px(x + 6, y + 4, '#f2f5fb'); px(x + 6, y + 6, '#f2f5fb'); } // crescent moon
+    ctx.globalAlpha = 1;
+  }
   r(x + 9, y + 2, 2, 16, PAL.trim); r(x + 2, y + 9, 16, 2, PAL.trim);
   // glass reflection
   ctx.globalAlpha = 0.25; for (let i = 0; i < 5; i++) px(x + 4 + i, y + 7 - i, '#ffffff'); ctx.globalAlpha = 1;
@@ -264,6 +300,166 @@ function drawPhaseBoard(t) {
   for (let yy = y; yy < y + h; yy += 2) r(x, yy, w, 1, 'rgba(0,0,0,0.25)');
   glow(x + w / 2, y + h / 2, 60, PAL.violet, 0.05);
   px(x + w - 3, y + h + 1, Math.floor(t * 1.5 + 1) % 2 ? PAL.violet : '#3a2a6a');
+}
+
+// ---------------------------------------------------------------- environment (lib/ambience.mjs)
+// The status corner under the AGENT LAB sign: coolant tank (context), reactor (effort) and the
+// power cabinet (5h / 7d gauges, alarm beacon, coin jar). Plus pipe pulses, haze and robots.
+export const ENV_POS = { tank: { x: 166, y: 88 }, reactor: { x: 192, y: 88 }, cabinet: { x: 220, y: 88 } };
+const TONE_COL = { ok: '#7dff9a', warn: '#ffe066', crit: '#ff6b6b' };
+
+// 3×5 pixel digits for dial labels
+const DIGITS = { 5: ['111', '100', '111', '001', '111'], 7: ['111', '001', '010', '010', '010'] };
+function digit(x, y, d, c) { DIGITS[d].forEach((row, j) => { for (let i = 0; i < 3; i++) if (row[i] === '1') px(x + i, y + j, c); }); }
+
+/** Light pulses travelling along the wall pipe (y 56-58), in the active phase colours. */
+export function drawPipePulses(t, hum) {
+  if (!hum || !hum.pulses) return;
+  const n = Math.max(1, Math.round(hum.pulses * world.w / W));
+  const span = world.w + 24;
+  for (let i = 0; i < n; i++) {
+    const c = hum.colors[i % hum.colors.length];
+    const x = ((t * 40 * hum.speed + (i * span) / n + (i % 3) * 7) % span) - 12;
+    ctx.globalAlpha = 0.55 + 0.3 * hum.level;
+    r(x, 57, 5, 1, c); r(x + 1, 56, 3, 1, hexA(c, 0.5)); r(x + 1, 58, 3, 1, hexA(c, 0.5));
+    ctx.globalAlpha = 1;
+    glow(x + 2, 57, 6 + hum.level * 4, c, 0.18 + 0.15 * hum.level);
+  }
+}
+
+/** Coolant tank: level = context %, colour = tone. ctx = env.ctx. */
+export function propCoolantTank(x, y, t, ctx0, fx) {
+  const top = y - 22;
+  r(x - 6, y - 2, 12, 2, PAL.metalD); r(x - 6, y - 1, 12, 1, PAL.dark);           // foot
+  r(x - 5, top, 10, 20, '#0d1424'); r(x - 4, top + 1, 8, 18, '#101a2e');           // glass
+  const lv = ctx0 && ctx0.level !== null ? ctx0.level : 0;
+  const col = ctx0 && ctx0.tone ? TONE_COL[ctx0.tone] : '#2a3557';
+  const h = Math.round(lv * 18);
+  if (h > 0) {
+    const wave = Math.round(Math.sin(t * 2.2));
+    r(x - 4, top + 19 - h, 8, h, hexA(col, 0.75));
+    r(x - 4, top + 19 - h, 8, 1, col); if (h > 2) px(x - 3 + ((Math.floor(t * 3) + wave + 8) % 8), top + 19 - h, '#ffffff');
+    if (fx && Math.random() < 0.04 + lv * 0.08) fx.spawn('bubble', x - 2 + Math.random() * 4, top + 18, { color: col, max: 0.4 });
+    glow(x, top + 19 - h / 2, 8 + lv * 6, col, 0.12 + lv * 0.12);
+  }
+  for (const m of [50, 80]) r(x + 4, top + 19 - Math.round(m * 0.18), 2, 1, m === 80 ? '#ff6b6b' : '#ffe066'); // tick marks
+  r(x - 6, top - 1, 12, 2, PAL.metal); r(x - 6, top - 1, 12, 1, PAL.metalL);         // cap
+  r(x - 1, top - 4, 2, 3, PAL.metalD); r(x - 1, top - 4, 7, 1, PAL.metalD);          // pipe into the wall
+  ctx.globalAlpha = 0.25; r(x - 3, top + 2, 1, 14, '#ffffff'); ctx.globalAlpha = 1;   // glass glint
+  if (ctx0 && ctx0.tone === 'crit') px(x, top - 2, Math.floor(t * 3) % 2 ? '#ff6b6b' : '#5a1020');
+}
+
+const REACTOR_COL = [[0, '#2a8fa0'], [0.4, '#3ef0ff'], [0.6, '#7ff8ff'], [0.8, '#c89bff'], [1, '#ffffff']];
+/** Reactor core: brightness / pulse = effort level (null = standby). */
+export function propReactor(x, y, t, re, fx) {
+  const lv = re && re.level !== null ? re.level : null;
+  const spin = (re && re.fast ? 2.2 : 1) * (0.8 + (lv || 0) * 2.5);
+  let col = '#1d4a55';
+  if (lv !== null) for (const [k, c] of REACTOR_COL) if (lv >= k - 1e-9) col = c;
+  const pulse = lv === null ? 0 : 0.5 + 0.5 * Math.sin(t * (1.5 + lv * 4) * (re.fast ? 1.6 : 1));
+  if (lv !== null) {
+    glow(x, y - 13, 10 + lv * 16 + pulse * 4, lv >= 0.8 ? PAL.magenta : PAL.cyan, 0.06 + lv * 0.2);
+    glow(x, y - 13, 6 + lv * 6, col === '#ffffff' ? '#ffffff' : col, 0.18 + lv * 0.25 * (0.7 + 0.3 * pulse));
+  }
+  r(x - 9, y - 3, 18, 3, PAL.metalD); r(x - 9, y - 3, 18, 1, PAL.metal); r(x - 8, y, 16, 1, 'rgba(0,0,0,0.35)'); // base
+  r(x - 6, y - 26, 12, 3, PAL.metalD); r(x - 6, y - 26, 12, 1, PAL.metal);         // top cap
+  r(x - 1, y - 28, 2, 2, PAL.metalD);
+  r(x - 5, y - 23, 10, 20, '#0a1222');                                                // glass
+  // plasma column
+  const coreW = lv === null ? 2 : 2 + Math.round(lv * 2 + pulse);
+  const cx = x - Math.floor(coreW / 2);
+  r(cx, y - 22, coreW, 18, hexA(col === '#ffffff' ? '#e8f6ff' : col, lv === null ? 0.5 : 0.7 + 0.3 * pulse));
+  if (lv !== null && lv >= 0.6) r(x, y - 22, 1, 18, '#ffffff');
+  // containment rings scroll up the glass
+  for (let i = 0; i < 3; i++) {
+    const ry = y - 4 - ((Math.floor(t * spin * 6) + i * 6) % 18);
+    r(x - 5, ry, 10, 1, lv === null ? '#1a2a3a' : hexA(col === '#ffffff' ? PAL.magenta : col, 0.55));
+  }
+  r(x - 6, y - 23, 1, 20, PAL.metalD); r(x + 5, y - 23, 1, 20, PAL.metalD);          // frame
+  ctx.globalAlpha = 0.2; r(x - 4, y - 21, 1, 15, '#ffffff'); ctx.globalAlpha = 1;
+  if (lv !== null && lv >= 0.8 && fx && Math.random() < 0.12 * lv) fx.spawn('spark', x + (Math.random() * 6 - 3), y - 24);
+  // effort pips on the base: 1..5
+  const pips = lv === null ? 0 : Math.round(lv * 5);
+  for (let i = 0; i < 5; i++) px(x - 4 + i * 2, y - 2, i < pips ? col : '#26304f');
+}
+
+function dial(x, y, w, t) {
+  // 7×7 face, needle from -135° (0 %) to +135° (100 %)
+  r(x - 3, y - 2, 7, 5, '#e9e4d4'); r(x - 2, y - 3, 5, 7, '#e9e4d4');
+  px(x - 3, y + 2, '#9a9a8a'); px(x + 3, y + 2, '#9a9a8a');
+  if (!w) { px(x, y, '#555'); return; }
+  const jitter = w.tone === 'crit' ? Math.sin(t * 25) * 0.05 : 0;
+  const a = (-135 + 270 * w.level) * (Math.PI / 180) + jitter;
+  for (let i = 1; i <= 3; i++) px(x + Math.round(Math.sin(a) * i), y - Math.round(Math.cos(a) * i), w.tone === 'ok' ? '#1a1a1a' : w.tone === 'warn' ? '#b07a00' : '#c0202e');
+  px(x, y, PAL.red);
+}
+
+/** Power cabinet: 5h (left) / 7d (right) gauges, alarm beacon, coin jar on top. */
+export function propCabinet(x, y, t, lim, cost) {
+  const x0 = x - 13, top = y - 14;
+  r(x0 + 1, y, 26, 1, 'rgba(0,0,0,0.35)');
+  r(x0, top, 26, 14, PAL.counter); r(x0, top, 26, 1, '#4f5d8f'); r(x0, y - 1, 26, 1, PAL.counterEdge);
+  r(x0 + 1, top + 1, 24, 12, '#222b49');
+  dial(x - 6, top + 5, lim && lim.five, t); dial(x + 6, top + 5, lim && lim.seven, t);
+  digit(x - 7, top + 9, 5, lim && lim.five ? TONE_COL[lim.five.tone] : '#3a4670');
+  digit(x + 5, top + 9, 7, lim && lim.seven ? TONE_COL[lim.seven.tone] : '#3a4670');
+  // beacon (top left)
+  const bx = x - 8, alarm = lim ? lim.alarm : 'none';
+  r(bx - 3, top - 1, 6, 1, PAL.metalD);
+  let dome = '#3a3f55';
+  if (alarm === 'warn') { dome = PAL.amber; glow(bx, top - 3, 9, PAL.amber, 0.25); }
+  if (alarm === 'crit') {
+    const on = Math.floor(t * 4) % 2 === 0;
+    dome = on ? '#ff3b4e' : '#a01828';
+    glow(bx, top - 3, on ? 16 : 9, PAL.red, on ? 0.4 : 0.2);
+    // rotating sweep
+    const a = t * 5; ctx.globalAlpha = 0.18; ctx.fillStyle = PAL.red; ctx.beginPath(); ctx.moveTo(bx, top - 3); ctx.lineTo(bx + Math.cos(a) * 22, top - 3 + Math.sin(a) * 6 - 2); ctx.lineTo(bx + Math.cos(a + 0.3) * 22, top - 3 + Math.sin(a + 0.3) * 6 + 2); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  r(bx - 2, top - 4, 4, 3, dome); r(bx - 1, top - 5, 2, 1, dome); px(bx - 1, top - 4, 'rgba(255,255,255,0.6)');
+  // coin jar (top right): 3 coins per row, 4 rows
+  drawCoinJar(x + 7, top, cost);
+}
+
+/** Glass jar standing on y (bottom), coins = cost.coins (0..12). */
+export function drawCoinJar(x, y, cost) {
+  const coins = cost ? cost.coins : 0;
+  r(x - 4, y - 10, 8, 10, '#0d1424'); r(x - 3, y - 9, 6, 8, '#121c33');
+  for (let i = 0; i < coins; i++) {
+    const row = Math.floor(i / 3), col = i % 3;
+    const cy = y - 3 - row * 2;
+    r(x - 3 + col * 2, cy, 2, 2, row % 2 ? '#e8b923' : '#ffd23f'); px(x - 3 + col * 2, cy, '#fff3a0');
+  }
+  if (coins) glow(x, y - 4, 7, '#ffd23f', 0.08 + 0.12 * (coins / 12));
+  r(x - 4, y - 11, 8, 1, PAL.metal); r(x - 3, y - 12, 6, 1, PAL.metalL);              // lid
+  r(x - 5, y - 10, 1, 10, '#5a6488'); r(x + 4, y - 10, 1, 10, '#5a6488');
+  ctx.globalAlpha = 0.25; r(x - 3, y - 9, 1, 7, '#ffffff'); ctx.globalAlpha = 1;
+}
+
+/** Small cleaning robot (dir = ±1). */
+export function drawCleaner(x, y, t, dir, fx) {
+  r(x - 5, y, 10, 1, 'rgba(0,0,0,0.35)');
+  r(x - 4, y - 5, 8, 5, '#d8dde8'); r(x - 5, y - 4, 10, 3, '#d8dde8'); r(x - 4, y - 5, 8, 1, '#f2f5fb');
+  r(x - 4, y - 3, 8, 1, PAL.cyan);
+  px(x + dir * 2, y - 6, Math.floor(t * 3) % 2 ? PAL.lime : '#1f5a2a');                 // status light
+  // spinning brush in front
+  const bx = x + dir * 5, f = Math.floor(t * 12) % 2;
+  px(bx, y - 1 - f, '#ffd479'); px(bx + dir, y - f, '#ffd479'); px(bx, y, '#b08a3a');
+  if (fx && Math.random() < 0.15) fx.spawn('bubble', bx, y - 2, { color: '#c9f3ff' });
+}
+
+/** Haze over the floor + slight darkening (context nearly full). */
+export function drawHaze(t, haze, lampDim) {
+  if (lampDim > 0) { ctx.fillStyle = `rgba(4,6,14,${(lampDim * 0.45).toFixed(3)})`; ctx.fillRect(0, 0, world.w, world.h); }
+  if (!(haze > 0)) return;
+  const g = ctx.createLinearGradient(0, FLOOR_Y + 10, 0, world.h);
+  g.addColorStop(0, 'rgba(170,184,210,0)'); g.addColorStop(1, `rgba(170,184,210,${haze.toFixed(3)})`);
+  ctx.fillStyle = g; ctx.fillRect(0, FLOOR_Y, world.w, world.h - FLOOR_Y);
+  const n = Math.round(world.w / 64);
+  for (let i = 0; i < n; i++) {
+    const bx = ((i * 97 + t * (4 + (i % 3) * 2)) % (world.w + 80)) - 40;
+    const by = FLOOR_Y + 30 + ((i * 53) % Math.max(1, world.h - FLOOR_Y - 40));
+    glow(bx, by, 36, '#aab8d2', haze * 0.9);
+  }
 }
 
 // ---------------------------------------------------------------- furniture
@@ -788,7 +984,7 @@ export class Particles {
   spawn(kind, x, y, o = {}) {
     if (this.list.length > 400) return;
     const p = { kind, x, y, vx: 0, vy: 0, life: 0, max: 1, color: '#fff', size: 1, ...o };
-    if (kind === 'bubble') { p.vy = -10 - Math.random() * 8; p.vx = (Math.random() - 0.5) * 3; p.max = 0.9; p.color = o.color || PAL.lime; }
+    if (kind === 'bubble') { p.vy = -10 - Math.random() * 8; p.vx = (Math.random() - 0.5) * 3; p.max = o.max || 0.9; p.color = o.color || PAL.lime; }
     if (kind === 'smoke') { p.vy = -8 - Math.random() * 6; p.vx = (Math.random() - 0.5) * 6; p.max = 1.6; p.size = 2; p.color = o.dark ? '#151515' : '#9aa3bd'; }
     if (kind === 'steam') { p.vy = -6; p.vx = (Math.random() - 0.5) * 2; p.max = 1.4; p.color = '#c9d2ee'; }
     if (kind === 'spark') { p.vy = 20 + Math.random() * 20; p.vx = (Math.random() - 0.5) * 16; p.max = 0.5; p.color = Math.random() < 0.5 ? PAL.amber : PAL.red; }
