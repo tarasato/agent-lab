@@ -33,6 +33,17 @@ test('hook script -> server -> state, and browser-style posts are refused', asyn
   await lab.close();
 });
 
+test('hook posts its parent pid (the server maps it to the Claude Code process)', async () => {
+  const http = await import('node:http');
+  let body = null;
+  const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { body = JSON.parse(b); res.writeHead(204); res.end(); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const res = await runHook({ hook_event_name: 'PreToolUse', session_id: 'sp', tool_name: 'Bash', tool_input: { command: 'npm test' } }, srv.address().port);
+  await new Promise((r) => srv.close(r));
+  assert.equal(res.c, 0);
+  assert.equal(body.ppid, process.pid);
+});
+
 test('hook exits fast and quietly when the server is not running', async () => {
   const t0 = Date.now();
   const res = await runHook({ hook_event_name: 'Stop', session_id: 'q' }, 9);
