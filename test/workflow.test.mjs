@@ -154,3 +154,48 @@ test('hook-known session: a workflow agent first seen through a tool hook is clo
   await lab.close();
   fs.rmSync(f.root, { recursive: true, force: true });
 });
+
+test('tail: a plain sub-agent that ended comes back when it is resumed (SendMessage)', async () => {
+  const f = fixture({ agents: {} });
+  const sub = path.join(f.sessionDir, 'subagents');
+  const endTurn = (id) => L({ type: 'assistant', timestamp: new Date().toISOString(), message: { id, usage, stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } });
+  const resume = () => L({ type: 'user', isMeta: true, timestamp: new Date().toISOString(), message: { content: 'The coordinator sent a message while you were working' } });
+  fs.writeFileSync(path.join(sub, 'agent-p1.meta.json'), L({ agentType: 'general-purpose', description: 'plain one' }));
+  fs.writeFileSync(path.join(sub, 'agent-p1.jsonl'), working('p1') + '\n');
+  // p2 already ended when the tailer starts: stays out until it is resumed
+  fs.writeFileSync(path.join(sub, 'agent-p2.jsonl'), working('p2') + '\n' + endTurn('p2e') + '\n');
+  const got = [];
+  const t = new TranscriptTailer({ projectDir: f.dir, emit: (e) => got.push(...e), pollMs: 20 });
+  t.start();
+  try {
+    const of = (type, aid) => got.filter((e) => e.type === type && e.aid === aid).length;
+    assert.equal(of('agent_start', 'p1'), 1);
+    assert.equal(of('agent_start', 'p2'), 0, 'ended plain agent does not walk in');
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), endTurn('p1e') + '\n');
+    await sleep(250);
+    assert.equal(of('agent_stop', 'p1'), 1, 'end_turn closes it');
+    // a trailing end record while it is out does not bring it back
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), endTurn('p1f') + '\n');
+    await sleep(150);
+    assert.equal(of('agent_start', 'p1'), 1);
+    // resumed: the coordinator's message and more work land in the same file
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), resume() + '\n' + working('p1r') + '\n');
+    fs.appendFileSync(path.join(sub, 'agent-p2.jsonl'), resume() + '\n' + working('p2r') + '\n');
+    await sleep(250);
+    assert.equal(of('agent_start', 'p1'), 2, 'p1 walks back in');
+    assert.equal(of('agent_start', 'p2'), 1, 'p2 walks in on resume');
+    assert.equal(got.findLast((e) => e.type === 'agent_start' && e.aid === 'p1').label, 'plain one', 'label kept');
+    assert.ok(got.some((e) => e.type === 'tool_start' && e.aid === 'p1' && e.toolUseId === 'tp1r'), 'resumed work is shown');
+    assert.ok(got.some((e) => e.type === 'tool_start' && e.aid === 'p2' && e.toolUseId === 'tp2r'));
+    const iStart = got.findLastIndex((e) => e.type === 'agent_start' && e.aid === 'p1');
+    const iTool = got.findIndex((e) => e.type === 'tool_start' && e.toolUseId === 'tp1r');
+    assert.ok(iStart < iTool, 'agent_start comes before the resumed work');
+    // and it can finish again
+    fs.appendFileSync(path.join(sub, 'agent-p1.jsonl'), endTurn('p1g') + '\n');
+    await sleep(250);
+    assert.equal(of('agent_stop', 'p1'), 2);
+  } finally {
+    t.stop();
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
