@@ -10,7 +10,7 @@ export const I18N = {
     status: { working: 'กำลังทำงาน', idle: 'พักดื่มกาแฟ', waiting: 'รออนุมัติ', done: 'เสร็จแล้ว', entering: 'กำลังเข้าแล็บ' },
     station: {
       microscope: 'ส่องกล้อง', computer: 'จดบันทึก', flask: 'ทดลองสาร', centrifuge: 'ปั่นทดสอบ', antenna: 'รับสัญญาณ',
-      rocket: 'ปล่อยจรวด', robotarm: 'สั่งแขนกล', summon: 'เรียกผู้ช่วย', talk: 'คุยงาน', console: 'คิดอยู่', coffee: 'จิบกาแฟ', waiting: 'ขออนุญาต', recycle: 'เก็บกวาดบริบท',
+      rocket: 'ปล่อยจรวด', tube: 'ส่งท่อเอกสาร', summon: 'เรียกผู้ช่วย', talk: 'คุยงาน', console: 'คิดอยู่', coffee: 'จิบกาแฟ', waiting: 'ขออนุญาต', recycle: 'เก็บกวาดบริบท',
     },
     talk: { task: 'ส่งงานใหม่', taskAck: 'รับทราบ!', report: 'ส่งรายงาน', reportAck: 'ขอบคุณ', chat: 'ส่งข้อความ' },
     ev: {
@@ -28,7 +28,7 @@ export const I18N = {
       centrifuge: ['เครื่องปั่นเหวี่ยง', 'เทสต์ / build · ไฟเขียว = ผ่าน · ควันดำ = ล้ม'],
       antenna: ['จานดาวเทียม', 'ค้นเว็บ / โหลดหน้าเว็บ'],
       rocket: ['จรวดจิ๋ว', 'ส่งงานออกไปที่อื่น: push / deploy / publish · พุ่งขึ้น = สำเร็จ · เอียงมีควัน = ล้ม'],
-      robotarm: ['แขนกล', 'เครื่องมือ MCP (ต่อบริการภายนอก)'],
+      tube: ['ท่อส่งเอกสาร', 'เครื่องมือ MCP / บริการภายนอก · ส่งแคปซูลขึ้นท่อ = เรียกใช้ · แคปซูลตกกลับ + ไฟเขียว = ได้คำตอบ · ค้างกลางท่อ + ไฟแดง = ล้ม'],
       summon: ['ประตูเรืองแสง + ยื่นคลิปบอร์ด', 'หัวหน้าเรียก sub-agent ใหม่ แล้วยื่นงานให้'],
       talk: ['เดินมาคุยกัน', 'ส่งข้อความระหว่างเอเจนต์ / sub-agent ส่งรายงานก่อนกลับ'],
       console: ['คอนโซลกลาง / ". . ."', 'กำลังคิด หรือใช้เครื่องมืออื่น'],
@@ -51,7 +51,7 @@ export const I18N = {
     status: { working: 'Working', idle: 'Coffee break', waiting: 'Needs approval', done: 'Done', entering: 'Entering' },
     station: {
       microscope: 'Inspecting', computer: 'Writing', flask: 'Experimenting', centrifuge: 'Testing', antenna: 'Fetching',
-      rocket: 'Launching', robotarm: 'Robot arm', summon: 'Summoning', talk: 'Talking', console: 'Thinking', coffee: 'Coffee', waiting: 'Asking', recycle: 'Compacting',
+      rocket: 'Launching', tube: 'Tube mail', summon: 'Summoning', talk: 'Talking', console: 'Thinking', coffee: 'Coffee', waiting: 'Asking', recycle: 'Compacting',
     },
     talk: { task: 'New task', taskAck: 'On it!', report: 'Report', reportAck: 'Thanks', chat: 'Message' },
     ev: {
@@ -69,7 +69,7 @@ export const I18N = {
       centrifuge: ['Centrifuge', 'Tests / builds · green light = pass · black smoke = fail'],
       antenna: ['Satellite dish', 'Web search / fetch'],
       rocket: ['Mini rocket', 'Ship somewhere else: push / deploy / publish · lift-off = success · tilt + smoke = fail'],
-      robotarm: ['Robot arm', 'MCP tools (external services)'],
+      tube: ['Pneumatic tube', 'MCP tools / external services · capsule whooshes up = call · drops back + green light = reply · stuck + red light = failed'],
       summon: ['Glowing door + clipboard', 'The head launches a sub-agent and hands it the task'],
       talk: ['Walk over and talk', 'Messages between agents / a sub-agent reporting back before leaving'],
       console: ['Central console / ". . ."', 'Thinking or using another tool'],

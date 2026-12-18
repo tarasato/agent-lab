@@ -61,3 +61,16 @@ test('hook target: port 6767 by default, legacy fallback, loopback-only override
   assert.deepEqual(target({ AGENT_LAB_URL: 'http://localhost:7100' }), { host: '127.0.0.1', port: 7100 });
   assert.deepEqual(target({ AGENT_LAB_URL: 'http://evil.example.com:80' }), { host: '127.0.0.1', port: 6767 }, 'never posts off the machine');
 });
+
+test('MCP tools go to the pneumatic tube; failures are kept for the red light', () => {
+  assert.equal(stationFor('mcp__github__create_issue', {}), 'tube');
+  const [ev] = normalizeHook({ hook_event_name: 'PostToolUseFailure', session_id: 's', tool_name: 'mcp__docs__fetch', tool_input: { url: 'https://x' } });
+  assert.deepEqual([ev.type, ev.station, ev.ok], ['tool_end', 'tube', false]);
+  const s = createState();
+  applyEvent(s, { sid: 's', aid: 'main', ts: 5, ...sanitizeEvent(ev), ts: 5 });
+  assert.deepEqual(s.sessions.s.agents.main.result, { station: 'tube', ok: false, at: 5 });
+  const tube = buildLegend().find((e) => e.id === 'tube');
+  assert.deepEqual(tube.tools, ['mcp__*']);
+  assert.match(I18N.th.legend.tube[0], /ท่อส่งเอกสาร/);
+  assert.match(I18N.en.legend.tube[0], /Pneumatic tube/);
+});

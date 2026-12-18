@@ -8,7 +8,7 @@ test('tools map to lab stations', () => {
     Edit: 'computer', Write: 'computer', MultiEdit: 'computer', NotebookEdit: 'computer',
     WebSearch: 'antenna', WebFetch: 'antenna',
     Agent: 'summon', Task: 'summon',
-    mcp__github__search_code: 'robotarm', mcp__figma__get_screenshot: 'robotarm',
+    mcp__github__search_code: 'tube', mcp__figma__get_screenshot: 'tube',
     TodoWrite: 'console', SomethingNew: 'console',
   };
   for (const [tool, st] of Object.entries(cases)) assert.equal(stationFor(tool, {}), st, tool);
