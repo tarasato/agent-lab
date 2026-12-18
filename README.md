@@ -162,6 +162,37 @@ With `--tail` the transcript read positions go along with the state, so the new 
 
 **Server restarts in every mode.** Each server process sends a `boot` id with its snapshot. When the page reconnects to a *restarted* server that came back empty (nothing to backfill from recent transcripts yet, or a dev crash), it does not blank the lab: it keeps the last known lab on screen, dimmed, with a *Rebuilding* pill and banner, until the new server has seen a session again (or 60 s pass). While the connection is down the lab shows *Reconnecting to the lab server…*. `npm start` itself is unchanged (no watching, no restarts); its snapshot only gains the `boot` field.
 
+## City theme
+
+A second look for the same data: a floating sci-fi / magic **city** where the head (the *Archmage*) and its sub-agents live and work. Switch with the **Theme** button in the header, the Lab / City switch in the Guide, or the **T** key (remembered; `?theme=city` / `?theme=lab` in the URL also works). The Lab stays the default.
+
+![city: small team](docs/screens/city-small-team.png)
+
+| Activity | District |
+|---|---|
+| Read / Grep / Glob | Arcane library (books circle the spire) |
+| Edit / Write | Forge workshop (sparks, holo screen) |
+| Bash | Alchemy tower (the giant flask bubbles) |
+| Tests / builds | Proving grounds: green beam = pass, black smoke = fail |
+| Push / deploy / publish | Skyport: the airship lifts off = success, tilts and smokes = fail |
+| WebSearch / WebFetch | Observatory (the dome opens, the telescope beams at the sky) |
+| MCP tools | Teleport hub: capsules zip up the tubes, green / red light = reply / failed |
+| Agent / Task, sub-agent reports | Guild hall: sub-agents are summoned through its portal (with their scroll = task) and report back there before they vanish |
+| New owner message | City gate + herald post: a capsule drops with a "Ding!"; the Archmage walks over and reads it (content never shown) |
+| Thinking / other tools, compaction | Citadel (crystal tower) + recycling well |
+| Idle / turn done | Tavern terrace |
+| Waiting for approval | Raised hand + yellow beacon, wherever the agent stands |
+
+- **Workflow-aware:** every workflow run gets its own **quarter** east of the core; its phases (Build / Review / Fix / Verify …) are the **streets**, each with a `PHASE · done/total` plaque and the phase colour on the banner, the roofs and a ring under each resident's feet. Every sub-agent has a house (lit = working, dark with a green check = done) and thinks at home at a small holo-desk; labels such as `impl:A2` are the name tags. Bursts of same-type sub-agents form a *squad* quarter; everyone else lives in the *Commons*.
+- **Interaction:** drag to pan, mouse wheel / pinch / `+` `−` to zoom, **0** (or *Overview*) for the whole city, click or tap an agent, house or building for an info card (only what the side panel already shows), **F** (or *Follow*) to follow an agent, or click an agent in the side panel to fly there. Hovering highlights; the minimap (bottom right) jumps on click. The herald board (top left) is the status line + agent count + phases; click it to fold it to one line.
+- **Scale:** the camera frames the action for a small team and the whole city for a crowd (tested with 60 sub-agents at 60 fps). The static city is drawn once and cached; each frame only the visible part is drawn at 1 world pixel per buffer pixel, off-screen agents and buildings are skipped.
+- Everything is drawn in code like the lab (no image assets). Logic that needs no browser (districts, quarters, the A* walk grid, the camera, hit-testing) lives in `lib/city.mjs` with unit tests; the Guide is generated from the same tables (`buildCityLegend`).
+
+| | |
+|---|---|
+| ![city: workflow swarm](docs/screens/city-swarm.png) | ![city: info card](docs/screens/city-info-card.png) |
+| ![city: 60 sub-agents](docs/screens/city-swarm-60.png) | ![city: phone](docs/screens/city-phone.png) |
+
 ## Install the hooks (live view of every event)
 
 ```bash
@@ -211,12 +242,13 @@ lib/transcript.mjs          transcript JSONL reader (tail mode)
 lib/statusline.mjs          wall monitor content (status line + agent count) and the phase board rows
 lib/layout.mjs              world tiers, benches, sofas, walking lanes / routes, door queue, camera, label detail
 lib/groups.mjs              groups of researchers (workflow phase / burst of parallel spawns)
+lib/city.mjs                city theme: districts, workflow quarters, A* walk grid, camera, hit-testing
 lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
 lib/workflow.mjs            sub-agent liveness from files: workflow journal / run status / transcript end, restart backfill
 lib/ambience.mjs            status line → room ambience (tank, gauges, coin jar, reactor, sky, robots, pipe pulses)
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic and swarm)
-public/                     web page: pixel art drawn in code (no image assets)
+public/                     web page: pixel art drawn in code (no image assets); city.js + city-art.js = the City theme
 scripts/install-hooks.mjs   install / remove the hooks
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the wall monitor
 test/                       unit tests
