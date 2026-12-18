@@ -27,6 +27,10 @@ pub const SID_ROOT_MAX: usize = 64;
 /// `events.slice(0, 20)` on POST /hook.
 pub const HOOK_EVENTS_MAX: usize = 20;
 
+/// Most `/stream` clients at once (Node has no cap; each queue is capped by
+/// `sse::MAX_QUEUED_BYTES`, so a flood of never-reading clients stays bounded).
+pub const MAX_STREAM_CLIENTS: usize = 128;
+
 /// What createLabServer(opts) needs (built from cli::Opts by main).
 #[derive(Clone, Debug)]
 pub struct LabOpts {
@@ -315,6 +319,9 @@ impl Lab {
                 Cmd::Hook(j) => self.on_hook(j),
                 Cmd::Statusline(j) => self.on_statusline(j),
                 Cmd::Subscribe(reply) => {
+                    if self.clients.len() >= MAX_STREAM_CLIENTS {
+                        continue; // reply dropped: the route answers 503
+                    }
                     if let Err((id, _body)) = reply.send(self.subscribe()) {
                         // the request went away before it got its stream
                         if self.clients.remove(id) {
