@@ -123,6 +123,8 @@ npm run dev -- --port 6831 --tail   # any server option passes through
 | `public/**` (other), shared `lib/*.mjs` | open pages reload and keep the UI state: focused session, panel hidden / shown, guide open, collapsed phase groups, expanded rows, panel scroll |
 | tests, docs, `*.md`, editor temp / swap files | nothing |
 
+With `--tail` the transcript read positions go along with the state, so the new server carries on from where the old one stopped (no backlog replayed on top, nothing counted twice). The demo (`dev:demo`, `dev:swarm`) is not handed over: it simply starts its scenario again.
+
 - Saves are debounced (150 ms quiet, at most 1 s) into one batch → one restart and/or one reload; pages also reload at most once per 2 s. A formatter or `git checkout` touching many files gives one reload, not a storm.
 - If the new server crashes (syntax error, port in use) the supervisor prints the error and waits for the next save — no restart loop. The last handed-over state is kept, so fixing the error brings the lab back as it was.
 - Ctrl+C stops both. If the supervisor dies, the server exits too (it does not hold the port).
