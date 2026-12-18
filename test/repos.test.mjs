@@ -39,6 +39,16 @@ test('repoOf: plain .git dir, submodule, worktree, detached HEAD; nothing absolu
   assert.deepEqual(repoOf(path.join(root, 'wt1/c.js')), { key: key(path.join(root, 'wt1')), name: 'wt1', branch: 'fix/bug', kind: 'worktree' });
   assert.deepEqual(repoOf(path.join(root, 'det')), { key: key(path.join(root, 'det')), name: 'det', branch: SHA.slice(0, 7), kind: 'repo' });
   assert.equal(readHead(path.join(root, 'det/.git')), 'a1b2c3d');
+  // a submodule inside a linked worktree, and a worktree of a submodule
+  const w = (p, txt) => { fs.mkdirSync(path.dirname(path.join(root, p)), { recursive: true }); fs.writeFileSync(path.join(root, p), txt); };
+  w('main/.git/worktrees/wt1/modules/y/HEAD', 'ref: refs/heads/version-9\n');
+  w('wt1/y/.git', 'gitdir: ../../main/.git/worktrees/wt1/modules/y\n');
+  w('wt1/y/z.js', 'x');
+  w('main/.git/modules/x/worktrees/xw/HEAD', 'ref: refs/heads/fix/x\n');
+  w('xw/.git', `gitdir: ${path.join(root, 'main/.git/modules/x/worktrees/xw')}\n`);
+  assert.equal(repoOf(path.join(root, 'wt1/y/z.js')).kind, 'submodule');
+  assert.equal(repoOf(path.join(root, 'wt1/y/z.js')).branch, 'version-9');
+  assert.equal(repoOf(path.join(root, 'xw')).kind, 'worktree');
   // a file about to be written: its folder counts
   assert.equal(repoOf(path.join(root, 'main/src/new-file.js')).name, 'main');
   assert.equal(repoOf('relative/path.js'), null);
