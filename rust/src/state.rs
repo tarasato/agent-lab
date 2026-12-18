@@ -113,27 +113,425 @@ impl State {
     }
 }
 
-/// `applyEvent(state, ev)` (mutates). `now` is unused by the JS reducer today but keeps the
-/// signature clock-ready; pass the event source's clock.
+fn jnum(x: f64) -> Value {
+    serde_json::to_value(JsNum(x)).unwrap_or(Value::Null)
+}
+
+fn obj(pairs: &[(&str, Value)]) -> Value {
+    Value::Object(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+}
+
+/// `newAgent(sid, aid, ts)`.
+fn new_agent(sid: &str, aid: &str, ts: f64) -> Agent {
+    let main = aid == "main";
+    Agent {
+        id: aid.into(),
+        sid: sid.into(),
+        kind: if main { "head" } else { "researcher" }.into(),
+        label: String::new(),
+        agent_type: String::new(),
+        phase: String::new(),
+        batch: String::new(),
+        status: if main { "idle" } else { "working" }.into(),
+        station: if main { "coffee" } else { "console" }.into(),
+        summary: String::new(),
+        tool: String::new(),
+        since: JsNum(ts),
+        started_at: JsNum(ts),
+        ended_at: None,
+        last_at: JsNum(ts),
+        tools: JsMap::new(),
+        tool_total: JsNum(0.0),
+        tokens: obj(&[("ctx", jnum(0.0)), ("out", jnum(0.0))]),
+        result: None,
+        waiting: false,
+        extra: IndexMap::new(),
+    }
+}
+
+/// `session(state, sid, ts)`: the session, created on first use.
+fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
+    if !state.sessions.contains_key(sid) {
+        state.sessions.insert(
+            sid,
+            Session {
+                id: sid.into(),
+                label: String::new(),
+                started_at: JsNum(ts),
+                last_at: JsNum(ts),
+                ended: false,
+                agents: JsMap::new(),
+                pending_labels: Vec::new(),
+                spawns: JsMap::new(),
+                talk: None,
+                mail: None,
+                status: SessionStatus::default(),
+                sl: None,
+            },
+        );
+    }
+    state.sessions.get_mut(sid).unwrap()
+}
+
+/// `agent(s, aid, ts)`: a working copy of the agent, created (and the session pruned) on first use.
+/// JS keeps mutating the object even when prune() just dropped it; [`put_back`] then writes nothing.
+fn agent(s: &mut Session, aid: &str, ts: f64) -> Agent {
+    if let Some(a) = s.agents.get(aid) {
+        return a.clone();
+    }
+    let a = new_agent(&s.id, aid, ts);
+    s.agents.insert(aid, a.clone());
+    prune(s, ts);
+    a
+}
+
+/// Write the working copy back (keeps its key position; nothing when it was pruned).
+fn put_back(s: &mut Session, a: &Agent) {
+    if let Some(slot) = s.agents.get_mut(&a.id) {
+        *slot = a.clone();
+    }
+}
+
+fn drop_pending(s: &mut Session, label: &str) {
+    if let Some(k) = s.pending_labels.iter().position(|x| x == label) {
+        s.pending_labels.remove(k);
+    }
+}
+
+fn set_activity(a: &mut Agent, station: &str, summary: &str, tool: &str, ts: f64) {
+    if a.station != station || a.summary != summary {
+        a.since = JsNum(ts);
+    }
+    a.station = station.into();
+    a.summary = summary.into();
+    a.tool = tool.into();
+}
+
+/// `a[k] = v` for a field outside newAgent() (first set appends the key, later sets keep it).
+fn set_extra(a: &mut Agent, k: &str, v: Value) {
+    a.extra.insert(k.into(), v);
+}
+
+/// `x || ''` for an optional event string.
+fn or_empty(x: &Option<String>) -> &str {
+    x.as_deref().unwrap_or("")
+}
+
+/// `applyEvent(state, ev)` (mutates). `now` stands in for `Date.now()` when `ev.ts` is 0 / NaN.
 pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
-    let _ = (state, ev, now);
+    if ev.kind.is_empty() {
+        return;
+    }
+    let ts = if ev.ts.0 != 0.0 && !ev.ts.0.is_nan() { ev.ts.0 } else { now };
+    let sid = if ev.sid.is_empty() { "session" } else { ev.sid.as_str() };
+    let aid = if ev.aid.is_empty() { "main" } else { ev.aid.as_str() };
+    state.last_feed = None;
+    let s = session(state, sid, ts);
+    s.last_at = JsNum(s.last_at.0.max(ts));
+    if let Some(cwd) = ev.cwd.as_deref().filter(|c| !c.is_empty()) {
+        if s.label.is_empty() {
+            s.label = cwd.into();
+        }
+    }
+
+    if ev.kind == "statusline" {
+        if let Some(sl) = &ev.sl {
+            let mut m = match sl {
+                Value::Object(m) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            m.insert("at".into(), jnum(ts));
+            s.sl = Some(Value::Object(m));
+        }
+        return;
+    }
+    if ev.kind == "usage" {
+        if aid == "main" {
+            if let Some(m) = ev.model.as_deref().filter(|m| !m.is_empty()) {
+                s.status.model = m.into();
+            }
+            if let Some(b) = ev.branch.as_deref().filter(|b| !b.is_empty()) {
+                s.status.branch = b.into();
+            }
+        }
+        let mut a = agent(s, aid, ts);
+        if let Some(t) = &ev.tokens {
+            let fin = |x: &Option<JsNum>| x.map(|n| n.0).filter(|n| n.is_finite());
+            let cur = |a: &Agent, k: &str| a.tokens.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
+            if let Some(c) = fin(&t.ctx) {
+                a.tokens["ctx"] = jnum(c);
+            }
+            if let Some(o) = fin(&t.out) {
+                a.tokens["out"] = jnum(o);
+            }
+            if let Some(d) = fin(&t.out_delta) {
+                let o = cur(&a, "out") + d;
+                a.tokens["out"] = jnum(o);
+            }
+        }
+        put_back(s, &a);
+        return;
+    }
+
+    let mut a = agent(s, aid, ts);
+    a.last_at = JsNum(a.last_at.0.max(ts));
+    if aid != "main" {
+        if let Some(pid) = ev.parent_tool_use_id.as_deref().filter(|p| !p.is_empty()) {
+            set_extra(&mut a, "parentToolUseId", Value::String(pid.into()));
+            if let Some(sp) = s.spawns.get(pid).cloned() {
+                let sp_label = sp.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+                let sp_type = sp.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                if a.label.is_empty() && or_empty(&ev.label).is_empty() {
+                    a.label = sp_label.clone();
+                    drop_pending(s, &sp_label);
+                }
+                if a.agent_type.is_empty() && !sp_type.is_empty() {
+                    a.agent_type = sp_type;
+                }
+            }
+        }
+        if let Some(l) = ev.label.as_deref().filter(|l| !l.is_empty()) {
+            if a.label.is_empty() {
+                a.label = l.into();
+                drop_pending(s, l);
+            }
+        }
+        if let Some(t) = ev.agent_type.as_deref().filter(|t| !t.is_empty()) {
+            if a.agent_type.is_empty() {
+                a.agent_type = t.into();
+            }
+        }
+        if let Some(p) = ev.phase.as_deref().filter(|p| !p.is_empty()) {
+            if a.phase.is_empty() {
+                a.phase = p.into();
+            }
+        }
+        if let Some(b) = ev.batch.as_deref().filter(|b| !b.is_empty()) {
+            if a.batch.is_empty() {
+                a.batch = b.into();
+            }
+        }
+    }
+
+    let ev_summary = or_empty(&ev.summary);
+    let ev_tool = or_empty(&ev.tool);
+    match ev.kind.as_str() {
+        "session" => {
+            s.ended = false;
+            a.status = "idle".into();
+            set_activity(&mut a, "coffee", "", "", ts);
+        }
+        "prompt" => {
+            let src = ev.source.as_deref().filter(|x| !x.is_empty()).unwrap_or("terminal");
+            s.mail = Some(obj(&[("at", jnum(ts)), ("source", Value::String(src.into()))]));
+            a.status = "working".into();
+            a.waiting = false;
+            set_activity(&mut a, "console", "", "", ts);
+        }
+        "think" => {
+            if a.status != "done" {
+                a.status = "working".into();
+                a.waiting = false;
+                set_activity(&mut a, "console", "", "", ts);
+            }
+        }
+        "tool_start" => {
+            if a.status != "done" {
+                a.status = "working".into();
+                a.waiting = false;
+                let st = ev.station.as_deref().filter(|x| !x.is_empty()).unwrap_or("console");
+                set_activity(&mut a, st, ev_summary, ev_tool, ts);
+                set_extra(&mut a, "toolAt", jnum(ts));
+                if !ev_tool.is_empty() {
+                    let n = a.tools.get(ev_tool).map(|n| n.0).filter(|n| *n != 0.0 && !n.is_nan()).unwrap_or(0.0);
+                    a.tools.insert(ev_tool, JsNum(n + 1.0));
+                    a.tool_total = JsNum(a.tool_total.0 + 1.0);
+                }
+                if let Some(l) = &ev.lines {
+                    let z = |x: JsNum| if x.0 != 0.0 && !x.0.is_nan() { x.0 } else { 0.0 };
+                    s.status.add = JsNum(s.status.add.0 + z(l.add));
+                    s.status.del = JsNum(s.status.del.0 + z(l.del));
+                }
+                if let Some(kind) = ev.talk_kind.as_deref().filter(|k| !k.is_empty()) {
+                    put_back(s, &a); // resolveAgent sees this event's label
+                    let to = resolve_agent(s, ev.talk_to.as_deref()).unwrap_or_default();
+                    s.talk = Some(obj(&[
+                        ("from", Value::String(aid.into())),
+                        ("to", Value::String(to)),
+                        ("kind", Value::String(kind.into())),
+                        ("at", jnum(ts)),
+                    ]));
+                }
+                if let Some(sl) = ev.spawn_label.as_deref().filter(|x| !x.is_empty()) {
+                    s.pending_labels.push(sl.into());
+                    if s.pending_labels.len() > 64 {
+                        s.pending_labels.remove(0);
+                    }
+                    if let Some(tu) = ev.tool_use_id.as_deref().filter(|x| !x.is_empty()) {
+                        let ty = or_empty(&ev.spawn_type);
+                        s.spawns.insert(
+                            tu,
+                            obj(&[("label", Value::String(sl.into())), ("type", Value::String(ty.into()))]),
+                        );
+                        if s.spawns.len() > 300 {
+                            let k0 = s.spawns.keys()[0].to_string();
+                            s.spawns.remove(&k0);
+                        }
+                    }
+                }
+            }
+        }
+        "tool_end" => {
+            a.waiting = false;
+            if a.status == "waiting" {
+                a.status = "working".into();
+            }
+            if let (Some(ok), Some(st)) = (ev.ok, ev.station.as_deref().filter(|x| !x.is_empty())) {
+                a.result = Some(AgentResult { station: st.into(), ok, at: JsNum(ts) });
+            }
+        }
+        "wait" => {
+            if a.status != "done" {
+                a.status = "waiting".into();
+                a.waiting = true;
+                let summary = if ev_summary.is_empty() { a.summary.clone() } else { ev_summary.into() };
+                let tool = if ev_tool.is_empty() { a.tool.clone() } else { ev_tool.into() };
+                set_activity(&mut a, "waiting", &summary, &tool, ts);
+            }
+        }
+        "agent_start" => {
+            a.status = "working".into();
+            a.ended_at = None;
+            if let Some(l) = ev.label.as_deref().filter(|l| !l.is_empty()) {
+                a.label = l.into();
+                drop_pending(s, l);
+            } else if a.label.is_empty() && !s.pending_labels.is_empty() {
+                a.label = s.pending_labels.remove(0);
+            }
+            if let Some(t) = ev.agent_type.as_deref().filter(|t| !t.is_empty()) {
+                a.agent_type = t.into();
+            }
+            if let Some(p) = ev.phase.as_deref().filter(|p| !p.is_empty()) {
+                if a.phase.is_empty() {
+                    a.phase = p.into();
+                }
+            }
+            if let Some(b) = ev.batch.as_deref().filter(|b| !b.is_empty()) {
+                if a.batch.is_empty() {
+                    a.batch = b.into();
+                }
+            }
+            set_activity(&mut a, "console", "", "", ts);
+        }
+        "agent_stop" => {
+            a.status = "done".into();
+            a.waiting = false;
+            a.ended_at = Some(JsNum(ts));
+            set_activity(&mut a, "console", "", "", ts);
+        }
+        "stop" => {
+            a.status = "idle".into();
+            a.waiting = false;
+            set_activity(&mut a, "coffee", "", "", ts);
+        }
+        "compact" => {
+            a.status = "working".into();
+            set_activity(&mut a, "recycle", ev_summary, "", ts);
+        }
+        "session_end" => {
+            s.ended = true;
+            a.status = "idle".into();
+            set_activity(&mut a, "coffee", "", "", ts);
+            put_back(s, &a);
+            for o in s.agents.values_mut() {
+                if o.id != "main" && o.status != "done" {
+                    o.status = "done".into();
+                    o.ended_at = Some(JsNum(ts));
+                }
+            }
+            if let Some(cur) = s.agents.get(&a.id) {
+                a = cur.clone();
+            }
+        }
+        _ => {
+            put_back(s, &a);
+            return;
+        }
+    }
+    put_back(s, &a);
+
+    if ev.kind != "think" {
+        let entry = FeedEntry {
+            n: JsNum(0.0),
+            ts: JsNum(ts),
+            sid: s.id.clone(),
+            aid: aid.into(),
+            label: if a.kind == "head" { String::new() } else { a.label.clone() },
+            kind: ev.kind.clone(),
+            station: ev.station.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| a.station.clone()),
+            summary: ev_summary.into(),
+            tool: ev_tool.into(),
+            ok: ev.ok,
+        };
+        state.seq = JsNum(state.seq.0 + 1.0);
+        let entry = FeedEntry { n: state.seq, ..entry };
+        if !(ev.kind == "tool_end" && ev.ok != Some(false)) {
+            state.feed.push(entry.clone());
+            if state.feed.len() > FEED_MAX {
+                let over = state.feed.len() - FEED_MAX;
+                state.feed.drain(..over);
+            }
+            state.last_feed = Some(entry);
+        }
+    }
 }
 
 /// `prune(s, ts)`: drop done agents older than DONE_KEEP_MS, then keep AGENTS_MAX by lastAt (stable).
 pub fn prune(s: &mut Session, ts: f64) {
-    let _ = (s, ts);
+    s.agents.retain(|k, a| {
+        k == "main"
+            || !(a.status == "done"
+                && a.ended_at.is_some_and(|e| e.0 != 0.0 && !e.0.is_nan())
+                && ts - a.ended_at.unwrap().0 > DONE_KEEP_MS)
+    });
+    let mut left: Vec<(f64, String)> =
+        s.agents.values().filter(|a| a.id != "main").map(|a| (a.last_at.0, a.id.clone())).collect();
+    if left.len() <= AGENTS_MAX {
+        return;
+    }
+    // Array.prototype.sort is stable (lastAt is never NaN / -0: ts = ev.ts || now)
+    left.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let drop = left.len() - AGENTS_MAX;
+    for (_, id) in left.into_iter().take(drop) {
+        s.agents.remove(&id);
+    }
 }
 
 /// `resolveAgent(s, ref)`: agent id for an id, id suffix or display label (first match in JS order).
 pub fn resolve_agent(s: &Session, r: Option<&str>) -> Option<String> {
-    let _ = (s, r);
-    None
+    let r = r.filter(|r| !r.is_empty())?;
+    if r == "main" {
+        return Some("main".into());
+    }
+    if s.agents.contains_key(r) {
+        return Some(r.into());
+    }
+    s.agents
+        .values()
+        .filter(|a| a.id != "main")
+        .find(|a| a.id.ends_with(r) || r.ends_with(a.id.as_str()) || (!a.label.is_empty() && a.label == r))
+        .map(|a| a.id.clone())
 }
 
 /// `latestSession(state)`.
 pub fn latest_session(state: &State) -> Option<String> {
-    let _ = state;
-    None
+    let mut best: Option<&Session> = None;
+    for s in state.sessions.values() {
+        if best.is_none_or(|b| s.last_at.0 > b.last_at.0) {
+            best = Some(s);
+        }
+    }
+    best.map(|s| s.id.clone())
 }
 
 /// `snapshot(state)` = `JSON.parse(JSON.stringify({sessions, feed, seq}))`.
@@ -147,7 +545,38 @@ pub fn snapshot(state: &State) -> Value {
 
 /// Restore `state` from a handoff `state` value (dev restart). Returns false when the shape is wrong
 /// (`sessions` not an object or `feed` not an array). `seq = Number(seq) || 0`.
+/// Divergence: a session / feed record that does not fit the typed shape also gives false
+/// (Node would take any JSON; handoffs only ever carry this server's own snapshot()).
 pub fn restore(state: &mut State, v: &Value) -> bool {
-    let _ = (state, v);
-    false
+    let (Some(sessions), Some(feed)) =
+        (v.get("sessions").filter(|x| x.is_object()), v.get("feed").filter(|x| x.is_array()))
+    else {
+        return false;
+    };
+    let Ok(sessions) = serde_json::from_value::<JsMap<Session>>(sessions.clone()) else {
+        return false;
+    };
+    let Ok(feed) = serde_json::from_value::<Vec<FeedEntry>>(feed.clone()) else {
+        return false;
+    };
+    let seq = match v.get("seq") {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(t)) => {
+            let t = t.trim();
+            if t.is_empty() {
+                0.0
+            } else {
+                t.parse::<f64>().unwrap_or(f64::NAN)
+            }
+        }
+        Some(_) => f64::NAN,
+    };
+    state.sessions = sessions;
+    state.feed = feed;
+    state.seq = JsNum(if seq.is_nan() || seq == 0.0 { 0.0 } else { seq });
+    state.last_feed = None;
+    true
 }
