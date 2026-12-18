@@ -312,7 +312,8 @@ enum Timer<'a> {
 /// Includes the usage + statusline ticks (300 ms, then every 2 s up to lastSec); events carry
 /// `ts = t0 + offset`, sid `demo-session-<round>`, summary 'loop' on the main `session` from round 2.
 /// The next round starts at `(lastSec + LOOP_GAP_SEC) * 1000` (see [`round_ms`]).
-/// Timers with the same offset fire in creation order (ticks first, then script order), as in Node.
+/// Timers with the same offset fire in creation order (ticks first, then script order), as in Node;
+/// a delay below 1 ms waits 1 ms (Node's setTimeout coercion), so the 0.0 s rows fire at +1 ms.
 pub fn schedule(scenario: &str, round: u32, t0: f64) -> Vec<(f64, Vec<Value>)> {
     let script = script_for(scenario);
     let last = last_sec(&script);
@@ -324,6 +325,12 @@ pub fn schedule(scenario: &str, round: u32, t0: f64) -> Vec<(f64, Vec<Value>)> {
         k += 2.0;
     }
     timers.extend(script.iter().map(|s| (s.sec * 1000.0, Timer::Step(s))));
+    // Node coerces a setTimeout delay below 1 ms (the 0.0 s script rows) to 1 ms.
+    for t in &mut timers {
+        if t.0 < 1.0 {
+            t.0 = 1.0;
+        }
+    }
     timers.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut last_summary: HashMap<String, String> = HashMap::new();
@@ -404,12 +411,18 @@ pub fn start_demo(scenario: &str, clock: SharedClock, mut emit: impl FnMut(Vec<V
         let mut round = 1;
         let len = round_ms(&scenario);
         loop {
-            for (off, evs) in schedule(&scenario, round, t0) {
-                clock.sleep(t0 + off - clock.now_ms()).await;
+            // Arm every timer of the round up front, as runOnce() does (ticks, script rows, then the
+            // next round): a timer of another module due at the same instant but armed later during
+            // the round (the sys sampler's interval) fires after these, as in Node.
+            let rows = schedule(&scenario, round, t0);
+            let timers: Vec<_> = rows.iter().map(|(off, _)| clock.sleep_until(t0 + off)).collect();
+            let next_round = clock.sleep_until(t0 + len);
+            for (timer, (_, evs)) in timers.into_iter().zip(rows) {
+                timer.await;
                 emit(evs);
             }
             t0 += len;
-            clock.sleep(t0 - clock.now_ms()).await;
+            next_round.await;
             round += 1;
         }
     });
