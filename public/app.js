@@ -195,6 +195,17 @@ function syncActors() {
   const seen = new Set();
   const nowP = performance.now();
   if (!s) { for (const a of actors.values()) if (!a.head && a.mode !== 'leave') leave(a, null); doorQueue = []; lab.queued = 0; return; }
+  // labelled groups (workflow phases / same-type bursts) sit together in one bay
+  const groupOf = new Map();
+  for (const g of groupAgents(s)) if (g.label) for (const id of g.members) groupOf.set(id, g.key);
+  // a spawn burst only becomes a group when its 3rd member starts: the members already inside
+  // join it, and the group keeps the bay of its first member (so the rest sit with them)
+  for (const a of actors.values()) {
+    if (a.head || a.group || a.mode === 'gone' || !a.key.startsWith(sid + '/')) continue;
+    const g = groupOf.get(a.aid); if (!g) continue;
+    a.group = g;
+    if (!groupBays.has(g) && a.slot !== undefined && L.slots[a.slot]) groupBays.set(g, L.slots[a.slot].bay);
+  }
   const usedSlots = new Map();
   for (const a of actors.values()) if (a.slot !== undefined && a.mode !== 'gone') usedSlots.set(a.slot, a.group || null);
   const usedSeats = new Set([...actors.values()].filter((a) => a.seat !== undefined && a.mode !== 'gone').map((a) => a.seat));
@@ -203,9 +214,6 @@ function syncActors() {
   const talk = s.talk && t - s.talk.at < TALK_MS ? s.talk : null;
   const mail = s.mail && t - s.mail.at < MAIL_MS ? s.mail : null;
   const list = Object.values(s.agents).sort((a, b) => a.startedAt - b.startedAt);
-  // labelled groups (workflow phases / same-type bursts) sit together in one bay
-  const groupOf = new Map();
-  for (const g of groupAgents(s)) if (g.label) for (const id of g.members) groupOf.set(id, g.key);
 
   // door queue: unfinished researchers without an actor, in start order
   const waiting = new Set();
