@@ -93,7 +93,7 @@ test('repo event: sets a.repo and s.repos; home sets s.homeRepo; at most 8 repos
   assert.equal(s.sessions.s1.agents.main.repo, '', 'home does not move the agent');
   ap({ type: 'repo', ts: 3, aid: 'a1', repo: { key: 'sub00000000b', name: 'lib', branch: 'v7', kind: 'submodule' } });
   assert.equal(s.sessions.s1.agents.a1.repo, 'sub00000000b');
-  assert.deepEqual(s.sessions.s1.repos.sub00000000b, { name: 'lib', branch: 'v7', kind: 'submodule', at: 3 });
+  assert.deepEqual(s.sessions.s1.repos.sub00000000b, { name: 'lib', branch: 'v7', kind: 'submodule', at: 3, first: 3 });
   assert.equal(s.feed.length, 1, 'repo events stay out of the feed');
   for (let i = 0; i < 9; i++) ap({ type: 'repo', ts: 10 + i, aid: 'a2', repo: { key: 'k' + i, name: 'r' + i, branch: 'b', kind: 'repo' } });
   const keys = Object.keys(s.sessions.s1.repos);

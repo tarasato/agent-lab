@@ -183,3 +183,26 @@ test('parseArgs: --demo=world', async () => {
   assert.equal(parseArgs(['--demo=world']).demo, 'world');
   assert.equal(parseArgs(['--demo', 'world']).demo, 'world');
 });
+
+test('world signature: touching a repo again does not reorder the districts or rebuild the world', async () => {
+  const { createState, applyEvent } = await import('../lib/state.mjs');
+  const { countries, worldSignature } = await import('../lib/world.mjs');
+  const st = createState();
+  const ap = (e) => applyEvent(st, { sid: 's1', ...e });
+  ap({ type: 'session', ts: 1, aid: 'main' });
+  ap({ type: 'repo', ts: 2, aid: 'main', home: true, repo: { key: 'home00000000', name: 'app', branch: 'main', kind: 'repo' } });
+  ap({ type: 'repo', ts: 3, aid: 'a1', repo: { key: 'rA0000000000', name: 'rA', branch: 'b', kind: 'submodule' } });
+  ap({ type: 'repo', ts: 4, aid: 'a2', repo: { key: 'rB0000000000', name: 'rB', branch: 'b', kind: 'submodule' } });
+  const sig = worldSignature(countries(st, 5));
+  assert.deepEqual(countries(st, 5)[0].repos.map((r) => r.name), ['app', 'rA', 'rB']);
+  ap({ type: 'repo', ts: 6, aid: 'a1', repo: { key: 'rA0000000000', name: 'rA', branch: 'b', kind: 'submodule' } });
+  ap({ type: 'repo', ts: 7, aid: 'a2', repo: { key: 'rB0000000000', name: 'rB', branch: 'b', kind: 'submodule' } });
+  ap({ type: 'repo', ts: 8, aid: 'a1', repo: { key: 'rA0000000000', name: 'rA', branch: 'b', kind: 'submodule' } });
+  assert.equal(worldSignature(countries(st, 9)), sig);
+  // the status rows still show the most recent first
+  const { sessionRepos } = await import('../lib/state.mjs');
+  assert.deepEqual(sessionRepos(st.sessions.s1, 4).list.map((r) => r.name), ['app', 'rA', 'rB']);
+  ap({ type: 'repo', ts: 10, aid: 'a2', repo: { key: 'rB0000000000', name: 'rB', branch: 'b', kind: 'submodule' } });
+  assert.deepEqual(sessionRepos(st.sessions.s1, 4).list.map((r) => r.name), ['app', 'rB', 'rA']);
+  assert.equal(worldSignature(countries(st, 11)), sig);
+});
