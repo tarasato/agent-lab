@@ -23,9 +23,9 @@
     "test": "node --test test/",
     "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
     "test:rust": "cargo test --manifest-path rust/Cargo.toml",
-    "parity": "cargo test --manifest-path rust/Cargo.toml --features parity",
+    "parity": "node parity/gen-corpus.mjs && cargo test --manifest-path rust/Cargo.toml --features parity",
     "rs:build": "cargo build --release --manifest-path rust/Cargo.toml",
-    "rs:test": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --features parity -- -D warnings && cargo test --manifest-path rust/Cargo.toml --features parity"
+    "rs:test": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --features parity -- -D warnings && node parity/gen-corpus.mjs && cargo test --manifest-path rust/Cargo.toml --features parity"
   },
   "engines": { "node": ">=18" }
 }
