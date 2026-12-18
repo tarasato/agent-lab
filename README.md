@@ -72,6 +72,19 @@ Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-
 
 Reads `~/.claude/projects/<project>/<session>.jsonl`, `<session>/subagents/agent-*.jsonl` and workflow sub-agents in `<session>/subagents/workflows/wf_*/agent-*.jsonl` (+ `.meta.json`) **read-only**, for sessions active in the last 30 minutes. Limitation: transcripts have no "waiting for approval" event, so the raised hand needs hooks.
 
+### When does a researcher leave? (workflow runs, restarts)
+
+Sub-agent status is also read from the files Claude Code keeps (read-only), in every mode:
+
+- **Workflow journal** `<session>/subagents/workflows/wf_<run>/journal.jsonl`: an agent with a `result` line is done; one with only `started` is still working.
+- **Whole run ended**: `<session>/workflows/wf_<run>.json` exists with a final `status` (e.g. `completed`) → every agent of that run is done. Only the `status` field is used.
+- **Transcript end**: the last record of a finished sub-agent is a tool result with `toolEndsTurn: true` (StructuredOutput / SubagentHandback); plain sub-agents may also end with an `end_turn` reply.
+- Still: a sub-agent whose transcript has not grown for 15–20 minutes is closed.
+
+Agents that are already finished when the lab first sees them never walk in. **After a server restart** (hooks only, or hooks + tail) the lab rebuilds the sessions whose main transcript changed in the last 30 minutes (up to 12): the Lab Head plus every sub-agent that is still running, so it no longer shows just an idle head until the next hook. **In hook mode** the server checks the journals of the sessions it knows every 5 s (incremental reads, a few small files), so workflow sub-agents appear and leave even if `SubagentStart` / `SubagentStop` hooks never come for them.
+
+`npm start` stays hooks-only on purpose: adding tail to it would count every tool call twice (once from the hook, once from the transcript). Use `--tail` when hooks are not installed.
+
 ### Big teams
 
 The lab grows with the crew. Up to 8 researchers it is the classic room; with more it grows to 18, 40 and 60 benches (new bays to the east, new rows and sofas to the south, always 16:9). Growing happens at once: the camera zooms out, the new wing fades in, its lamps flicker on and the benches drop into place. When the crew has fit a smaller room for 30 s (and nobody sits in the far wing) the camera zooms back in; nobody is moved to another bench.
@@ -140,6 +153,7 @@ lib/statusline.mjs          wall monitor content (status line + agent count) and
 lib/layout.mjs              world tiers, benches, sofas, walking lanes / routes, door queue, camera, label detail
 lib/groups.mjs              groups of researchers (workflow phase / burst of parallel spawns)
 lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
+lib/workflow.mjs            sub-agent liveness from files: workflow journal / run status / transcript end, restart backfill
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic and swarm)
 public/                     web page: pixel art drawn in code (no image assets)
@@ -152,6 +166,6 @@ test/                       unit tests
 
 ## ภาษาไทย (สรุป)
 
-Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
+Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · นักวิจัยของ workflow ที่จบแล้ว (มี `result` ใน journal / run จบ / transcript จบ) เดินออกเอง · restart server แล้วสร้าง sub-agent ที่ยังทำงานอยู่กลับมาจากไฟล์ · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
 
 License: MIT

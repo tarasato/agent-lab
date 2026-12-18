@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { JournalCache, runEnded, transcriptEnded, sessionAgents, agentFinished } from '../lib/workflow.mjs';
+import { TranscriptTailer } from '../lib/transcript.mjs';
+import { createLabServer } from '../server.mjs';
+
+// All fixtures are fake files in a temp dir; real ~/.claude data is never read here.
+const L = (o) => JSON.stringify(o);
+const usage = { input_tokens: 10, output_tokens: 5 };
+const working = (id) => L({ type: 'assistant', timestamp: new Date().toISOString(), message: { id, usage, stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't' + id, name: 'Read', input: { file_path: 'a.ts' } }] } });
+const finished = () => [
+  L({ type: 'assistant', message: { id: 'fin', usage, stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'so', name: 'StructuredOutput', input: {} }] } }),
+  L({ type: 'attachment', attachment: {} }),
+  L({ type: 'user', toolEndsTurn: true, message: { content: [{ type: 'tool_result', tool_use_id: 'so', content: 'ok' }] } }),
+].join('\n');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** project/<sid>.jsonl + one workflow run with agents: {aid: {phase, label, state: 'running'|'result'|'ended-transcript'}} */
+function fixture({ sid = 'sess1', run = 'wf_run1', agents, runStatus = null }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlab-wfl-'));
+  const dir = path.join(root, '-w-proj');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, sid + '.jsonl'), L({ type: 'assistant', cwd: '/w/proj', message: { id: 'm1', usage, content: [{ type: 'text', text: 'hi' }] } }) + '\n');
+  const wf = path.join(dir, sid, 'subagents', 'workflows', run);
+  fs.mkdirSync(wf, { recursive: true });
+  const journal = [L({ type: 'launched' })];
+  for (const [aid, a] of Object.entries(agents)) {
+    journal.push(L({ type: 'started', key: 'k' + aid, agentId: aid, label: a.label, phase: a.phase }));
+    fs.writeFileSync(path.join(wf, `agent-${aid}.meta.json`), L({ agentType: 'workflow-subagent', description: a.label, workflowPhase: a.phase, inWorkflowRun: true }));
+    fs.writeFileSync(path.join(wf, `agent-${aid}.jsonl`), working(aid) + '\n' + (a.state === 'ended-transcript' || a.state === 'result' ? finished() + '\n' : ''));
+    if (a.state === 'result') journal.push(L({ type: 'result', key: 'k' + aid, agentId: aid, result: { secret: 'never read' } }));
+  }
+  fs.writeFileSync(path.join(wf, 'journal.jsonl'), journal.join('\n') + '\n');
+  if (runStatus) {
+    fs.mkdirSync(path.join(dir, sid, 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(dir, sid, 'workflows', run + '.json'), L({ runId: run, status: runStatus }));
+  }
+  return { root, dir, sid, run, wf, sessionDir: path.join(dir, sid) };
+}
+
+test('journal cache reads started / result incrementally; run status and transcript end markers', () => {
+  const f = fixture({ agents: { a1: { phase: 'Build', label: 'build', state: 'result' }, a2: { phase: 'Verify', label: 'verify', state: 'running' } } });
+  const jc = new JournalCache();
+  const j = jc.read(path.join(f.wf, 'journal.jsonl'));
+  assert.deepEqual([...j.started.keys()], ['a1', 'a2']);
+  assert.deepEqual([...j.results], ['a1']);
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'result', agentId: 'a2' }) + '\n');
+  assert.deepEqual([...jc.read(path.join(f.wf, 'journal.jsonl')).results], ['a1', 'a2'], 'appended result is seen');
+  assert.equal(runEnded(f.sessionDir, f.run), false, 'no run file yet');
+  fs.mkdirSync(path.join(f.sessionDir, 'workflows'));
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'running' }));
+  assert.equal(runEnded(f.sessionDir, f.run), false);
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'completed', extra: 'x' }));
+  assert.equal(runEnded(f.sessionDir, f.run), true);
+  assert.equal(transcriptEnded(path.join(f.wf, 'agent-a1.jsonl')), true, 'toolEndsTurn record ends it');
+  assert.equal(transcriptEnded(path.join(f.wf, 'agent-a2.jsonl')), false);
+  // plain sub-agent ending with an end_turn reply
+  const p = path.join(f.dir, 'plain.jsonl');
+  fs.writeFileSync(p, L({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } }) + '\n');
+  assert.equal(transcriptEnded(p), false, 'end_turn only counts when asked');
+  assert.equal(transcriptEnded(p, { endTurn: true }), true);
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('sessionAgents / agentFinished: journal result, transcript end, whole run ended', () => {
+  const f = fixture({ agents: { b1: { phase: 'Build', label: 'build', state: 'result' }, r1: { phase: 'Review', label: 'review', state: 'ended-transcript' }, v1: { phase: 'Verify', label: 'final-verify', state: 'running' } } });
+  const recs = Object.fromEntries(sessionAgents(f.dir, f.sid).map((r) => [r.aid, r.done]));
+  assert.deepEqual(recs, { b1: true, r1: true, v1: false });
+  assert.equal(agentFinished(f.dir, f.sid, 'v1'), false);
+  assert.equal(agentFinished(f.dir, f.sid, 'b1'), true);
+  assert.equal(agentFinished(f.dir, f.sid, '../x'), false, 'ids are not paths');
+  fs.mkdirSync(path.join(f.sessionDir, 'workflows'));
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'completed' }));
+  assert.ok(sessionAgents(f.dir, f.sid).every((r) => r.done), 'run ended -> every agent done');
+  assert.equal(agentFinished(f.dir, f.sid, 'v1'), true);
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('tail: finished workflow agents never walk in; live ones leave on journal result / end record / run end', async () => {
+  const f = fixture({ agents: {
+    b1: { phase: 'Build', label: 'build', state: 'result' },
+    r1: { phase: 'Review', label: 'review', state: 'ended-transcript' },
+    x1: { phase: 'Fix', label: 'fix', state: 'running' },
+    i1: { phase: 'Integrate', label: 'integrate', state: 'running' },
+    v1: { phase: 'Verify', label: 'final-verify', state: 'running' },
+  } });
+  const got = [];
+  const t = new TranscriptTailer({ projectDir: f.dir, emit: (e) => got.push(...e), pollMs: 20 });
+  t.start();
+  const started = () => got.filter((e) => e.type === 'agent_start').map((e) => e.aid).sort();
+  const stopped = () => got.filter((e) => e.type === 'agent_stop').map((e) => e.aid).sort();
+  assert.deepEqual(started(), ['i1', 'v1', 'x1'], 'only running agents are backfilled');
+  // x1 gets its journal result, i1 writes its final StructuredOutput result
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'result', agentId: 'x1' }) + '\n');
+  fs.appendFileSync(path.join(f.wf, 'agent-i1.jsonl'), finished() + '\n');
+  await sleep(250);
+  assert.deepEqual(stopped(), ['i1', 'x1']);
+  // a new agent of a later phase appears while the run goes on
+  fs.writeFileSync(path.join(f.wf, 'agent-n1.meta.json'), L({ description: 'late', workflowPhase: 'Verify' }));
+  fs.writeFileSync(path.join(f.wf, 'agent-n1.jsonl'), working('n1') + '\n');
+  await sleep(250);
+  assert.ok(started().includes('n1'));
+  // the whole run ends: everyone still inside leaves
+  fs.mkdirSync(path.join(f.sessionDir, 'workflows'));
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'completed' }));
+  await sleep(250);
+  t.stop();
+  assert.deepEqual(stopped(), ['i1', 'n1', 'v1', 'x1']);
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('server restart (hooks only): backfill rebuilds head + running workflow agents from files', async () => {
+  const f = fixture({ agents: { b1: { phase: 'Build', label: 'build', state: 'result' }, v1: { phase: 'Verify', label: 'final-verify', state: 'running' } } });
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: f.root });
+  lab.backfill();
+  const s = lab.state.sessions[f.sid];
+  assert.ok(s, 'session rebuilt');
+  assert.equal(s.label, 'proj');
+  assert.ok(s.agents.main);
+  assert.deepEqual(Object.keys(s.agents).filter((k) => k !== 'main'), ['v1'], 'finished agent is not brought back');
+  assert.deepEqual([s.agents.v1.status, s.agents.v1.label, s.agents.v1.phase], ['working', 'final-verify', 'Verify']);
+  // hook fallback: no SubagentStart / SubagentStop hooks for workflow agents -> journal drives them
+  fs.writeFileSync(path.join(f.wf, 'agent-w2.meta.json'), L({ description: 'second', workflowPhase: 'Verify' }));
+  fs.writeFileSync(path.join(f.wf, 'agent-w2.jsonl'), working('w2') + '\n');
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'started', agentId: 'w2', label: 'second', phase: 'Verify' }) + '\n');
+  lab.sync();
+  assert.equal(s.agents.w2.status, 'working');
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'result', agentId: 'v1' }) + '\n');
+  lab.sync();
+  assert.equal(s.agents.v1.status, 'done');
+  assert.equal(s.agents.w2.status, 'working');
+  fs.mkdirSync(path.join(f.sessionDir, 'workflows'));
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'completed' }));
+  lab.sweep();
+  assert.equal(s.agents.w2.status, 'done', 'sweep closes agents of an ended run');
+  await lab.close();
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('hook-known session: a workflow agent first seen through a tool hook is closed by its journal result', async () => {
+  const f = fixture({ agents: { v1: { phase: 'Verify', label: 'final-verify', state: 'running' } } });
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: f.root });
+  lab.transcripts.set(f.sid, path.join(f.dir, f.sid + '.jsonl'));
+  lab.publish([{ ts: Date.now(), sid: f.sid, aid: 'v1', type: 'tool_start', tool: 'Read', station: 'microscope', summary: 'a.ts' }]);
+  assert.equal(lab.state.sessions[f.sid].agents.v1.status, 'working');
+  lab.sweep();
+  assert.equal(lab.state.sessions[f.sid].agents.v1.status, 'working');
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'result', agentId: 'v1' }) + '\n');
+  lab.sweep();
+  assert.equal(lab.state.sessions[f.sid].agents.v1.status, 'done');
+  await lab.close();
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
