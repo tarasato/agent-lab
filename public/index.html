@@ -15,6 +15,7 @@
     <span id="mode" class="pill mode"></span>
     <span id="conn" class="pill"></span>
     <label><span id="session-l"></span> <select id="session"></select></label>
+    <button id="theme-btn" class="theme-btn" type="button" title="Switch theme (T)">Theme</button>
     <button id="guide-btn" class="guide-btn" type="button">Guide</button>
   </div>
 </header>
@@ -31,6 +32,7 @@
 <div id="guide" class="guide" hidden>
   <div class="guide-box" role="dialog" aria-labelledby="guide-title">
     <div class="guide-head"><h2 id="guide-title"></h2><button id="guide-close" type="button"></button></div>
+    <div class="theme-row"><span id="theme-l">Theme</span><span id="theme-pick" class="seg"><button type="button" data-theme="lab">Lab</button><button type="button" data-theme="city">City</button></span></div>
     <ul id="guide-list"></ul>
     <p id="guide-note" class="note"></p>
   </div>
