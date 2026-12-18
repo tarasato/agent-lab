@@ -1,7 +1,7 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
 import { statusLines, agentCounts, phaseRows } from '/lib/statusline.mjs';
-import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy } from '/lib/layout.mjs';
+import { TIERS, DOOR, ENTRY, ROW0_Y, buildLayout, buildNav, route, capacity, nextTier, queueSpot, freeSpot, releaseFromQueue, cameraAt, assignSlot, labelPolicy } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
@@ -175,9 +175,12 @@ function routeTo(act, x, y, extra = []) {
 }
 const exitPath = (a) => [...pathBetween(a.x, a.y, ENTRY.x, ENTRY.y).slice(0, -1), { ...ENTRY }, { x: DOOR.x, y: DOOR.y }];
 const meetingCount = () => { let n = 0; for (const o of actors.values()) if (o.pendingMeet) n++; return n; };
-/** Meeting spot next to the head; several visitors line up (and wrap) instead of overlapping. */
-function queuedMeetPoint(head) {
-  return queueSpot(meetPoint(head), meetingCount());
+/** Meeting spot next to the head; visitors take the first free place in the line (and wrap) instead of overlapping. */
+function queuedMeetPoint(head, act) {
+  const taken = [];
+  for (const o of actors.values()) if (o !== act && o.pendingMeet && o.meetSpot !== undefined) taken.push(o.meetSpot);
+  act.meetSpot = freeSpot(taken); act.pendingMeet = true;
+  return queueSpot(meetPoint(head), act.meetSpot);
 }
 function meetPoint(head) {
   if (!head) return { x: 150, y: 112 };
@@ -241,7 +244,7 @@ function syncActors() {
     const fresh = t - ag.startedAt < FRESH_MS && head;
     if (fresh && meetingCount() < MEET_MAX) {
       // hand-over: walk to the lab head, receive the clipboard, then go to the bench
-      const m = queuedMeetPoint(head); act.pendingMeet = true;
+      const m = queuedMeetPoint(head, act);
       act.path = [{ x: DOOR.x, y: DOOR.y }, { ...ENTRY }, ...pathBetween(ENTRY.x, ENTRY.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.6, talk: 'task', then: 'home' }];
     } else {
       // busy head (or an old agent): clipboard already in hand, straight to the bench
@@ -316,9 +319,16 @@ function leave(act, head, report) {
   act.mode = 'leave';
   act.seat = undefined;
   const exit = exitPath(act);
+  if (act.meeting) {
+    // done during the hand-over: finish it, then out of the door (not back to the bench)
+    act.meeting.then = null;
+    act.path = exit;
+    return;
+  }
+  act.pendingMeet = false; act.meetSpot = undefined; // was still on the way to the head
   if (report && head && meetingCount() < MEET_MAX) {
     // walk over to the lab head and hand in the report before leaving
-    const m = queuedMeetPoint(head); act.pendingMeet = true;
+    const m = queuedMeetPoint(head, act);
     act.path = [...pathBetween(act.x, act.y, m.x, m.y), { x: m.x, y: m.y, wait: 1.8, talk: 'report', then: 'door' }];
   } else act.path = exit;
 }
@@ -328,7 +338,7 @@ function stepActors(dt) {
   for (const a of actors.values()) {
     if (a.meeting) {
       if (tNow < a.meeting.until) { a.walking = false; continue; }
-      const m = a.meeting; a.meeting = null; a.pendingMeet = false;
+      const m = a.meeting; a.meeting = null; a.pendingMeet = false; a.meetSpot = undefined;
       if (m.talk === 'task') a.clip = true;
       if (m.then === 'home') { a.path = pathBetween(a.x, a.y, a.home.x, a.home.y); }
       if (m.then === 'door') a.path = exitPath(a);
