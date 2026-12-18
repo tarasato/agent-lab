@@ -154,6 +154,37 @@ test('linkShells: parallel agents starting commands in the same moment are told 
   assert.ok(cmdMatches('pytest', '/bin/bash -c pytest'));
 });
 
+test('linkShells: a background run does not block the agent\'s next commands; parallel calls of one agent', () => {
+  const a1 = { sid: 'S', aid: 'impl-a2', tool: 'Bash', station: 'flask', status: 'working', since: 0, summary: 'npm run' };
+  const sticky = new Map();
+  // the dev server starts in the background
+  assert.deepEqual(linkShells([{ shell: 10, root: 1, startMs: 100, cmd: 'bash -c npm run dev' }], [a1], { sticky }).get(10), { sid: 'S', aid: 'impl-a2' });
+  // 60 s later the same agent runs the tests: both shells belong to it
+  Object.assign(a1, { since: 60_000, summary: 'npm test', station: 'centrifuge' });
+  const l = linkShells([{ shell: 10, root: 1, startMs: 100, cmd: 'bash -c npm run dev' }, { shell: 20, root: 1, startMs: 60_100, cmd: 'bash -c npm test' }], [a1], { sticky });
+  assert.deepEqual([...l.entries()].sort(), [[10, { sid: 'S', aid: 'impl-a2' }], [20, { sid: 'S', aid: 'impl-a2' }]]);
+  // a shell that showed up a sample later for the same tool call still links (sticky of THIS call)
+  assert.equal(linkShells([{ shell: 20, root: 1, startMs: 60_100 }, { shell: 21, root: 1, startMs: 60_200 }], [a1], { sticky }).get(21).aid, 'impl-a2');
+  // parallel Bash calls in one message (only the last command head is shown)
+  const solo = [{ sid: 'S', aid: 'rev-b1', tool: 'Bash', station: 'flask', status: 'working', since: 5000, summary: 'git status' }];
+  const p = linkShells([{ shell: 30, root: 1, startMs: 4990, cmd: 'bash -c git log' }, { shell: 31, root: 1, startMs: 5010, cmd: 'bash -c git status' }], solo);
+  assert.equal(p.get(30).aid, 'rev-b1');
+  assert.equal(p.get(31).aid, 'rev-b1');
+  // two agents in the same moment, three shells: the extra one goes only where its command head matches
+  const two = [
+    { sid: 'S', aid: 'impl-a1', tool: 'Bash', station: 'centrifuge', status: 'working', since: 5000, summary: 'npm test' },
+    { sid: 'S', aid: 'impl-a2', tool: 'Bash', station: 'flask', status: 'working', since: 5000, summary: 'flutter analyze' },
+  ];
+  const t = linkShells([
+    { shell: 40, root: 1, startMs: 5010, cmd: 'bash -c npm test' },
+    { shell: 41, root: 1, startMs: 5020, cmd: 'bash -c flutter analyze' },
+    { shell: 42, root: 1, startMs: 5030, cmd: 'bash -c ls' },
+  ], two);
+  assert.equal(t.get(40).aid, 'impl-a1');
+  assert.equal(t.get(41).aid, 'impl-a2');
+  assert.ok(!t.has(42), 'ambiguous between two agents: no guess');
+});
+
 test('pickProcs: busiest first, plus busy / linked Claude Code processes, capped', () => {
   const rows = [];
   for (let i = 0; i < 30; i++) rows.push({ pid: 1000 + i, name: 'p' + i, cpu: 50 - i, role: '', test: false, link: null });
