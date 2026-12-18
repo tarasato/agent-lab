@@ -6,6 +6,7 @@ import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
 import { ambience } from '/lib/ambience.mjs';
 import { I18N } from './i18n.js';
+import { createHistory, pushSample, drawBtop } from './btop.js';
 import * as A from './art.js';
 
 const { PAL } = A;
@@ -63,6 +64,10 @@ let lastRelease = -1e9;
 const groupBays = new Map(); // group key → bay index
 const lab = { queued: 0 };
 const fx = new A.Particles();
+// btop: machine samples (CPU / memory / GPU / net / disk / processes) streamed by the server
+const sysHist = createHistory();
+let btopOn = false;
+const SYS_STALE_MS = 5000;
 const now = () => Date.now() + clockOffset;
 const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
 
@@ -153,6 +158,7 @@ function connect() {
     if (stale) { if (!pending) staleSince = Date.now(); pending = d.state; renderPanel(true); } // 60 s counts from the first restart
     else adopt(d.state);
   });
+  es.addEventListener('sys', (e) => { try { pushSample(sysHist, JSON.parse(e.data)); } catch { /* ignore a bad sample */ } });
   es.addEventListener('ev', (e) => {
     const target = pending || state;
     for (const ev of JSON.parse(e.data)) {
@@ -523,6 +529,7 @@ function draw() {
   const items = [];
   items.push({ y: ROCKET_PAD.y, draw: () => A.propRocket(ROCKET_PAD.x, ROCKET_PAD.y, t, headSt === 'rocket', headRes, nowMs, fx) });
   items.push({ y: BIN.y, draw: () => A.propRecycleBin(BIN.x, BIN.y, t, headSt === 'recycle', fx) });
+  items.push({ y: A.RACK.y, draw: () => A.propServerRack(A.RACK.x, A.RACK.y, t, rackInfo()) });
   items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, !head || head.walking || head.reading ? false : (headSt === 'console' || headSt === 'summon' || headSt === 'waiting'), fx) });
   // status corner under the sign: coolant tank (context) · reactor (effort) · power cabinet (limits, cost)
   const EP = A.ENV_POS;
@@ -579,6 +586,52 @@ function draw() {
   vctx.clearRect(0, 0, view.width, view.height);
   vctx.drawImage(buf, 0, 0, camW, (camW * 9) / 16, 0, 0, view.width, view.height);
   drawOverlay(t, nowMs);
+  if (btopOn) drawBtop(vctx, { x: 0, y: 0, w: view.width, h: view.height }, sysHist, { dpr: window.devicePixelRatio || 1, linkOf, groups: frameGroups });
+}
+
+// ------------------------------------------------------------ btop links
+const sysFresh = () => sysHist.last && Date.now() - sysHist.at < SYS_STALE_MS;
+/** Who started a process: { name, color, group } for the focused session, a grey tag for other sessions. */
+function linkOf(link) {
+  if (!link) return null;
+  const sid = focusId();
+  if (link.sid !== sid) return { name: 'other session', color: '#8892b5', group: null };
+  const ses = state.sessions[sid]; if (!ses) return null;
+  if (link.aid === 'main') return { name: T.head, color: PAL.cyan, group: null };
+  const ag = ses.agents[link.aid]; if (!ag) return null;
+  const act = actors.get(`${sid}/${link.aid}`);
+  const g = frameGroups.find((x) => x.members.includes(link.aid)) || null;
+  return { name: namesFor(sid)[link.aid] || ag.label || T.researcher, color: act ? act.coat : looks(`${sid}/${link.aid}`).coat, group: g ? { label: g.label, color: g.color } : null };
+}
+/** Linked processes of the focused session per agent: aid → { cpu, name, test }. */
+function agentProcs() {
+  const out = new Map();
+  if (!sysFresh()) return out;
+  const sid = focusId();
+  for (const p of sysHist.last.procs || []) {
+    if (!p.link || p.link.sid !== sid || p.role === 'claude') continue; // Claude Code itself: btop view only
+    let e = out.get(p.link.aid);
+    if (!e) { e = { cpu: 0, name: p.name, top: -1, test: false }; out.set(p.link.aid, e); }
+    e.cpu += p.cpu; e.test = e.test || p.test;
+    if (p.cpu > e.top) { e.top = p.cpu; e.name = p.name; }
+  }
+  return out;
+}
+function rackInfo() {
+  const on = !!sysFresh();
+  const units = [];
+  for (const [aid, e] of agentProcs()) {
+    const who = linkOf({ sid: focusId(), aid });
+    if (who) units.push({ color: who.group ? who.group.color : who.color, level: Math.min(1, e.cpu / 100) });
+  }
+  const d = sysHist.last;
+  const io = on && d.disk ? Math.min(0.9, (d.disk.read + d.disk.write) / (50 * 1024 * 1024)) : 0;
+  return { on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io };
+}
+function setBtop(on) {
+  btopOn = on;
+  $('btop-btn').classList.toggle('on', on);
+  try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
 }
 
 /** Cleaning robot i: ping-pongs along a walking lane (lane 100 stays clear of the rocket pad). */
@@ -846,6 +899,24 @@ function drawOverlay(t, nowMs) {
     }
     c.globalAlpha = 1;
   }
+  // processes the crew started (btop link): a small chip under the agent, e.g. "⚗ node 98%"
+  const procs = agentProcs();
+  if (procs.size && !btopOn) {
+    const cfs = Math.max(Math.round(9 * dpr), Math.round(k * 2.8));
+    c.font = `700 ${cfs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    for (const [aid, e] of procs) {
+      const a = actors.get(`${sid}/${aid}`); if (!a || a.mode === 'gone') continue;
+      const who = linkOf({ sid, aid });
+      const col = who && who.group ? who.group.color : a.head ? PAL.cyan : a.coat;
+      const txt = `${e.test ? '⚗ ' : '▶ '}${e.name} ${e.cpu.toFixed(0)}%`;
+      const w = c.measureText(txt).width + cfs * 0.8, hh = cfs * 1.3;
+      const x = a.x * k - w / 2, y = (a.y + 4) * k;
+      const pulse = 0.55 + 0.45 * Math.abs(Math.sin(t * (2 + Math.min(1, e.cpu / 100) * 6)));
+      roundRect(c, x, y, w, hh, cfs * 0.3, 'rgba(4,6,12,0.85)', col);
+      c.fillStyle = col; c.globalAlpha = pulse; c.fillRect(x + cfs * 0.25, y + hh - Math.max(1, k * 0.5), (w - cfs * 0.5) * Math.min(1, e.cpu / 100), Math.max(1, k * 0.5)); c.globalAlpha = 1;
+      c.fillStyle = '#ffffff'; c.fillText(txt, a.x * k, y + hh / 2);
+    }
+  }
 }
 
 /** Monospace rows of [text, colour] segments inside a wall screen (blocks drawn as bars). */
@@ -917,6 +988,7 @@ function drawIcon(id, cnv) {
       case 'recycle': A.propRecycleBin(x + 8, y, t, true, null); person(x - 6, y + 1, 'sweep'); break;
       case 'walk': A.setCtx(sc); sc.fillStyle = '#05070d'; sc.fillRect(2, 6, 12, 24); person(26, 30, 'walk'); break;
       case 'tag': person(x, y + 1, 'stand', { coat: A.COATS[2] }); break;
+      case 'rack': A.propServerRack(12, 46, t, { on: true, cpu: 60, hist: [20, 35, 30, 55, 70, 60, 80, 65, 50, 75, 90, 60], units: [{ color: PAL.amber, level: 0.9 }, { color: PAL.lime, level: 0.4 }], io: 0.3 }); break;
       case 'monitor': sc.fillStyle = '#5a6488'; sc.fillRect(3, 5, 34, 22); sc.fillStyle = '#03140c'; sc.fillRect(5, 7, 30, 18); sc.fillStyle = '#7dff9a'; [16, 22, 12, 26, 18].forEach((w, i) => sc.fillRect(7, 9 + i * 3, w, 1)); sc.fillStyle = '#ffe066'; sc.fillRect(7, 24, 2, 1); break;
       // the environment (lib/ambience.mjs)
       case 'env-ctx': A.propCoolantTank(12, 30, t, { level: 0.3, tone: 'ok' }, null); A.propCoolantTank(28, 30, t, { level: 0.9, tone: 'crit' }, null); sc.fillStyle = 'rgba(170,184,210,0.14)'; sc.fillRect(0, 22, 40, 10); break;
@@ -1130,6 +1202,10 @@ $('log-show').addEventListener('click', () => setLogHidden(false));
 window.addEventListener('keydown', (e) => {
   if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setLogHidden(!$('main').classList.contains('log-hidden'));
 });
+$('btop-btn').addEventListener('click', () => setBtop(!btopOn));
+window.addEventListener('keydown', (e) => {
+  if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setBtop(!btopOn);
+});
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
 $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
@@ -1137,7 +1213,8 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('guide').h
 
 try { if (localStorage.getItem('agentlab.logHidden') === '1') setLogHidden(true); } catch { /* ignore */ }
 restoreUi();
+try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch { /* ignore */ }
 resize();
 connect();
 requestAnimationFrame(frame);
-window.__agentLab = { get state() { return state; }, actors, get tier() { return tier; }, get camW() { return camW; }, get queued() { return lab.queued; }, get layout() { return L; } };
+window.__agentLab = { get state() { return state; }, actors, get tier() { return tier; }, get camW() { return camW; }, get queued() { return lab.queued; }, get layout() { return L; }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };
