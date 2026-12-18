@@ -16,6 +16,7 @@ export const I18N = {
     mail: { read: 'New message', ding: 'Ding!' },
     log: { hide: 'Hide ▶', show: '◀ Log', expandAll: 'Expand all', collapseAll: 'Collapse all', more: 'click to expand', less: '▲' },
     monitor: { agents: 'Agents:', working: 'working', idle: 'idle', total: 'total' },
+    groups: { working: 'working', waiting: 'waiting', done: 'done', queued: 'queued', more: 'more' },
     talk: { task: 'New task', taskAck: 'On it!', report: 'Report', reportAck: 'Thanks', chat: 'Message' },
     ev: {
       session: 'Lab opened', prompt: 'New instruction', agent_start: 'joined the lab', agent_stop: 'reported and left', stop: 'Turn done, coffee',
