@@ -15,10 +15,11 @@ import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
+import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
-const DEMO_SCENARIOS = ['default', 'swarm'];
+const DEMO_SCENARIOS = ['default', 'swarm', 'world'];
 
 export function parseArgs(argv) {
   const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false };
@@ -119,9 +120,60 @@ export function createLabServer(opts) {
     return out;
   }
 
+  // Cross-session messages + country names. Names come from agent-name / custom-title records
+  // (tail 64 KB per transcript, cached by mtime); the scanner reads only appended bytes of the
+  // main transcripts every sync(). Ids, names and tag attributes only, never message bodies.
+  const nameCache = createNameCache();
+  const scanner = createScanner();
+  const xseen = seenSet();
+  let tailProject = null;
+  const countryFile = (sid) => transcripts.get(sid) || (tailProject ? path.join(opts.projectsRoot, tailProject, sid + '.jsonl') : null);
+  function sessionNames() {
+    const m = new Map();
+    for (const sid of Object.keys(state.sessions)) {
+      const f = countryFile(sid);
+      const n = f && nameCache.get(f);
+      if (n) m.set(sid, n);
+    }
+    return m;
+  }
+  let xIndex = null; // built lazily once per publish() batch
+  function xmsgOf(raw, ev) {
+    let m = null;
+    if (raw.type === 'xmsg' && (raw._xto !== undefined || raw._xin)) m = raw;
+    else if (ev.type === 'tool_start' && ev.toolUseId) {
+      const to = typeof raw._xto === 'string' ? raw._xto : ev.talkKind === 'task' ? ev.talkTo : '';
+      if (to) m = { ts: ev.ts, sid: ev.sid, aid: ev.aid, type: 'xmsg', _xto: to, k: ev.toolUseId };
+    }
+    if (!m) return null;
+    if (!xIndex) xIndex = sessionIndex(state, sessionNames());
+    const x = resolveMarker(state, xIndex, { ...m, sid: ev.sid, aid: ev.aid, ts: ev.ts, k: String(m.k || '') });
+    if (!x || !xseen.add(x.k)) return null;
+    return sanitizeEvent(x);
+  }
+  function countryEvents(now = Date.now(), only = null) {
+    const out = [];
+    for (const s of Object.values(state.sessions)) {
+      if (only && s.id !== only) continue;
+      const f = countryFile(s.id);
+      if (!f) continue;
+      const c = countryOf(path.basename(path.dirname(f)), nameCache.get(f), s.label || '');
+      if (!s.country || s.country.name !== c.name || s.country.key !== c.key) out.push({ ts: now, sid: s.id, aid: 'main', type: 'country', name: c.name, key: c.key });
+    }
+    return out;
+  }
+
   function publish(events) {
     const out = [];
+    xIndex = null;
     for (const raw of events) {
+      if (raw && raw.type === 'xmsg' && (raw._xto !== undefined || raw._xin)) {
+        // unresolved marker from the parser / scanner: becomes an xmsg event or nothing
+        const base = sanitizeEvent({ ...raw, type: 'think' });
+        const x = base && xmsgOf(raw, base);
+        if (x) { applyEvent(state, x); out.push(x); }
+        continue;
+      }
       const ev = sanitizeEvent(raw);
       if (!ev) continue;
       if (raw && raw._paths) {
@@ -129,6 +181,11 @@ export function createLabServer(opts) {
         try { rs = repoEvents(ev, raw._paths); } catch { rs = []; }
         for (const r of rs) { const re = sanitizeEvent(r); if (re) { applyEvent(state, re); out.push(re); } }
       }
+      // a message to another session: its link goes in first (the reducer then keeps the
+      // tool call's own in-session link out, same key)
+      let x = null;
+      if (ev.type === 'tool_start' && (ev.talkKind || raw._xto)) { try { x = xmsgOf(raw, ev); } catch { x = null; } }
+      if (x) { applyEvent(state, x); out.push(x); }
       applyEvent(state, ev);
       out.push(ev);
     }
@@ -142,7 +199,14 @@ export function createLabServer(opts) {
   function hookUsage(sid, transcriptPath) {
     if (!transcriptPath) return;
     const now = Date.now();
-    if (!transcripts.has(sid)) { const rp = path.resolve(String(transcriptPath)); if (rp.toLowerCase().startsWith(path.resolve(opts.projectsRoot).toLowerCase())) transcripts.set(sid, rp); }
+    if (!transcripts.has(sid)) {
+      const rp = path.resolve(String(transcriptPath));
+      if (rp.toLowerCase().startsWith(path.resolve(opts.projectsRoot).toLowerCase())) {
+        transcripts.set(sid, rp);
+        const ce = countryEvents(now, sid);
+        if (ce.length) publish(ce);
+      }
+    }
     if (now - (usageThrottle.get(sid) || 0) < 4000) return;
     usageThrottle.set(sid, now);
     const root = path.resolve(opts.projectsRoot).toLowerCase();
@@ -245,7 +309,7 @@ export function createLabServer(opts) {
         }
         const evs = Array.isArray(j.events) ? j.events.slice(0, 20).filter((e) => e && typeof e === 'object') : [];
         // repo detection: the hook sends ≤3 absolute paths next to the events (never inside them)
-        for (const e of evs) delete e._paths;
+        for (const e of evs) { delete e._paths; if (typeof e._xto !== 'string' || e.type !== 'tool_start') delete e._xto; delete e._xin; }
         if (evs[0] && Array.isArray(j.paths)) evs[0]._paths = j.paths.slice(0, PATHS_MAX);
         publish(evs);
         if (evs[0] && evs[0].sid) { hookUsage(String(evs[0].sid), j.transcriptPath); learnRoot(String(evs[0].sid), j.ppid); }
@@ -311,6 +375,14 @@ export function createLabServer(opts) {
     }
     if (synced.size > 200) synced.clear();
     if (out.length) publish(out.sort((x, y) => x.ts - y.ts));
+    // country names (agent-name / custom-title can change) + messages appended since the last tick
+    let extra = [];
+    try {
+      extra = countryEvents(now);
+      const list = Object.keys(state.sessions).map((sid) => ({ sid, file: transcripts.get(sid) })).filter((x) => x.file);
+      extra = extra.concat(scanner.scan(list));
+    } catch { /* best effort */ }
+    if (extra.length) publish(extra);
     return out.length;
   }
 
@@ -361,11 +433,11 @@ export function createLabServer(opts) {
 
   const heartbeat = setInterval(() => { for (const r of clients) r.write(': hb\n\n'); }, 15000);
   const stoppers = [];
-  let tailer = null, tailProject = null;
+  let tailer = null;
   let resumeTail = null; // dev restart: where the previous server's tailer stopped
 
   return {
-    server, state, publish, modes, sweep, sync, backfill, transcripts, boot, sidRoot, sampler,
+    server, state, publish, modes, sweep, sync, backfill, transcripts, boot, sidRoot, sampler, scanner,
     sysActive: () => !!sysTimer,
     /** Dev mode: what the next server process needs to carry on (kept in the supervisor's memory). */
     handoff() {
@@ -390,6 +462,7 @@ export function createLabServer(opts) {
         resumeTail = { project: t.project, pos: t.pos };
       }
       state.sessions = h.state.sessions; state.feed = h.state.feed; state.seq = Number(h.state.seq) || 0;
+      state.links = Array.isArray(h.state.links) ? h.state.links : [];
       const root = path.resolve(opts.projectsRoot).toLowerCase();
       for (const [sid, p] of Array.isArray(h.transcripts) ? h.transcripts : []) {
         if (typeof sid === 'string' && typeof p === 'string' && path.resolve(p).toLowerCase().startsWith(root)) transcripts.set(sid, path.resolve(p));
@@ -459,7 +532,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm]] [--tail [project-folder]] [--projects-root dir] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
