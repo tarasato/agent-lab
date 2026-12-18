@@ -151,8 +151,8 @@ export function createLabServer(opts) {
       if (to) m = { ts: ev.ts, sid: ev.sid, aid: ev.aid, type: 'xmsg', _xto: to, k: ev.toolUseId };
     }
     if (!m) return null;
-    if (!xIndex) xIndex = sessionIndex(state, sessionNames());
-    const x = resolveMarker(state, xIndex, { ...m, sid: ev.sid, aid: ev.aid, ts: ev.ts, k: String(m.k || '') });
+    // lazily: a message to an agent of the sender's own session (most of them) needs no index
+    const x = resolveMarker(state, () => xIndex || (xIndex = sessionIndex(state, sessionNames())), { ...m, sid: ev.sid, aid: ev.aid, ts: ev.ts, k: String(m.k || '') });
     if (!x || !xseen.add(x.k)) return null;
     return sanitizeEvent(x);
   }
