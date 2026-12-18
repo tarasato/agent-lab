@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TIERS, MAX_TIER, SHRINK_AFTER_MS, buildLayout, capacity, tierFor, nextTier, laneOf, buildNav, route,
-  queueSpot, freeSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, placeLabel, benchBox, sofaBox,
+  queueSpot, freeSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, placeLabel, plaqueText, benchBox, sofaBox,
 } from '../lib/layout.mjs';
 
 // ---- the classic room (copied from public/app.js before the lab could grow)
@@ -229,4 +229,13 @@ test('placeLabel: free spot as is, a crowded one moves up a line or is skipped; 
     const a = out[i], b = out[j];
     assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'drawn labels never overlap');
   }
+});
+
+test('plaqueText: the done/total count survives a narrow plaque', () => {
+  const m = (s) => s.length * 10; // 10 px a character
+  assert.equal(plaqueText('IMPLEMENT', '3/12', m, 1000), 'IMPLEMENT · 3/12');
+  assert.equal(plaqueText('IMPLEMENT', '3/12', m, 110), 'IMPLE… 3/12');
+  assert.ok(m(plaqueText('IMPLEMENT', '3/12', m, 110)) <= 110);
+  assert.equal(plaqueText('IMPLEMENT', '0/12', m, 60), '0/12', 'no room for a label: just the count');
+  assert.equal(plaqueText('FIX', '0/6', m, 90), 'FIX · 0/6');
 });
