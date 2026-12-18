@@ -238,6 +238,7 @@ function devReload() {
     sessionStorage.setItem(UI_KEY, encodeUiState({
       focus: focusChoice, guide: !$('guide').hidden, closedGroups: [...closedGroups], expandedAgents: [...expandedAgents],
       showAllDone: [...showAllDone], expanded: [...expanded], allExpanded, scroll: document.querySelector('aside').scrollTop,
+      city: theme === 'city' ? city.view : null,
     }, t));
   } catch { /* private mode: reload anyway */ }
   location.reload();
@@ -253,6 +254,7 @@ function restoreUi() {
   ui.expanded.forEach((n) => expanded.add(n));
   allExpanded = ui.allExpanded;
   if (ui.guide) $('guide').hidden = false;
+  if (ui.city && theme === 'city') city.view = ui.city;
   if (ui.scroll) { const aside = document.querySelector('aside'); let n = 0; const go = () => { aside.scrollTop = ui.scroll; if (aside.scrollTop < ui.scroll && ++n < 20) setTimeout(go, 100); }; setTimeout(go, 100); }
 }
 

@@ -102,14 +102,41 @@ test('assetAction and reloadAllowed', () => {
 });
 
 test('UI state round trip keeps only UI choices and expires', () => {
-  const ui = { focus: 'sess-1', guide: true, closedGroups: ['g:Build'], expandedAgents: ['a1'], showAllDone: [''], expanded: [3, 7], allExpanded: false, scroll: 120 };
+  const ui = { focus: 'sess-1', guide: true, closedGroups: ['g:Build'], expandedAgents: ['a1'], showAllDone: [''], expanded: [3, 7], allExpanded: false, scroll: 120, city: { x: 40, y: -12.5, w: 480, mode: 'manual' } };
   const raw = encodeUiState(ui, 1000);
   assert.deepEqual(decodeUiState(raw, 2000), ui);
   assert.equal(decodeUiState(raw, 1000 + 31000), null, 'too old');
   assert.equal(decodeUiState('nope', 1000), null);
   assert.equal(decodeUiState(null, 1000), null);
   const bad = decodeUiState(JSON.stringify({ v: 1, at: 1000, focus: 5, closedGroups: [1, 'x'], expanded: ['1', 2], scroll: -4 }), 1000);
-  assert.deepEqual(bad, { focus: 'auto', guide: false, closedGroups: ['x'], expandedAgents: [], showAllDone: [], expanded: [2], allExpanded: false, scroll: 0 });
+  assert.deepEqual(bad, { focus: 'auto', guide: false, closedGroups: ['x'], expandedAgents: [], showAllDone: [], expanded: [2], allExpanded: false, scroll: 0, city: null });
+  // city camera: numbers only, sane sizes, unknown modes fall back to auto
+  const cv = (city) => decodeUiState(JSON.stringify({ v: 1, at: 1000, city }), 1000).city;
+  assert.equal(cv({ x: 1, y: 2, w: 0 }), null);
+  assert.equal(cv({ x: '1', y: 2, w: 300 }), null);
+  assert.equal(cv({ x: 1, y: 2, w: 1e9 }), null);
+  assert.deepEqual(cv({ x: 1, y: 2, w: 300, mode: 'follow' }), { x: 1, y: 2, w: 300, mode: 'auto' });
+});
+
+test('dev mode knows the City theme files: browser modules reload, lib/city.mjs restarts + reloads', () => {
+  assert.deepEqual(classifyChange('public/city.js'), { server: false, browser: 'js' });
+  assert.deepEqual(classifyChange('public/city-art.js'), { server: false, browser: 'js' });
+  assert.deepEqual(classifyChange('lib/city.mjs'), { server: true, browser: 'js' });
+  assert.ok(SHARED_LIB.has('lib/city.mjs'));
+  // the asset version (what tells open pages to reload) changes with the city files too
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-city-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'public')); fs.mkdirSync(path.join(tmp, 'lib'));
+    fs.writeFileSync(path.join(tmp, 'public', 'city.js'), 'a');
+    fs.writeFileSync(path.join(tmp, 'lib', 'city.mjs'), 'a');
+    const v0 = assetVersions(tmp);
+    fs.writeFileSync(path.join(tmp, 'public', 'city.js'), 'b');
+    const v1 = assetVersions(tmp);
+    assert.notEqual(v1.js, v0.js, 'public/city.js');
+    fs.writeFileSync(path.join(tmp, 'lib', 'city.mjs'), 'b');
+    assert.notEqual(assetVersions(tmp).js, v1.js, 'lib/city.mjs');
+    assert.equal(assetVersions(tmp).css, v0.css);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('keepStale: only a restarted, empty server keeps the last lab on screen', () => {

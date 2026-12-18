@@ -924,6 +924,9 @@ export function createCity(env) {
       if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W, 0.5, 0.5, aspect()));
       renderCard();
     },
+    /** Camera kept across a dev live reload (lib/live.mjs encodeUiState). */
+    get view() { return cam ? { x: cam.x, y: cam.y, w: cam.w, mode: mode === 'manual' ? 'manual' : 'auto' } : null; },
+    set view(v) { if (!v) return; cam = { x: v.x, y: v.y, w: v.w }; mode = v.mode === 'manual' ? 'manual' : 'auto'; },
     get debug() { return { city, actors, cam, mode, selected, followKey, hudBox }; },
   };
 }
