@@ -64,6 +64,7 @@ npm run tail       # read the latest project's transcripts (read-only), no hooks
 node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
 node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
 npm test           # unit tests (node:test)
+npm run dev        # for working on Agent Lab: auto restart + live reload (see Dev mode below)
 ```
 
 Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks.
@@ -102,6 +103,32 @@ The lab grows with the crew. Up to 8 researchers it is the classic room; with mo
 | ![wing reveal](docs/screens/desktop-wing-reveal.png) | ![door queue](docs/screens/desktop-door-queue.png) |
 | ![coffee on several sofas](docs/screens/desktop-coffee-big.png) | ![panel groups](docs/screens/desktop-panel-groups.png) |
 | ![back to the classic room](docs/screens/desktop-shrink.png) | ![phone](docs/screens/phone-swarm.png) |
+
+### Dev mode: auto restart + live reload
+
+For working on Agent Lab itself (e.g. an AI editing the lab while you watch):
+
+```bash
+npm run dev            # like npm start, plus auto restart + live reload
+npm run dev:demo       # the same with the demo (dev:swarm for the big workflow demo)
+npm run dev -- --port 6831 --tail   # any server option passes through
+```
+
+`scripts/dev.mjs` is a small supervisor (no dependencies, `fs.watch` + `child_process.fork`) that runs `server.mjs --dev` and watches the repo:
+
+| You save | What happens |
+|---|---|
+| `server.mjs`, `lib/**`, `hooks/**` | the server restarts; the lab state (sessions, agents, workflow phases / groups, the event log) is handed to the new server **in memory over IPC** — never written to disk — so open pages carry on where they were |
+| `public/*.css` | open pages swap the stylesheet in place (no reload) |
+| `public/**` (other), shared `lib/*.mjs` | open pages reload and keep the UI state: focused session, panel hidden / shown, guide open, collapsed phase groups, expanded rows, panel scroll |
+| tests, docs, `*.md`, editor temp / swap files | nothing |
+
+- Saves are debounced (150 ms quiet, at most 1 s) into one batch → one restart and/or one reload; pages also reload at most once per 2 s. A formatter or `git checkout` touching many files gives one reload, not a storm.
+- If the new server crashes (syntax error, port in use) the supervisor prints the error and waits for the next save — no restart loop. The last handed-over state is kept, so fixing the error brings the lab back as it was.
+- Ctrl+C stops both. If the supervisor dies, the server exits too (it does not hold the port).
+- Pure logic (change classification, debounce, crash policy, reload gating, UI-state encoding) lives in `lib/live.mjs` with tests in `test/live.test.mjs`.
+
+**Server restarts in every mode.** Each server process sends a `boot` id with its snapshot. When the page reconnects to a *restarted* server that came back empty (nothing to backfill from recent transcripts yet, or a dev crash), it does not blank the lab: it keeps the last known lab on screen, dimmed, with a *Rebuilding* pill and banner, until the new server has seen a session again (or 60 s pass). While the connection is down the lab shows *Reconnecting to the lab server…*. `npm start` itself is unchanged (no watching, no restarts); its snapshot only gains the `boot` field.
 
 ## Install the hooks (live view of every event)
 
@@ -166,6 +193,6 @@ test/                       unit tests
 
 ## ภาษาไทย (สรุป)
 
-Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · นักวิจัยของ workflow ที่จบแล้ว (มี `result` ใน journal / run จบ / transcript จบ) เดินออกเอง · restart server แล้วสร้าง sub-agent ที่ยังทำงานอยู่กลับมาจากไฟล์ · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
+Agent Lab แสดงการทำงานของ Claude Code เป็นห้องแล็บพิกเซลอาร์ตแบบสด: หัวหน้าแล็บ = เอเจนต์หลัก, นักวิจัย = sub-agent · รัน `npm start` (hook) / `npm run demo` (เดโม) / `npm run tail` (อ่าน transcript แบบอ่านอย่างเดียว) แล้วเปิด http://localhost:6767 · แก้โค้ดแล็บเอง: `npm run dev` (เซิร์ฟเวอร์รีสตาร์ตเอง + หน้าเว็บรีโหลดเอง โดยสถานะแล็บและ UI ไม่หาย) · นักวิจัยของ workflow ที่จบแล้ว (มี `result` ใน journal / run จบ / transcript จบ) เดินออกเอง · restart server แล้วสร้าง sub-agent ที่ยังทำงานอยู่กลับมาจากไฟล์ · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง ไม่แสดงเนื้อหาข้อความหรือความลับ
 
 License: MIT
