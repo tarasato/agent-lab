@@ -123,6 +123,13 @@ test('dev mode knows the City theme files: browser modules reload, lib/city.mjs 
   assert.deepEqual(classifyChange('public/city-art.js'), { server: false, browser: 'js' });
   assert.deepEqual(classifyChange('lib/city.mjs'), { server: true, browser: 'js' });
   assert.ok(SHARED_LIB.has('lib/city.mjs'));
+  // the world model is shared with the browser; repo detection, cross-session and the thought log are server-only
+  assert.deepEqual(classifyChange('lib/world.mjs'), { server: true, browser: 'js' });
+  assert.ok(SHARED_LIB.has('lib/world.mjs'));
+  for (const f of ['lib/repos.mjs', 'lib/xsession.mjs', 'lib/thoughts.mjs']) {
+    assert.deepEqual(classifyChange(f), { server: true, browser: null }, f);
+    assert.ok(!SHARED_LIB.has(f), f);
+  }
   // the asset version (what tells open pages to reload) changes with the city files too
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-city-'));
   try {

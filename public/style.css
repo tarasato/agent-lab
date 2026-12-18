@@ -118,7 +118,6 @@ canvas { touch-action: pan-x pan-y pinch-zoom; -webkit-user-select: none; user-s
 @media (max-width: 900px) {
   header { padding: 6px 10px; gap: 6px; }
   header p { display: none; }
-  #session { max-width: 150px; }
   .controls { gap: 6px; }
   main, main.log-hidden { display: block; overflow: hidden; }
   .stage { position: absolute; left: 0; right: 0; top: 0; height: var(--stage-h, 60%); padding: 6px; }
@@ -142,9 +141,6 @@ canvas { touch-action: pan-x pan-y pinch-zoom; -webkit-user-select: none; user-s
 /* server restart / lost connection: keep the last lab, dimmed, with a banner (never a blank lab) */
 .conn-banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); max-width: calc(100% - 20px); padding: 4px 12px; border-radius: 99px; background: rgba(8,11,24,.9); border: 1px solid rgba(255,194,71,.5); color: var(--amber); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s; }
-/* theme switch */
-.theme-btn { border-color: rgba(155,123,255,.6); color: #e0d6ff; }
-.theme-row { display: flex; gap: 8px; align-items: center; margin: 8px 0 2px; font-size: 12px; color: var(--dim); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 3px 12px; }
 .seg button.on { background: #2a2350; color: #fff; box-shadow: inset 0 -2px 0 #9b7bff; }
@@ -160,7 +156,7 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 .city-card .tools { margin-top: 4px; }
 .city-card .btns { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
 .city-card .dot { vertical-align: middle; }
-body.theme-city .canvas-wrap { box-shadow: 0 0 40px rgba(155,123,255,.12); border-color: #2a2350; }
+.canvas-wrap { box-shadow: 0 0 40px rgba(155,123,255,.12); border-color: #2a2350; }
 @media (max-width: 900px) {
   .city-card { font-size: 12px; padding: 6px 8px; width: min(280px, calc(100% - 16px)); }
 }

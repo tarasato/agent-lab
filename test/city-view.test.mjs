@@ -1,5 +1,6 @@
-// The stateful City renderer (public/city.js) driven in Node with a tiny fake DOM / canvas:
-// relayout invalidation, arrivals, the info card, drag-vs-click and what the overlay draws.
+// The stateful world renderer (public/city.js) driven in Node with a tiny fake DOM / canvas:
+// relayout invalidation, arrivals, the info card, drag-vs-click, what the overlay draws, and the
+// world of countries (one per session): repo districts, messengers, sleeping countries.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
@@ -48,40 +49,45 @@ globalThis.window = { devicePixelRatio: 1, addEventListener: (t, fn) => { (winHa
 globalThis.matchMedia = () => ({ matches: false });
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 
-const { createCity } = await import('../public/city.js');
+const { createWorld, MSG_MAX } = await import('../public/city.js');
 
 function harness({ w = 1280, h = 720 } = {}) {
   let clock = 1_000_000;
-  let session = null;
+  const state = { sessions: {}, links: [] };
   const view = fakeEl('canvas'); view.width = w; view.height = h;
   const wrap = fakeEl('div'); wrap.append(view);
   const intervals = [];
   const tips = [];
+  const acts = [];
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
-  const city = createCity({
-    view, T: I18N.en, labCtx: fakeCtx(), now: () => clock, idleAfter: 60000,
+  const city = createWorld({
+    view, T: I18N.en, now: () => clock, idleAfter: 60000,
     looks: () => ({ coat: '#336699', skin: '#ffddaa', hair: '#222222', phase: 0, hairStyle: 'short', goggles: null }),
-    getSession: () => session, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
-    showTip: (text, x, y) => tips.push({ text, x, y }),
+    getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
+    showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
   });
   globalThis.setInterval = realSetInterval;
   const [bar, card] = wrap.children.slice(1);
   city.setActive(true);
   return {
-    city, view, card, bar, tips,
-    set session(s) { session = s; }, get session() { return session; },
+    city, view, card, bar, tips, acts, state,
+    /** One session on the map (replaces all others). */
+    set session(s) { state.sessions = s ? { [s.id]: s } : {}; }, get session() { return Object.values(state.sessions)[0] || null; },
+    set sessions(list) { state.sessions = Object.fromEntries(list.map((s) => [s.id, s])); },
+    get clock() { return clock; },
     tick(ms = 16, n = 1) { for (let i = 0; i < n; i++) { clock += ms; city.frame(ms / 1000); } },
     advance(ms) { clock += ms; },
     interval() { for (const fn of intervals) fn(); },
+    screenOf(key, dy = -10) { const p = city.debug.toScreen(key); return { x: p.x, y: p.y + dy * (view.width / city.debug.cam.w) }; },
   };
 }
 
 const agent = (id, i, extra = {}) => ({ id, kind: 'researcher', agentType: '', phase: '', batch: '', label: '', status: 'working', startedAt: 1_000_000 - 60_000 + i, tools: {}, station: 'console', ...extra });
-const mkSession = (id, list) => {
+const mkSession = (id, list, extra = {}) => {
   const agents = { main: { id: 'main', kind: 'head', status: 'working', startedAt: 1, station: 'console', tools: {} } };
   for (const a of list) agents[a.id] = a;
-  return { id, agents, cwd: '/x', title: '' };
+  return { id, agents, cwd: '/x', title: '', startedAt: 1, lastAt: 1_000_000, ended: false, repos: {}, homeRepo: '', ...extra };
 };
 const live = (h) => Object.values(h.session.agents).filter((a) => a.kind !== 'head' && a.status !== 'done');
 
@@ -150,10 +156,7 @@ test('city view: a short tap selects, a drag pans without selecting', () => {
   const h = harness();
   h.session = mkSession('s1', [agent('a1', 1)]);
   h.tick(16, 120);
-  const { cam, actors } = h.city.debug;
-  const a = actors.get('s1/a1');
-  const k = h.view.width / cam.w;
-  const sx = (a.x - cam.x) * k, sy = (a.y - 10 - cam.y) * k;
+  const { x: sx, y: sy } = h.screenOf('s1/a1');
   const ev = (type, x, y) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
   ev('pointerdown', sx, sy); ev('pointermove', sx + 2, sy + 1); ev('pointerup', sx + 2, sy + 1);
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' }, 'tap selects the agent');
@@ -172,7 +175,7 @@ test('city view: the auto camera keeps a small team out from under the herald bo
     assert.ok(hudBox, 'the herald board was drawn');
     const k = w / cam.w;
     for (const a of actors.values()) {
-      const top = (a.y - 31 - cam.y) * k; // name tag
+      const top = h.screenOf(a.key, -31 - (a.head ? 6 : 0)).y; // name tag
       assert.ok(top - 8 >= hudBox.y + hudBox.h, `${a.key} name tag (y ${top.toFixed(0)}) is below the board (bottom ${(hudBox.y + hudBox.h).toFixed(0)}) at ${w}×${hh}`);
     }
   }
@@ -197,10 +200,7 @@ test('city view: a touch long-press shows the tooltip and does not select; a pin
   const h = harness();
   h.session = mkSession('s1', [agent('a1', 1, { label: 'impl:A1' })]);
   h.tick(16, 120);
-  const { cam, actors } = h.city.debug;
-  const a = actors.get('s1/a1');
-  const k = h.view.width / cam.w;
-  const sx = (a.x - cam.x) * k, sy = (a.y - 10 - cam.y) * k;
+  const { x: sx, y: sy } = h.screenOf('s1/a1');
   const timers = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
@@ -245,16 +245,143 @@ test('city view: a portrait phone stage (taller than wide) is filled, not letter
   const autoW = h.city.debug.cam.w;
   h.city.onKey({ key: '0' }); // overview: the whole city width fits, the view is as tall as the canvas
   const { cam, city } = h.city.debug;
-  assert.ok(cam.w >= city.w * 0.99, 'whole width in view');
+  assert.ok(cam.w >= city.land.w * 0.99, 'the whole island width in view');
   assert.ok(autoW < cam.w * 0.9, `the auto camera comes closer than the overview in portrait (${autoW.toFixed(0)} vs ${cam.w.toFixed(0)})`);
   // a tap still lands on the agent it is drawn at (world ↔ screen use the canvas' own shape)
   h.city.focusAgent('a1'); h.tick(16, 200);
-  const d = h.city.debug, a = d.actors.get('s1/a1');
-  const k = h.view.width / d.cam.w;
-  const sx = (a.x - d.cam.x) * k, sy = (a.y - 10 - d.cam.y) * k;
+  const { x: sx, y: sy } = h.screenOf('s1/a1');
   assert.ok(sy > 0 && sy < h.view.height, `followed agent is on screen (y ${sy.toFixed(0)} of ${h.view.height})`);
   h.city.onKey({ key: 'Escape' });
   const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: sx, clientY: sy });
   ev('pointerdown'); ev('pointerup');
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
+});
+
+// ------------------------------------------------------------ the world of countries
+
+test('world: 3 sessions are 3 countries, packed apart, each with its own crowd and name banner', () => {
+  const h = harness();
+  h.sessions = [
+    mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+    mkSession('s2', [agent('b1', 1), agent('b2', 2)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+    mkSession('s3', [agent('c1', 1)], { startedAt: 3, country: { name: 'Cinder', key: 'k3' } }),
+  ];
+  h.tick(16, 30);
+  const { world, countries, actors } = h.city.debug;
+  assert.equal(world.countries.length, 3);
+  assert.equal(countries.size, 3);
+  for (const id of ['s1/a1', 's2/b1', 's2/b2', 's3/c1', 's1/main', 's2/main', 's3/main']) assert.ok(actors.get(id), id);
+  const [a, b] = world.countries;
+  assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, 'countries do not overlap');
+  // overview: every country on screen, each named
+  h.city.onKey({ key: '0' });
+  texts.length = 0;
+  h.tick(16, 1);
+  for (const n of ['Aurora', 'Brimstone', 'Cinder']) assert.ok(texts.some((t) => t.s.startsWith(n)), `${n} banner`);
+  // tapping a banner flies there: the auto camera frames that country and the panel follows
+  const bn = h.city.debug.banners.find((x) => x.sid === 's2');
+  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: bn.x + 4, clientY: bn.y + 4 });
+  ev('pointerdown'); ev('pointerup');
+  assert.equal(h.city.debug.flySid, 's2');
+  assert.equal(h.city.focusSid, 's2');
+  h.tick(16, 200);
+  const cam = h.city.debug.cam, c2 = h.city.debug.world.bySid.s2;
+  const cx = cam.x + cam.w / 2;
+  assert.ok(cx > c2.x && cx < c2.x + c2.w, 'the camera flew to the tapped country');
+});
+
+test('world: an agent working in another repo walks to that repo district (home repo = the core)', () => {
+  const h = harness();
+  const repos = { home1: { name: 'app', branch: 'main', kind: 'repo', at: 1 }, lib2: { name: 'lib', branch: 'feat/x', kind: 'submodule', at: 2 } };
+  h.session = mkSession('s1', [agent('a1', 1, { station: 'computer', repo: 'lib2' }), agent('a2', 2, { station: 'computer', repo: 'home1' })], { repos, homeRepo: 'home1' });
+  h.tick(16, 30);
+  const { countries } = h.city.debug;
+  const K = countries.get('s1');
+  assert.equal(K.city.repoBlocks.length, 1, 'one district: the non-home repo');
+  const rb = K.city.repoBlocks[0];
+  assert.equal(rb.label, 'lib · feat/x');
+  const a1 = K.actors.get('s1/a1'), a2 = K.actors.get('s1/a2');
+  assert.ok(a1.destKey.startsWith('repo:lib2'), `a1 goes to its repo district (${a1.destKey})`);
+  assert.equal(a1.dest.district, rb.id);
+  assert.ok(a2.destKey.startsWith('forge'), `a2 (home repo) goes to the forge (${a2.destKey})`);
+  h.tick(16, 900);
+  assert.equal(a1.path.length, 0, 'arrived');
+  assert.ok(a1.x >= rb.x && a1.x <= rb.x + rb.w && a1.y >= rb.y + rb.h - 40, 'standing at the repo district');
+  // the district is labelled on screen
+  h.city.focusAgent('a1', 's1'); h.tick(16, 120);
+  texts.length = 0; h.tick(16, 1);
+  assert.ok(texts.some((t) => t.s.startsWith('lib · feat')), 'repo district sign drawn');
+});
+
+test('world: a link becomes a messenger (airship across the sea, a runner inside one country); at most MSG_MAX fly', () => {
+  const h = harness();
+  h.sessions = [mkSession('s1', [agent('a1', 1)], { startedAt: 1 }), mkSession('s2', [], { startedAt: 2 })];
+  h.tick(16, 20);
+  h.state.links = [{ k: 'x1', from: { sid: 's1', aid: 'a1' }, to: { sid: 's2', aid: 'main' }, kind: 'xsession', at: h.clock }];
+  h.tick(16, 2);
+  const ms = h.city.debug.messengers;
+  assert.equal(ms.length, 1);
+  assert.equal(ms[0].cross, true);
+  const { bySid } = h.city.debug.world;
+  assert.ok(ms[0].pts.some((p) => Math.abs(p.x - bySid.s1.harbour.x) < 1e-6 && Math.abs(p.y - bySid.s1.harbour.y) < 1e-6), 'via the sender harbour');
+  assert.ok(ms[0].pts.some((p) => Math.abs(p.x - bySid.s2.harbour.x) < 1e-6), 'and the target harbour');
+  const top = Math.min(...ms[0].pts.map((p) => p.y));
+  assert.ok(top < Math.min(bySid.s1.harbour.y, bySid.s2.harbour.y) - 30, 'the flight arcs up over the sea');
+  // same session: a walk
+  h.state.links.push({ k: 'x2', from: { sid: 's1', aid: 'a1' }, to: { sid: 's1', aid: 'main' }, kind: 'send', at: h.clock });
+  h.tick(16, 1);
+  assert.equal(h.city.debug.messengers.find((m) => m.k === 'x2').cross, false);
+  // a burst: only the newest MSG_MAX fly
+  for (let i = 0; i < 20; i++) h.state.links.push({ k: 'b' + i, from: { sid: 's1', aid: 'main' }, to: { sid: 's2', aid: 'main' }, kind: 'send', at: h.clock + i });
+  h.tick(16, 1);
+  assert.ok(h.city.debug.messengers.length <= MSG_MAX);
+  assert.ok(h.city.debug.messengers.some((m) => m.k === 'b19'), 'the newest is in flight');
+  // links older than the freshness window on first sight get no messenger
+  const h2 = harness();
+  h2.sessions = [mkSession('s1', [], { startedAt: 1 }), mkSession('s2', [], { startedAt: 2 })];
+  h2.state.links = [{ k: 'old', from: { sid: 's1', aid: 'main' }, to: { sid: 's2', aid: 'main' }, kind: 'send', at: h2.clock - 60_000 }];
+  h2.tick(16, 5);
+  assert.equal(h2.city.debug.messengers.length, 0);
+});
+
+test('world: a sleeping country rests (no paths, idle at home) and says Zzz', () => {
+  const h = harness();
+  const asleep = mkSession('z1', [agent('a1', 1, { status: 'idle', station: 'microscope' }), agent('a2', 2, { status: 'done' })], { ended: true, lastAt: 1 });
+  asleep.agents.main.status = 'idle';
+  h.session = asleep;
+  h.tick(16, 60);
+  const K = h.city.debug.countries.get('z1');
+  assert.equal(K.sleeping, true);
+  assert.ok(K.actors.size >= 2, 'the head and the idle agent are shown');
+  assert.ok(!K.actors.has('z1/a2'), 'done agents are not');
+  for (const a of K.actors.values()) assert.equal(a.path.length, 0, `${a.key} has no path`);
+  const a1 = K.actors.get('z1/a1');
+  assert.deepEqual({ x: a1.x, y: a1.y }, K.city.houses.a1.door, 'at home');
+  texts.length = 0; h.tick(16, 1);
+  assert.ok(texts.some((t) => /^z$/i.test(t.s)), 'Zzz over the citadel');
+  // waking up: work resumes and the crowd walks again
+  asleep.ended = false; asleep.lastAt = h.clock; asleep.agents.a1.status = 'working';
+  h.tick(16, 30);
+  assert.equal(K.sleeping, false);
+  assert.ok(K.actors.get('z1/a1').path.length > 0 || K.actors.get('z1/a1').destKey.startsWith('library'), 'walks to work');
+});
+
+test('world: tapping a landmark opens its card; its button asks the app for btop / the guide / the panel', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.tick(16, 60);
+  const K = h.city.debug.countries.get('s1');
+  const rack = K.city.landmarks.find((m) => m.id === 'rack');
+  h.city.debug.cam.x = 0; // make sure the plaza is on screen: overview
+  h.city.onKey({ key: '0' });
+  const { cam } = h.city.debug;
+  const k = h.view.width / cam.w;
+  const p = h.city.debug.worldOf('s1', { x: rack.x + rack.w / 2, y: rack.y + rack.h / 2 });
+  const sx = (p.x - cam.x) * k, sy = (p.y - cam.y) * k;
+  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: sx, clientY: sy });
+  ev('pointerdown'); ev('pointerup');
+  assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'landmark');
+  assert.ok(h.card.innerHTML.includes('data-act="lm"'));
+  h.card.fire('click', { target: { closest: () => ({ dataset: { act: 'lm' } }) } });
+  assert.deepEqual(h.acts, ['btop']);
 });

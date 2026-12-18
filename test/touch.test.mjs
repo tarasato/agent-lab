@@ -94,15 +94,15 @@ test('every keyboard shortcut has an on-screen control', () => {
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button,
-  // T → Theme button (and the Lab / City switch in the Guide), Escape → guide close
-  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'theme-btn', 'theme-pick', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
+  // Escape → guide close. There is one blended world: no theme switch (no T key, no theme button).
+  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'btop-btn', 'guide-close', 'tip']) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ['theme-btn', 'theme-pick', 'session']) assert.ok(!html.includes(`id="${id}"`), `${id} is gone`);
   assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
   assert.match(app, /e\.key === 'b' \|\| e\.key === 'B'/);
   assert.match(app, /e\.key === 'Escape'/);
-  assert.match(app, /e\.key === 't' \|\| e\.key === 'T'/);
-  assert.match(app, /\$\('theme-btn'\)\.addEventListener\('click'/);
+  assert.doesNotMatch(app, /agentlab\.theme|setTheme|[?&]theme=|get\('theme'\)/);
   const keys = [...app.matchAll(/e\.key === '([^']+)'/g)].map((m) => m[1].toLowerCase());
-  assert.deepEqual([...new Set(keys)].sort(), ['b', 'escape', 'l', 't'], 'a new shortcut needs a button too (then add it here)');
+  assert.deepEqual([...new Set(keys)].sort(), ['b', 'escape', 'l'], 'a new shortcut needs a button too (then add it here)');
 });
 
 test('every City shortcut has an on-screen control (toolbar or info card)', () => {
