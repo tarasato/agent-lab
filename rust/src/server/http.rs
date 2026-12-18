@@ -223,7 +223,10 @@ pub async fn handle(
         let Ok(j) = serde_json::from_str::<serde_json::Value>(&text) else {
             return Ok(simple(StatusCode::BAD_REQUEST, ""));
         };
-        lab.send(if pathname == "/statusline" { Cmd::Statusline(j) } else { Cmd::Hook(j) });
+        // Node publishes before it answers: wait until the actor has applied the post, so whatever
+        // the client does after the 204 (another post, a virtual-clock advance) comes after it.
+        let statusline = pathname == "/statusline";
+        lab.with(move |l| if statusline { l.on_statusline(j) } else { l.on_hook(j) }).await;
         return Ok(simple(StatusCode::NO_CONTENT, ""));
     }
 
