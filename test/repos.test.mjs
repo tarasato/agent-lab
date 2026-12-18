@@ -183,6 +183,36 @@ test('server: hook paths → repo events (home first, agent repo), throttled per
   }
 });
 
+test('server: a call with no path of its own (cwd only) does not walk the agent out of its repo', async () => {
+  const root = fixture();
+  let t = 5_000_000;
+  const lab = createLabServer({ port: 0, projectsRoot: root, sysmon: false, backfill: false, now: () => t, repoResolver: createRepoResolver({ now: () => t }) });
+  const main = path.join(root, 'main');
+  const sub = key(path.join(root, 'main/x'));
+  const ev = (ts, aid, tool) => ({ ts, sid: 'S1', aid, type: 'tool_start', tool, toolUseId: 'tu' + ts });
+  try {
+    lab.publish([{ ...ev(1, 'main', 'Read'), _paths: [main] }]);
+    // first call of a sub-agent with no path: the cwd places it
+    t += 600; lab.publish([{ ...ev(2, 'a1', 'TodoWrite'), _paths: [main] }]);
+    assert.equal(lab.state.sessions.S1.agents.a1.repo, key(main));
+    t += 600; lab.publish([{ ...ev(3, 'a1', 'Edit'), _paths: [path.join(root, 'main/x/lib/b.js'), main] }]);
+    assert.equal(lab.state.sessions.S1.agents.a1.repo, sub);
+    // relative Bash / TodoWrite / SendMessage: only the cwd — the agent stays in the submodule
+    for (const [i, tool] of [[4, 'Bash'], [5, 'TodoWrite'], [6, 'SendMessage']]) {
+      t += 600; lab.publish([{ ...ev(i, 'a1', tool), _paths: [main] }]);
+      assert.equal(lab.state.sessions.S1.agents.a1.repo, sub, tool);
+    }
+    // the head too; its home stays the cwd
+    t += 600; lab.publish([{ ...ev(7, 'main', 'Edit'), _paths: [path.join(root, 'main/x/lib/b.js'), main] }]);
+    t += 600; lab.publish([{ ...ev(8, 'main', 'Bash'), _paths: [main] }]);
+    assert.equal(lab.state.sessions.S1.agents.main.repo, sub);
+    assert.equal(lab.state.sessions.S1.homeRepo, key(main));
+    // an explicit path in the home repo brings it back
+    t += 600; lab.publish([{ ...ev(9, 'a1', 'Read'), _paths: [path.join(root, 'main/src/deep/a.js'), main] }]);
+    assert.equal(lab.state.sessions.S1.agents.a1.repo, key(main));
+  } finally { await lab.close(); }
+});
+
 test('hook script sends ≤3 absolute paths in the POST body, not in the events', async () => {
   const http = await import('node:http');
   const { spawn } = await import('node:child_process');
