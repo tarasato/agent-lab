@@ -95,7 +95,8 @@ export function createCity(env) {
 
   function newActor(key, ag, head, p) {
     const lk = head ? { ...looks('head'), coat: A.PAL.coat, hair: '#d8d8e0', skin: A.SKINS[1] } : looks(key);
-    return { key, aid: ag.id, head, x: p.x, y: p.y, path: [], agent: ag, shown: effectiveStation(ag), shownAt: now(), mode: 'live', alpha: 1, ...lk, phase: lk.phase, destKey: null, dest: null, spot: null };
+    const lane = head ? 0 : ((A.hash(key) % 5) - 2) * 2; // own side of the road: a crowd does not walk in single file
+    return { key, aid: ag.id, head, lane, x: p.x, y: p.y, path: [], agent: ag, shown: effectiveStation(ag), shownAt: now(), mode: 'live', alpha: 1, ...lk, phase: lk.phase, destKey: null, dest: null, spot: null };
   }
 
   function releaseSpot(a) {
@@ -194,7 +195,7 @@ export function createCity(env) {
       if (!d) continue;
       const moved = a.dest && d.key === a.destKey && Math.hypot(d.x - a.dest.x, d.y - a.dest.y) > 12;
       if (d.key !== a.destKey || moved) {
-        a.path = C.findPath(city.grid, a, d); a.destKey = d.key; a.routedAt = nowS;
+        a.path = walkTo(a, d); a.destKey = d.key; a.routedAt = nowS;
       }
       a.dest = d;
     }
@@ -219,10 +220,13 @@ export function createCity(env) {
     };
   }
 
+  /** A* path with the agent's lane offset on the waypoints (the last point is exact). */
+  const walkTo = (a, to) => C.findPath(city.grid, a, to).map((p, i, arr) => (i < arr.length - 1 && a.lane ? { x: p.x + a.lane, y: p.y + a.lane / 2 } : p));
+
   function leave(act, walk) {
     releaseSpot(act);
     act.mode = 'leave'; act.destKey = 'leave'; act.dest = { key: 'leave', ...city.portal, face: 'front' };
-    if (walk) act.path = C.findPath(city.grid, act, city.portal);
+    if (walk) act.path = walkTo(act, city.portal);
     else { act.path = []; act.x = city.portal.x; act.y = city.portal.y; }
   }
 
@@ -255,16 +259,23 @@ export function createCity(env) {
       pts.push({ x: a.x, y: a.y - 14 });
       if (a.dest) pts.push({ x: a.dest.x, y: a.dest.y - 14 });
     }
-    // the whole core is always in the picture, and every quarter with someone still at work
+    // a small team: frame the action (closer, the citadel stays in the picture);
+    // a crowd: the whole core plus every quarter with someone still at work
     const L = city.land;
-    pts.push({ x: L.x - 8, y: L.y - 8 }, { x: L.x + C.CORE_W + 8, y: L.y + C.CORE_H + 8 });
-    const s = getSession();
-    for (const q of city.quarters) {
-      const live = q.streets.some((st) => st.houses.some((h) => s && s.agents[h.aid] && s.agents[h.aid].status !== 'done'));
-      if (live) pts.push({ x: q.x, y: q.y }, { x: q.x + q.w + 8, y: q.y + q.h });
+    let crowd = 0; for (const a of actors.values()) if (!a.head && a.mode !== 'gone') crowd++;
+    if (crowd > 8) {
+      pts.push({ x: L.x - 8, y: L.y - 8 }, { x: L.x + C.CORE_W + 8, y: L.y + C.CORE_H + 8 });
+      const s = getSession();
+      for (const q of city.quarters) {
+        const live = q.streets.some((st) => st.houses.some((h) => s && s.agents[h.aid] && s.agents[h.aid].status !== 'done'));
+        if (live) pts.push({ x: q.x, y: q.y }, { x: q.x + q.w + 8, y: q.y + q.h });
+      }
+    } else {
+      const c = city.byId.citadel;
+      pts.push({ x: c.x + c.w / 2, y: c.y }, { x: c.x + c.w / 2, y: c.y + c.h });
     }
-    const bb = C.boundsOf(pts, 24);
-    return clamp(C.camFit(bb, { pad: 0, minW: 380, maxW: maxW() }));
+    const bb = C.boundsOf(pts, crowd > 8 ? 24 : 56);
+    return clamp(C.camFit(bb, { pad: 0, minW: crowd > 8 ? 380 : 440, maxW: maxW() }));
   }
 
   function updateCam(dt) {
