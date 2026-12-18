@@ -114,6 +114,7 @@ function looks(key) {
   const h = A.hash(key);
   return {
     coat: A.COATS[h % A.COATS.length], skin: A.SKINS[(h >> 3) % A.SKINS.length], hair: A.HAIRS[(h >> 6) % A.HAIRS.length], phase: (h % 100) / 10,
+    hairStyle: A.HAIR_STYLES[(h >> 9) % A.HAIR_STYLES.length], goggles: (h >> 12) % 3 === 0 ? 'up' : null,
   };
 }
 
@@ -305,7 +306,7 @@ function draw() {
   A.drawRoom(t, { doorOpen, bars, activity: bars.some((b) => b.level === 1) ? 1 : 0 });
 
   // counters + shared stations
-  A.drawCounter(32, 152); A.drawCounter(238, 330);
+  A.drawCounter(32, 152, t); A.drawCounter(238, 330, t);
   const headSt = head && !head.walking ? head.shown : null;
   const headRes = head && head.agent ? head.agent.result : null;
   A.propCoffeeMachine(44, A.COUNTER_Y + 2, t, headSt === 'coffee', fx);
@@ -322,7 +323,7 @@ function draw() {
   items.push({ y: LOUNGE.y + 0.5, draw: () => A.drawLoungeFront(LOUNGE.x, LOUNGE.y, t, fx) });
   SLOTS.forEach((s, i) => {
     const occ = researchers.find((a) => a.slot === i && a.mode === 'work' && a.seat === undefined && !a.path.length);
-    items.push({ y: s.y + 0.5, draw: () => { A.drawBench(s.x, s.y, i % 2); if (occ) drawBenchProp(occ, s, t, nowMs); } });
+    items.push({ y: s.y + 0.5, draw: () => { A.drawBench(s.x, s.y, i % 2, i); if (occ) drawBenchProp(occ, s, t, nowMs); } });
   });
   for (const a of actors.values()) items.push({ y: a.y, draw: () => drawActor(a, t) });
   items.sort((p, q) => p.y - q.y);
@@ -373,7 +374,7 @@ function poseFor(a) {
 function drawActor(a, t) {
   const pose = poseFor(a);
   const face = a.walking || a.meeting || pose === 'sit' ? 'front' : a.head ? (a.face || 'front') : 'front';
-  A.drawPerson(a.x, a.y, { t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.coat, skin: a.skin, hair: a.hair, head: a.head, clipboard: !a.head && a.clip, alpha: a.alpha ?? 1, phase: a.phase });
+  A.drawPerson(a.x, a.y, { t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.coat, skin: a.skin, hair: a.hair, head: a.head, hairStyle: a.head ? 'silver' : a.hairStyle, goggles: a.head ? (pose === 'sit' || pose === 'sip' || pose === 'read' ? 'up' : 'eyes') : a.goggles, clipboard: !a.head && a.clip, alpha: a.alpha ?? 1, phase: a.phase });
   if (pose === 'sit' && Math.random() < 0.03) fx.spawn('steam', a.x + 2, a.y - 23, {});
 }
 
@@ -494,7 +495,7 @@ function drawOverlay(t, nowMs) {
   for (const a of actors.values()) {
     const ag = a.agent; if (!ag) continue;
     const sit = isSitting(a) ? 4 : 0;
-    const x = a.x * k; const topY = (a.y - 25 - sit) * k;
+    const x = a.x * k; const topY = (a.y - 29 - sit) * k;
     // name tag
     const name = a.head ? T.head : (names[ag.id] || ag.label || T.researcher);
     c.font = font(fs, 700);
