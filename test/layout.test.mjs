@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TIERS, MAX_TIER, SHRINK_AFTER_MS, buildLayout, capacity, tierFor, nextTier, laneOf, buildNav, route,
-  queueSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, benchBox, sofaBox,
+  queueSpot, freeSpot, releaseFromQueue, cameraAt, labelPolicy, assignSlot, benchBox, sofaBox,
 } from '../lib/layout.mjs';
 
 // ---- the classic room (copied from public/app.js before the lab could grow)
@@ -138,6 +138,14 @@ test('queueSpot: distinct spots, never left of minX', () => {
   }
   assert.equal(seen.size, 31);
   assert.deepEqual([queueSpot({ x: 152, y: 112 }, 0), queueSpot({ x: 152, y: 112 }, 1)], [{ x: 152, y: 112 }, { x: 139, y: 112 }]);
+});
+
+test('freeSpot: a visitor takes the first free place, not the count of people meeting', () => {
+  assert.equal(freeSpot([]), 0);
+  assert.equal(freeSpot([0, 1, 2]), 3);
+  // A (0) finished, B (1) and C (2) still there: the next visitor gets 0, not 2 (C's spot)
+  assert.equal(freeSpot([1, 2]), 0);
+  assert.equal(freeSpot(new Set([0, 2])), 1);
 });
 
 test('releaseFromQueue: one per gap, first in first out', () => {
