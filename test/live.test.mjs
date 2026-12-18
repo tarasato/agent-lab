@@ -17,6 +17,10 @@ test('classifyChange: server files restart, browser files reload, the rest is ig
   assert.deepEqual(classifyChange('public/app.js'), { server: false, browser: 'js' });
   assert.deepEqual(classifyChange('public/style.css'), { server: false, browser: 'css' });
   assert.deepEqual(classifyChange('lib\\layout.mjs'), { server: true, browser: 'js' }, 'windows separators');
+  assert.deepEqual(classifyChange('rust/src/x.rs'), { server: true, browser: null }, 'the Rust server: rebuild + restart');
+  assert.deepEqual(classifyChange('rust\\src\\server\\lab.rs'), { server: true, browser: null });
+  assert.equal(classifyChange('rust/target/release/agent-lab'), null, 'build output');
+  assert.equal(classifyChange('rust/src/.lab.rs.swp'), null);
   for (const p of ['', 'README.md', 'package.json', 'test/live.test.mjs', 'docs/screens/a.png', 'public/.app.js.swp', 'public/app.js~', 'lib/4913', '.git/index', 'public/app.js.tmp', 'node_modules/x/index.js']) {
     assert.equal(classifyChange(p), null, p);
   }

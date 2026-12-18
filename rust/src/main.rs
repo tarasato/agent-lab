@@ -2,9 +2,15 @@
 
 use agent_lab::cli;
 use agent_lab::clock::{Clock, RealClock, SharedClock, VirtualClock};
+use agent_lab::dev::{self, IpcReceiver, IpcSender};
+use agent_lab::server::lab::{Cmd, LabHandle};
 use agent_lab::server::{http, lab};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::{mpsc, Mutex};
+
+type SharedSender = Arc<Mutex<IpcSender>>;
 
 #[tokio::main]
 async fn main() {
@@ -34,6 +40,9 @@ async fn main() {
         Arc::new(RealClock)
     };
 
+    // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
+    let ipc = if opts.dev { dev::Ipc::from_env().map(dev::Ipc::split) } else { None };
+
     let lab_opts = lab::LabOpts {
         root: root.clone(),
         projects_root: opts.projects_root.clone(),
@@ -48,20 +57,42 @@ async fn main() {
         sys_root: opts.sys_root.clone().unwrap_or_else(|| "/sys".into()),
         sysmon: true,
     };
-    let the_lab = lab::Lab::new(lab_opts, clock);
+    let mut the_lab = lab::Lab::new(lab_opts, clock.clone());
+    let (change_tx, change_rx) = mpsc::unbounded_channel::<()>();
+    if ipc.is_some() {
+        the_lab.on_change = Some(Box::new(move || {
+            let _ = change_tx.send(());
+        }));
+    }
     let modes = the_lab.modes.clone();
     let handle = the_lab.spawn();
-    // TODO(cli-dev): dev IPC (hello → restore, throttled handoff, assets, EOF → exit 0).
+
+    let (ipc_tx, restored_tail) = match ipc {
+        Some((tx, rx)) => {
+            let (tx, t) = dev_ipc(tx, rx, &handle, &clock, change_rx, opts.quiet).await;
+            (Some(tx), t)
+        }
+        None => (None, None),
+    };
 
     let http_opts = http::HttpOpts { root, lan: opts.lan, port: opts.port };
     if let Err(e) = http::serve(handle.clone(), http_opts).await {
-        eprintln!("{e}");
+        eprintln!("{}", cli::listen_error(&e, opts.lan, opts.port));
+        std::process::exit(1);
+    }
+    // startSources() throws this before starting anything when --tail has no project to follow.
+    if opts.tail
+        && opts.project.is_none()
+        && restored_tail.is_none()
+        && agent_lab::transcript::latest_project(&opts.projects_root).is_none()
+    {
+        eprintln!("{}", cli::no_project_message(&opts.projects_root));
         std::process::exit(1);
     }
     let project = match handle.start_sources().await {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", if e.is_empty() { cli::no_project_message(&opts.projects_root) } else { e });
             std::process::exit(1);
         }
     };
@@ -72,9 +103,86 @@ async fn main() {
         }
     }
     wait_for_signal().await;
-    // TODO(cli-dev): in dev, send the final handoff before closing.
+    if let Some(tx) = ipc_tx {
+        // Holding the lock until exit: no throttled handoff can start after (or interleave with) this one.
+        let mut tx = tx.lock().await;
+        send_handoff(&mut tx, &handle).await;
+        handle.close().await;
+        std::process::exit(0);
+    }
     handle.close().await;
     std::process::exit(0);
+}
+
+/// hello → restore (at most 1.5 s on the lab clock), then the background halves of the protocol:
+/// the throttled handoff after changes, `assets` → AssetsChanged, channel EOF → exit 0.
+async fn dev_ipc(
+    mut tx: IpcSender,
+    mut rx: IpcReceiver,
+    handle: &LabHandle,
+    clock: &SharedClock,
+    mut changes: mpsc::UnboundedReceiver<()>,
+    quiet: bool,
+) -> (SharedSender, Option<String>) {
+    let _ = tx.send(&serde_json::json!({ "type": "hello" })).await;
+    let wait_restore = async {
+        loop {
+            match rx.recv().await {
+                None => std::process::exit(0), // supervisor gone: do not linger
+                Some(m) if m.get("type").and_then(Value::as_str) == Some("restore") => {
+                    return m.get("handoff").cloned().unwrap_or(Value::Null);
+                }
+                Some(_) => {}
+            }
+        }
+    };
+    let h = tokio::select! {
+        h = wait_restore => h,
+        _ = clock.sleep(dev::RESTORE_WAIT_MS as f64) => Value::Null,
+    };
+    let mut restored_tail = None;
+    if let Some(h) = dev::handoff_from_value(&h) {
+        let tail = h.tail.as_ref().map(|t| t.project.clone());
+        let ok = handle.restore(h).await;
+        if ok {
+            restored_tail = tail;
+        }
+        if ok && !quiet {
+            let n =
+                handle.hello().await.and_then(|h| h.state.get("sessions").and_then(Value::as_object).map(|o| o.len()));
+            println!("[dev] restored {} session(s) from the previous server", n.unwrap_or(0));
+        }
+    }
+
+    let h2 = handle.clone();
+    tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            if m.get("type").and_then(Value::as_str) == Some("assets") {
+                h2.send(Cmd::AssetsChanged);
+            }
+        }
+        std::process::exit(0); // supervisor gone: do not linger on the port
+    });
+
+    let tx: SharedSender = Arc::new(Mutex::new(tx));
+    let (tx2, h3, clock) = (tx.clone(), handle.clone(), clock.clone());
+    tokio::spawn(async move {
+        // onChange: the first change arms a 2 s timer; changes until it fires ride along.
+        while changes.recv().await.is_some() {
+            clock.sleep(dev::HANDOFF_THROTTLE_MS as f64).await;
+            while changes.try_recv().is_ok() {}
+            let mut tx = tx2.lock().await;
+            send_handoff(&mut tx, &h3).await;
+        }
+    });
+    (tx, restored_tail)
+}
+
+/// `process.send({type:'handoff', handoff: lab.handoff()})`; errors are ignored like Node's try/catch.
+async fn send_handoff(tx: &mut IpcSender, handle: &LabHandle) {
+    if let Some(h) = handle.handoff().await {
+        let _ = tx.send_raw(&dev::handoff_message(&h)).await;
+    }
 }
 
 async fn wait_for_signal() {

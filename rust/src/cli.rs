@@ -30,16 +30,59 @@ pub struct Opts {
     pub agent_idle_ms: Option<f64>,
 }
 
-/// `Number(process.env.AGENT_LAB_PORT) || 6767`.
+/// `Number(s)` for a CLI / env string: trims, empty → 0, 0x / 0o / 0b prefixes, NaN when invalid.
+pub fn js_number_arg(s: &str) -> f64 {
+    let t = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if t.is_empty() {
+        return 0.0;
+    }
+    for (pre, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(d) = t.strip_prefix(pre) {
+            return u64::from_str_radix(d, radix).map(|v| v as f64).unwrap_or(f64::NAN);
+        }
+    }
+    match t {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // Rust also accepts "inf" / "nan" / "infinity"; JS does not.
+    if t.bytes().any(|b| b.is_ascii_alphabetic() && b != b'e' && b != b'E') {
+        return f64::NAN;
+    }
+    t.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `server.listen(port)`'s check: an integer in 0..=65535, else Node's ERR_SOCKET_BAD_PORT message.
+pub fn check_port(n: f64) -> Result<u16, String> {
+    if n.is_finite() && n.fract() == 0.0 && (0.0..=65535.0).contains(&n) {
+        Ok(n as u16)
+    } else {
+        Err(format!("options.port should be >= 0 and < 65536. Received type number ({}).", crate::js::js_number(n)))
+    }
+}
+
+/// `Number(process.env.AGENT_LAB_PORT) || 6767` (as a number; listen() checks it later).
+pub fn env_port_num(v: Option<&str>) -> f64 {
+    let n = v.map(js_number_arg).unwrap_or(f64::NAN);
+    if n.is_nan() || n == 0.0 {
+        DEFAULT_PORT as f64
+    } else {
+        n
+    }
+}
+
+/// `Number(process.env.AGENT_LAB_PORT) || 6767`, 6767 when it is not a valid port.
 pub fn env_port(v: Option<&str>) -> u16 {
-    v.and_then(|s| s.trim().parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(DEFAULT_PORT)
+    check_port(env_port_num(v)).unwrap_or(DEFAULT_PORT)
 }
 
 /// `parseArgs(argv)`. `port_env` = $AGENT_LAB_PORT, `projects_root` = default projects root.
-/// Err for a --port value Node would fail to listen on.
+/// Err for a port Node would fail to listen on (not with --help: Node prints the usage first).
 pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBuf) -> Result<Opts, String> {
+    let mut port = env_port_num(port_env);
     let mut o = Opts {
-        port: env_port(port_env),
+        port: DEFAULT_PORT,
         lan: false,
         demo: None,
         tail: false,
@@ -63,10 +106,8 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
     while i < argv.len() {
         let a = argv[i].as_str();
         match a {
-            "--port" => {
-                let v = next(&mut i).unwrap_or_default();
-                o.port = v.trim().parse::<u16>().map_err(|_| format!("invalid --port value: {v:?}"))?;
-            }
+            // Number(undefined) = NaN
+            "--port" => port = next(&mut i).map(|v| js_number_arg(&v)).unwrap_or(f64::NAN),
             "--lan" => o.lan = true,
             "--demo" => {
                 o.demo = Some("default".into());
@@ -100,7 +141,29 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
         }
         i += 1;
     }
+    match check_port(port) {
+        Ok(p) => o.port = p,
+        Err(e) if !o.help => return Err(e),
+        Err(_) => {}
+    }
     Ok(o)
+}
+
+/// `listen()`'s error message as Node prints it (`listen EADDRINUSE: address already in use 127.0.0.1:6767`).
+pub fn listen_error(e: &std::io::Error, lan: bool, port: u16) -> String {
+    let host = if lan { "0.0.0.0" } else { "127.0.0.1" };
+    let (code, text) = match e.kind() {
+        std::io::ErrorKind::AddrInUse => ("EADDRINUSE", "address already in use"),
+        std::io::ErrorKind::PermissionDenied => ("EACCES", "permission denied"),
+        std::io::ErrorKind::AddrNotAvailable => ("EADDRNOTAVAIL", "address not available"),
+        _ => return e.to_string(),
+    };
+    format!("listen {code}: {text} {host}:{port}")
+}
+
+/// What main prints (and exits 1 with) when --tail finds no project.
+pub fn no_project_message(projects_root: &Path) -> String {
+    format!("no Claude Code project transcripts found under {}", projects_root.display())
 }
 
 /// Does `dir` look like the repo root (public/index.html + lib/state.mjs)?
@@ -140,8 +203,72 @@ pub fn lan_lines(port: u16, addrs: &[String]) -> [String; 2] {
     ]
 }
 
-/// Non-internal IPv4 addresses (`os.networkInterfaces()`). TODO(cli-dev): getifaddrs on unix.
+/// Non-internal IPv4 addresses, in `Object.values(os.networkInterfaces())` order: libuv walks
+/// getifaddrs (skipping interfaces that are not up + running, or have no address), Node groups the
+/// entries by interface name (first appearance; array-index-like names first, as JS objects do).
 pub fn lan_addresses() -> Vec<String> {
+    let mut groups: crate::js::JsMap<Vec<String>> = crate::js::JsMap::new();
+    for (name, addr) in ipv4_interfaces() {
+        if !groups.contains_key(&name) {
+            groups.insert(name.clone(), Vec::new());
+        }
+        if let Some(a) = addr {
+            if let Some(g) = groups.get_mut(&name) {
+                g.push(a);
+            }
+        }
+    }
+    groups.values().flatten().cloned().collect()
+}
+
+/// (interface name, Some(non-internal IPv4) | None for any other entry libuv keeps), getifaddrs order.
+#[cfg(unix)]
+fn ipv4_interfaces() -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list we only read and then free once.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return out;
+    }
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: `cur` is a node of the list returned by getifaddrs (freed below, after the walk).
+        let ent = unsafe { &*cur };
+        cur = ent.ifa_next;
+        let flags = ent.ifa_flags as libc::c_int;
+        let up = flags & libc::IFF_UP != 0 && flags & libc::IFF_RUNNING != 0;
+        if !up || ent.ifa_addr.is_null() || ent.ifa_name.is_null() {
+            continue;
+        }
+        // SAFETY: non-null sockaddr from getifaddrs.
+        let family = unsafe { (*ent.ifa_addr).sa_family } as libc::c_int;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if family == libc::AF_PACKET {
+            continue;
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        if family == libc::AF_LINK {
+            continue;
+        }
+        // SAFETY: ifa_name is a NUL-terminated C string.
+        let name = unsafe { std::ffi::CStr::from_ptr(ent.ifa_name) }.to_string_lossy().into_owned();
+        let internal = flags & libc::IFF_LOOPBACK != 0;
+        let addr = if family == libc::AF_INET && !internal {
+            // SAFETY: AF_INET entries carry a sockaddr_in.
+            let sin = unsafe { &*(ent.ifa_addr as *const libc::sockaddr_in) };
+            Some(std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string())
+        } else {
+            None
+        };
+        out.push((name, addr));
+    }
+    // SAFETY: `head` came from a successful getifaddrs.
+    unsafe { libc::freeifaddrs(head) };
+    out
+}
+
+#[cfg(not(unix))]
+fn ipv4_interfaces() -> Vec<(String, Option<String>)> {
     Vec::new()
 }
 
@@ -169,11 +296,61 @@ mod tests {
     }
 
     #[test]
+    fn port_numbers_like_node() {
+        assert_eq!(js_number_arg(" 6870 "), 6870.0);
+        assert_eq!(js_number_arg(""), 0.0);
+        assert_eq!(js_number_arg("0x1A"), 26.0);
+        assert_eq!(js_number_arg("1e3"), 1000.0);
+        assert!(js_number_arg("inf").is_nan());
+        assert!(js_number_arg("12abc").is_nan());
+        assert_eq!(p(&["--port", "0"]).port, 0);
+        let bad = |a: &[&str]| parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None, "/r".into());
+        assert_eq!(
+            bad(&["--port"]).unwrap_err(),
+            "options.port should be >= 0 and < 65536. Received type number (NaN)."
+        );
+        assert!(bad(&["--port", "70000"]).is_err());
+        assert!(bad(&["--port", "1.5"]).is_err());
+        assert!(bad(&["--port", "x", "--help"]).unwrap().help, "-h wins over a bad port, as in Node");
+        assert_eq!(env_port(Some("0")), 6767);
+        assert_eq!(env_port(Some("")), 6767);
+        assert_eq!(env_port(Some("70000")), 6767);
+    }
+
+    #[test]
     fn banner_text() {
         let m = vec!["hooks".to_string(), "tail".to_string()];
         assert_eq!(
             banner(6767, &m, Some("X")),
             "Agent Lab running: http://localhost:6767  (mode: hooks + tail, project X)"
         );
+        assert_eq!(banner(6870, &["demo".to_string()], None), "Agent Lab running: http://localhost:6870  (mode: demo)");
+        assert_eq!(
+            lan_lines(6767, &["192.168.1.5".into(), "10.0.0.2".into()]),
+            [
+                "LAN mode: viewable from other devices at http://192.168.1.5:6767 , http://10.0.0.2:6767".to_string(),
+                "(hook posts are still accepted from this machine only)".to_string(),
+            ]
+        );
+        assert_eq!(lan_lines(1, &[])[0], "LAN mode: viewable from other devices at ");
+        assert_eq!(
+            no_project_message(Path::new("/x/projects")),
+            "no Claude Code project transcripts found under /x/projects"
+        );
+    }
+
+    #[test]
+    fn listen_errors_like_node() {
+        let e = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        assert_eq!(listen_error(&e, false, 6767), "listen EADDRINUSE: address already in use 127.0.0.1:6767");
+        assert_eq!(listen_error(&e, true, 80), "listen EADDRINUSE: address already in use 0.0.0.0:80");
+    }
+
+    #[test]
+    fn lan_addresses_are_ipv4_and_not_loopback() {
+        for a in lan_addresses() {
+            let ip: std::net::Ipv4Addr = a.parse().unwrap();
+            assert!(!ip.is_loopback(), "{a}");
+        }
     }
 }
