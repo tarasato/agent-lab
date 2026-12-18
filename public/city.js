@@ -555,33 +555,47 @@ export function createCity(env) {
       rr(c, p.x - w / 2, p.y - sfs * 0.65, w, sfs * 1.3, sfs * 0.3, 'rgba(8,11,24,0.82)', hot ? '#ffffff' : 'rgba(155,123,255,0.8)', D);
       c.fillStyle = '#e8ecff'; c.fillText(name, p.x, p.y);
     }
-    // quarter signs + street plaques (PHASE · done/total)
+    // quarter signs + street plaques (PHASE · done/total). The quarter sign goes first: it says
+    // which run the streets belong to. A street plaque that would cover it moves onto the sign's
+    // row, right of the sign (zoomed out the two rows are closer than a label is tall).
     const pfs = Math.max(Math.round(9 * D), Math.round(k * 3));
-    const plaques = [];
+    const plaques = [], signs = new Map();
     c.textAlign = 'left';
+    c.font = font(pfs, 800);
     for (const q of city.quarters) {
       if (!C.inView(cam, q)) continue;
-      c.font = font(pfs, 800);
+      const qt = q.label.toUpperCase() + (q.kind === 'workflow' ? ` · ${q.streets.length} ${T.city.streets}` : '');
+      const qp = S(q.x + 6, q.y + C.QUARTER_HEAD / 2, k);
+      const qw = c.measureText(qt).width + pfs;
+      const sign = { x: qp.x, y: qp.y - pfs * 0.65, w: qw, h: pfs * 1.3 };
+      if (placeLabel(plaques, sign) === null) continue;
+      signs.set(q, sign);
+      rr(c, sign.x, sign.y, qw, sign.h, pfs * 0.3, 'rgba(8,11,24,0.85)', 'rgba(155,123,255,0.9)', D);
+      c.fillStyle = '#e0d6ff'; c.fillText(qt, qp.x + pfs / 2, qp.y);
+    }
+    for (const q of city.quarters) {
+      if (!C.inView(cam, q)) continue;
+      let first = true;
       for (const st of q.streets) {
         if (!st.label) continue;
         const done = st.houses.filter((h) => !s || !s.agents[h.aid] || s.agents[h.aid].status === 'done').length;
         const txt = plaqueText(st.label.toUpperCase(), `${done}/${st.houses.length}`, (x) => c.measureText(x).width, Math.max(60 * D, 110 * k));
-        const p = S(q.x + 12, st.y + 4, k);
         const w = c.measureText(txt).width + pfs;
-        if (placeLabel(plaques, { x: p.x, y: p.y - pfs * 0.65, w, h: pfs * 1.3 }) === null) continue;
-        rr(c, p.x, p.y - pfs * 0.65, w, pfs * 1.3, pfs * 0.3, 'rgba(8,11,24,0.88)', st.color, D);
+        let p = S(q.x + 12, st.y + 4, k);
+        let box = { x: p.x, y: p.y - pfs * 0.65, w, h: pfs * 1.3 };
+        if (placeLabel(plaques, box) === null) {
+          // the first street: right of the quarter sign when that is on screen, else just under it
+          const sg = first && signs.get(q);
+          if (!sg) continue;
+          p = { x: sg.x + sg.w + 4 * D, y: sg.y + sg.h / 2 };
+          if (p.x + w > view.width) p = { x: S(q.x + 12, 0, k).x, y: sg.y + sg.h + 2 * D + pfs * 0.65 };
+          box = { x: p.x, y: p.y - pfs * 0.65, w, h: pfs * 1.3 };
+          if (placeLabel(plaques, box) === null) continue;
+        }
+        first = false;
+        rr(c, box.x, box.y, w, box.h, pfs * 0.3, 'rgba(8,11,24,0.88)', st.color, D);
         c.fillStyle = st.color; c.fillText(txt, p.x + pfs / 2, p.y);
       }
-    }
-    for (const q of city.quarters) {
-      if (!C.inView(cam, q)) continue;
-      c.font = font(pfs, 800);
-      const qt = q.label.toUpperCase() + (q.kind === 'workflow' ? ` · ${q.streets.length} ${T.city.streets}` : '');
-      const qp = S(q.x + 6, q.y + C.QUARTER_HEAD / 2, k);
-      const qw = c.measureText(qt).width + pfs;
-      if (placeLabel(plaques, { x: qp.x, y: qp.y - pfs * 0.65, w: qw, h: pfs * 1.3 }) === null) continue;
-      rr(c, qp.x, qp.y - pfs * 0.65, qw, pfs * 1.3, pfs * 0.3, 'rgba(8,11,24,0.85)', 'rgba(155,123,255,0.9)', D);
-      c.fillStyle = '#e0d6ff'; c.fillText(qt, qp.x + pfs / 2, qp.y);
     }
     c.textAlign = 'center';
     // Ding! at the gate
