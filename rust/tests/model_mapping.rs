@@ -1,0 +1,458 @@
+//! Port of test/mapping.test.mjs plus the mapping parts of test/legend-talk.test.mjs,
+//! test/mail-statusline.test.mjs, test/names.test.mjs and test/demo.test.mjs (owner: model).
+
+use agent_lab::js::stringify;
+use agent_lab::mapping::*;
+use agent_lab::meta::AgentMeta;
+use serde_json::{json, Value};
+
+fn one(p: Value) -> Value {
+    let mut base = json!({ "session_id": "s1", "cwd": "/home/u/my-app", "transcript_path": "/t.jsonl" });
+    for (k, v) in p.as_object().unwrap() {
+        base[k] = v.clone();
+    }
+    normalize_hook_at(&base, None, 1.0).into_iter().next().unwrap_or(Value::Null)
+}
+
+#[test]
+fn tools_map_to_lab_stations() {
+    let cases = [
+        ("Read", "microscope"),
+        ("Grep", "microscope"),
+        ("Glob", "microscope"),
+        ("Edit", "computer"),
+        ("Write", "computer"),
+        ("MultiEdit", "computer"),
+        ("NotebookEdit", "computer"),
+        ("WebSearch", "antenna"),
+        ("WebFetch", "antenna"),
+        ("Agent", "summon"),
+        ("Task", "summon"),
+        ("mcp__github__search_code", "tube"),
+        ("mcp__figma__get_screenshot", "tube"),
+        ("TodoWrite", "console"),
+        ("SomethingNew", "console"),
+    ];
+    for (tool, st) in cases {
+        assert_eq!(station_for(tool, &json!({})), st, "{tool}");
+    }
+}
+
+#[test]
+fn bash_commands_flask_centrifuge_rocket() {
+    let cases = [
+        ("ls -la", "flask"),
+        ("cat DEPLOY-NOTES.md", "flask"),
+        ("echo deploy notes", "flask"),
+        ("npm test", "centrifuge"),
+        ("npm run build", "centrifuge"),
+        ("node --test test/", "centrifuge"),
+        ("npx vitest run", "centrifuge"),
+        ("pytest -q", "centrifuge"),
+        ("cargo test", "centrifuge"),
+        ("cd app && ./gradlew assembleRelease", "centrifuge"),
+        ("git push origin main", "rocket"),
+        ("cd repo && git push", "rocket"),
+        ("git -C repo push", "rocket"),
+        ("npx supabase functions deploy fn --use-docker", "rocket"),
+        ("firebase deploy", "rocket"),
+        ("npm publish", "rocket"),
+        ("bash scripts/deploy.sh", "rocket"),
+    ];
+    for (cmd, st) in cases {
+        assert_eq!(bash_station(cmd), st, "{cmd}");
+    }
+    assert_eq!(station_for("Bash", &json!({ "command": "npm test" })), "centrifuge");
+    assert_eq!(station_for("PowerShell", &json!({ "command": "git push" })), "rocket");
+}
+
+#[test]
+fn not_viewer_lookahead_by_hand() {
+    // NOT_VIEWER: a viewer command never launches the rocket, with or without the npx prefix
+    assert_eq!(bash_station("mytool deploy"), "rocket");
+    assert_eq!(bash_station("npx mytool deploy --prod"), "rocket");
+    assert_eq!(bash_station("cat deploy"), "flask");
+    assert_eq!(bash_station("head x deploy"), "flask");
+    assert_eq!(bash_station("npx echo deploy"), "flask");
+    assert_eq!(bash_station("ECHO deploy"), "flask");
+    assert_eq!(bash_station("echoer deploy"), "rocket");
+    assert_eq!(bash_station("pnpm exec foo deploy"), "rocket");
+}
+
+#[test]
+fn every_trigger_example_triggers_it() {
+    for t in ROCKET_TRIGGERS {
+        assert_eq!(bash_station(t.example), "rocket", "{}", t.example);
+    }
+    for t in TEST_TRIGGERS {
+        assert_eq!(bash_station(t.example), "centrifuge", "{}", t.example);
+    }
+    for cmd in [
+        "gh pr merge 12 --squash",
+        "npx supabase functions deploy fn",
+        "npx wrangler deploy",
+        "netlify deploy --prod",
+        "supabase db push",
+    ] {
+        assert_eq!(bash_station(cmd), "rocket", "{cmd}");
+    }
+    for cmd in ["gh pr view 12", "git pull", "git status", "cat deploy.md"] {
+        assert_ne!(bash_station(cmd), "rocket", "{cmd}");
+    }
+}
+
+#[test]
+fn stations_table() {
+    assert_eq!(STATIONS.len(), 13);
+    assert_eq!(STATIONS[0], "microscope");
+    assert_eq!(STATIONS[12], "recycle");
+    assert_eq!(PROMPT_SOURCES, &["telegram", "terminal", "channel"]);
+    assert_eq!(segments("a && b || c; d | e\nf ((g; ((h"), vec!["a", "b", "c", "d", "e", "f ((g", "h"]);
+}
+
+#[test]
+fn summaries_never_contain_arguments_that_could_hold_data() {
+    assert_eq!(summarize("Read", &json!({ "file_path": "C:\\work\\proj\\src\\index.ts" })), "index.ts");
+    assert_eq!(summarize("Write", &json!({ "file_path": "/home/u/app/.env", "content": "API_KEY=zzz" })), ".env");
+    assert_eq!(summarize("Bash", &json!({ "command": "curl -H \"Authorization: Bearer abc\" https://x" })), "curl");
+    assert_eq!(summarize("Bash", &json!({ "command": "cd /x && git push origin main" })), "git push");
+    assert_eq!(summarize("Bash", &json!({ "command": "TOKEN=abc npm run build" })), "npm run build");
+    assert_eq!(
+        summarize("Bash", &json!({ "command": "npx supabase functions deploy x" })),
+        "supabase functions deploy"
+    );
+    assert_eq!(
+        summarize("WebFetch", &json!({ "url": "https://user:pw@docs.example.com/path?q=1" })),
+        "docs.example.com"
+    );
+    assert_eq!(summarize("mcp__github__search_code", &json!({ "q": "x" })), "github:search_code");
+    assert_eq!(
+        summarize("Agent", &json!({ "description": "Write unit tests", "prompt": "long prompt ..." })),
+        "Write unit tests"
+    );
+    let q = format!("what is ghp_{}", "A".repeat(36));
+    assert!(!summarize("WebSearch", &json!({ "query": q })).contains("ghp_"));
+    assert_eq!(command_head("\"C:/Program Files/nodejs/node.exe\" secret-script.js --key=1"), "node");
+    assert_eq!(command_head("$(evil) x"), "shell");
+    assert_eq!(command_head(""), "shell");
+    // extra coverage
+    assert_eq!(command_head("git -C repo push origin"), "git push");
+    assert_eq!(command_head("npx supabase db push"), "supabase db push");
+    assert_eq!(summarize("mcp__claude_ai_Gmail__send_message", &json!({})), "Gmail:send_message");
+    assert_eq!(summarize("Read", &json!({})), "Read");
+    assert_eq!(summarize("Grep", &json!({ "pattern": "foo" })), "/foo/");
+    assert_eq!(summarize("WebFetch", &json!({ "url": 5 })), "web");
+    assert_eq!(summarize("Skill", &Value::Null), "skill");
+}
+
+#[test]
+fn normalize_hook_every_event() {
+    assert_eq!(one(json!({ "hook_event_name": "SessionStart", "source": "startup" }))["type"], "session");
+    assert_eq!(one(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "my private prompt" }))["summary"], "");
+    let pre =
+        one(json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "npm test" } }));
+    assert_eq!(
+        [&pre["type"], &pre["station"], &pre["summary"], &pre["aid"], &pre["cwd"]],
+        [&json!("tool_start"), &json!("centrifuge"), &json!("npm test"), &json!("main"), &json!("my-app")]
+    );
+    let post = one(
+        json!({ "hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": { "file_path": "/a/b.md" }, "tool_response": {} }),
+    );
+    assert_eq!([&post["type"], &post["ok"], &post["summary"]], [&json!("tool_end"), &json!(true), &json!("b.md")]);
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": { "command": "npm test" } })
+        )["ok"],
+        false
+    );
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": { "interrupted": true } })
+        )["ok"],
+        false
+    );
+    assert_eq!(
+        one(json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": { "exit_code": 2 } }))
+            ["ok"],
+        false
+    );
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": "rm -rf x" } })
+        )["type"],
+        "wait"
+    );
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash", "notification_type": "permission_prompt" })
+        )["type"],
+        "wait"
+    );
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "Notification", "message": "Claude is waiting for your input", "notification_type": "idle_prompt" })
+        )["type"],
+        "stop"
+    );
+    let spawn = one(
+        json!({ "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": { "description": "Map routes", "prompt": "p" } }),
+    );
+    assert_eq!(spawn["spawnLabel"], "Map routes");
+    let rm = |_: &str, _: &Value| Some(AgentMeta { description: "Map routes".into(), ..Default::default() });
+    let p = json!({ "session_id": "s1", "cwd": "/home/u/my-app", "hook_event_name": "SubagentStart", "agent_id": "a9", "agent_type": "Explore" });
+    let sa = &normalize_hook(&p, Some(&rm))[0];
+    assert_eq!(
+        [&sa["type"], &sa["aid"], &sa["label"], &sa["agentType"]],
+        [&json!("agent_start"), &json!("a9"), &json!("Map routes"), &json!("Explore")]
+    );
+    assert_eq!(one(json!({ "hook_event_name": "SubagentStop", "agent_id": "a9" }))["type"], "agent_stop");
+    assert_eq!(
+        one(
+            json!({ "hook_event_name": "PreToolUse", "agent_id": "a9", "tool_name": "Grep", "tool_input": { "pattern": "x" } })
+        )["aid"],
+        "a9"
+    );
+    assert_eq!(one(json!({ "hook_event_name": "Stop" }))["type"], "stop");
+    assert_eq!(one(json!({ "hook_event_name": "PreCompact", "trigger": "auto" }))["type"], "compact");
+    assert_eq!(one(json!({ "hook_event_name": "SessionEnd", "reason": "exit" }))["type"], "session_end");
+    assert!(normalize_hook_at(&json!({ "hook_event_name": "Unknown" }), None, 1.0).is_empty());
+    assert!(normalize_hook(&Value::Null, None).is_empty());
+}
+
+#[test]
+fn normalize_hook_key_order_and_undefined() {
+    // undefined keys keep their literal position (dropped from the output like JSON.stringify)
+    let ev = normalize_hook_at(
+        &json!({ "hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Read", "tool_input": { "file_path": "/x/y.ts" }, "tool_use_id": "t1" }),
+        None,
+        7.0,
+    );
+    assert_eq!(
+        stringify(&ev),
+        r#"[{"ts":7,"sid":"s","aid":"main","type":"tool_start","tool":"Read","station":"microscope","summary":"y.ts","toolUseId":"t1"}]"#
+    );
+    let rm = |_: &str, _: &Value| {
+        Some(AgentMeta { description: "Job".into(), agent_type: "Explore".into(), ..Default::default() })
+    };
+    let ev = normalize_hook_at(
+        &json!({ "hook_event_name": "SubagentStart", "session_id": "s", "agent_id": "a1", "cwd": "/p/q" }),
+        Some(&rm),
+        1.0,
+    );
+    assert_eq!(
+        stringify(&ev),
+        r#"[{"ts":1,"sid":"s","aid":"a1","cwd":"q","type":"agent_start","label":"Job","agentType":"Explore"}]"#
+    );
+    let rm2 = |_: &str, _: &Value| {
+        Some(AgentMeta { description: "Job".into(), tool_use_id: Some("tu".into()), ..Default::default() })
+    };
+    let ev = normalize_hook_at(
+        &json!({ "hook_event_name": "SubagentStop", "session_id": "s", "agent_id": "a1" }),
+        Some(&rm2),
+        1.0,
+    );
+    assert_eq!(
+        stringify(&ev),
+        r#"[{"ts":1,"sid":"s","aid":"a1","type":"agent_stop","label":"Job","parentToolUseId":"tu"}]"#
+    );
+}
+
+#[test]
+fn sanitize_drops_unknown_types_and_re_redacts() {
+    assert!(sanitize(&json!({ "type": "evil" }), 1.0).is_none());
+    assert!(sanitize(&json!([1]), 1.0).is_none());
+    let ev = sanitize(&json!({ "type": "tool_start", "sid": "s", "aid": "main", "tool": "Bash", "station": "nope", "summary": "password=abc", "ts": 5 }), 1.0).unwrap();
+    assert_eq!(ev.summary.as_deref(), Some("password=***"));
+    assert_eq!(ev.station, None);
+    assert_eq!(ev.ts.0, 5.0);
+    // non-numeric ts falls back to now
+    assert_eq!(sanitize(&json!({ "type": "stop", "ts": "5" }), 9.0).unwrap().ts.0, 9.0);
+    // field order = sanitizeEvent
+    let ev = sanitize(
+        &json!({ "tokens": { "ctx": 1.6, "out": -1 }, "toolUseId": "t", "lines": { "add": 2e7, "del": "x" }, "branch": "main", "model": "claude-opus-5-5[1m]",
+                 "source": "telegram", "ok": true, "cwd": "c", "talkTo": "", "summary": null, "type": "tool_start", "ts": 3 }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(
+        stringify(&ev),
+        r#"{"ts":3,"sid":"session","aid":"main","type":"tool_start","summary":"","talkTo":"","cwd":"c","ok":true,"source":"telegram","model":"claude-opus-5-5[1m]","branch":"main","lines":{"add":1000000,"del":0},"toolUseId":"t","tokens":{"ctx":2}}"#
+    );
+    assert_eq!(sanitize(&json!({ "type": "usage", "model": "bad/model" }), 0.0).unwrap().model, None);
+}
+
+#[test]
+fn workflow_phase_batch() {
+    let ev = sanitize(
+        &json!({ "type": "agent_start", "sid": "s", "aid": "a1", "phase": "Implement", "batch": "wf_abc" }),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!((ev.phase.as_deref(), ev.batch.as_deref()), (Some("Implement"), Some("wf_abc")));
+    let long = sanitize(
+        &json!({ "type": "agent_start", "sid": "s", "aid": "a1", "phase": "password=hunter2hunter2 and a lot more words", "batch": "x".repeat(80) }),
+        0.0,
+    )
+    .unwrap();
+    let ph = long.phase.unwrap();
+    assert!(ph.encode_utf16().count() <= 24 && !ph.contains("hunter2"), "{ph}");
+    assert!(long.batch.unwrap().encode_utf16().count() <= 24);
+    let rm = |_: &str, _: &Value| {
+        Some(AgentMeta {
+            description: "impl:A2".into(),
+            agent_type: "workflow-subagent".into(),
+            phase: "Implement".into(),
+            batch: "wf_1".into(),
+            ..Default::default()
+        })
+    };
+    let evs = normalize_hook(
+        &json!({ "hook_event_name": "PreToolUse", "session_id": "s", "agent_id": "a1", "tool_name": "Read", "tool_input": { "file_path": "/x/y.ts" } }),
+        Some(&rm),
+    );
+    assert_eq!(
+        [&evs[0]["label"], &evs[0]["phase"], &evs[0]["batch"]],
+        [&json!("impl:A2"), &json!("Implement"), &json!("wf_1")]
+    );
+    let st =
+        normalize_hook(&json!({ "hook_event_name": "SubagentStart", "session_id": "s", "agent_id": "a1" }), Some(&rm));
+    assert_eq!(
+        [&st[0]["type"], &st[0]["phase"], &st[0]["batch"]],
+        [&json!("agent_start"), &json!("Implement"), &json!("wf_1")]
+    );
+    let rm2 = |_: &str, _: &Value| Some(AgentMeta { description: "x".into(), ..Default::default() });
+    let plain =
+        normalize_hook(&json!({ "hook_event_name": "SubagentStart", "session_id": "s", "agent_id": "a2" }), Some(&rm2));
+    assert!(plain[0].get("phase").is_none());
+}
+
+#[test]
+fn send_message_and_handback_become_talk_events() {
+    assert_eq!(station_for("SendMessage", &json!({})), "talk");
+    assert_eq!(
+        talk_info("SendMessage", &json!({ "to": "a2", "message": "secret plan" }), "main"),
+        Some(json!({ "talkTo": "a2", "talkKind": "task" }))
+    );
+    assert_eq!(
+        talk_info("SubagentHandback", &json!({ "message": "report text" }), "a2"),
+        Some(json!({ "talkTo": "main", "talkKind": "report" }))
+    );
+    assert_eq!(talk_info("Read", &json!({}), "main"), None);
+    let ev = normalize_hook(
+        &json!({ "hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "SendMessage", "tool_input": { "to": "a2", "message": "password=hunter2 do X" } }),
+        None,
+    )
+    .remove(0);
+    assert_eq!(
+        [&ev["station"], &ev["talkTo"], &ev["talkKind"], &ev["summary"]],
+        [&json!("talk"), &json!("a2"), &json!("task"), &json!("")]
+    );
+    assert!(!stringify(&sanitize(&ev, 0.0)).contains("hunter2"));
+}
+
+#[test]
+fn mcp_tools_go_to_the_tube() {
+    assert_eq!(station_for("mcp__github__create_issue", &json!({})), "tube");
+    let ev = normalize_hook(
+        &json!({ "hook_event_name": "PostToolUseFailure", "session_id": "s", "tool_name": "mcp__docs__fetch", "tool_input": { "url": "https://x" } }),
+        None,
+    )
+    .remove(0);
+    assert_eq!([&ev["type"], &ev["station"], &ev["ok"]], [&json!("tool_end"), &json!("tube"), &json!(false)]);
+}
+
+const TG: &str = r#"<channel source="plugin:telegram:telegram" chat_id="1" message_id="2" user="someone">please do the thing</channel>"#;
+
+#[test]
+fn prompt_source_telegram_vs_terminal() {
+    assert_eq!(prompt_source(TG), "telegram");
+    assert_eq!(prompt_source(r#"<channel source="plugin:slack:slack">hi</channel>"#), "channel");
+    assert_eq!(prompt_source("fix the bug please"), "terminal");
+    let ev = normalize_hook(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": TG }), None)
+        .remove(0);
+    assert_eq!([&ev["type"], &ev["source"], &ev["summary"]], [&json!("prompt"), &json!("telegram"), &json!("")]);
+    assert!(!stringify(&sanitize(&ev, 0.0)).contains("please do the thing"));
+    assert_eq!(sanitize(&json!({ "type": "prompt", "sid": "s", "source": "evil" }), 0.0).unwrap().source, None);
+}
+
+#[test]
+fn line_deltas_for_edits() {
+    assert_eq!(
+        line_delta("Edit", &json!({ "old_string": "a\nb", "new_string": "a\nb\nc" })),
+        Some(json!({ "add": 3, "del": 2 }))
+    );
+    assert_eq!(line_delta("Write", &json!({ "content": "x\ny" })), Some(json!({ "add": 2, "del": 0 })));
+    assert_eq!(
+        line_delta("MultiEdit", &json!({ "edits": [{ "old_string": "a", "new_string": "b\nc" }] })),
+        Some(json!({ "add": 2, "del": 1 }))
+    );
+    assert_eq!(line_delta("Read", &json!({})), None);
+    let ev = normalize_hook(
+        &json!({ "hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Edit", "tool_input": { "file_path": "/a/b.ts", "old_string": "x", "new_string": "y\nz" } }),
+        None,
+    )
+    .remove(0);
+    assert_eq!(stringify(&sanitize(&ev, 0.0).unwrap().lines), r#"{"add":2,"del":1}"#);
+}
+
+fn sl_json() -> Value {
+    json!({
+        "session_id": "sess-1", "cwd": "/home/u/work/secret-client/app",
+        "workspace": { "current_dir": "/home/u/work/secret-client/app" },
+        "model": { "id": "claude-opus-5-5", "display_name": "Opus 5.5" }, "effort": { "level": "high" }, "fast_mode": false,
+        "context_window": { "used_percentage": 37.4, "total_input_tokens": 70000, "total_output_tokens": 4800, "context_window_size": 200000 },
+        "rate_limits": { "five_hour": { "used_percentage": 42, "resets_at": 2000000000u64 }, "seven_day": { "used_percentage": 18, "resets_at": 2000300000u64 } },
+        "cost": { "total_cost_usd": 1.234, "total_duration_ms": 3900000, "total_lines_added": 120, "total_lines_removed": 30 },
+        "transcript_path": "/home/u/.claude/projects/x/sess-1.jsonl", "output_style": { "name": "default" }
+    })
+}
+
+#[test]
+fn statusline_json_is_reduced_to_the_shown_fields() {
+    let f = statusline_fields(&sl_json());
+    assert_eq!(
+        stringify(&f),
+        r#"{"folder":"app","model":"Opus 5.5","effort":"high","ctxPct":37.4,"ctxUsed":74800,"ctxSize":200000,"five":{"pct":42,"resets":2000000000},"seven":{"pct":18,"resets":2000300000},"cost":1.234,"durationMs":3900000,"added":120,"removed":30}"#
+    );
+    assert!(!stringify(&f).contains("secret-client"));
+    assert_eq!(stringify(&statusline_fields(&f)), stringify(&f), "idempotent");
+}
+
+#[test]
+fn statusline_js_coercions() {
+    assert_eq!(stringify(&statusline_fields(&json!("x"))), "{}");
+    assert_eq!(stringify(&statusline_fields(&json!([1, 2]))), "{}");
+    // `+`: bools become numbers, strings / objects make the sum a string (field omitted)
+    let cw = |a: Value, b: Value| {
+        statusline_fields(&json!({ "context_window": { "total_input_tokens": a, "total_output_tokens": b } }))
+    };
+    assert_eq!(stringify(&cw(json!(true), json!(4))), r#"{"ctxUsed":5}"#);
+    assert_eq!(stringify(&cw(json!(null), json!(4))), r#"{"ctxUsed":4}"#);
+    assert_eq!(stringify(&cw(json!("1"), json!(4))), "{}");
+    assert_eq!(stringify(&cw(json!({}), json!(4))), "{}");
+    assert_eq!(stringify(&cw(json!(0), json!(0))), "{}");
+    // `d.five && …` keeps a falsy d.five as it is
+    assert_eq!(
+        stringify(&statusline_fields(&json!({ "five": null, "seven": 0, "fast": true }))),
+        r#"{"fast":true,"five":null,"seven":0}"#
+    );
+    assert_eq!(stringify(&statusline_fields(&json!({ "five": { "pct": 3 } }))), r#"{"five":{"pct":3}}"#);
+    assert_eq!(stringify(&statusline_fields(&json!({ "five": { "pct": "3" } }))), "{}");
+    assert_eq!(
+        stringify(&statusline_fields(&json!({ "model": { "x": 1 }, "effort": "", "vim": "INSERT" }))),
+        r#"{"vim":"INSERT"}"#
+    );
+}
+
+#[test]
+fn sanitize_keeps_sl_reduced() {
+    let ev = sanitize(&json!({ "type": "statusline", "sid": "sess-1", "sl": sl_json(), "ts": 1 }), 0.0).unwrap();
+    assert_eq!(ev.sl.as_ref().unwrap()["folder"], "app");
+    assert_eq!(ev.sl.as_ref().unwrap()["cost"], 1.234);
+}
+
+#[test]
+fn demo_swarm_start_sanitized() {
+    let ev = sanitize(&json!({ "type": "agent_start", "sid": "demo", "phase": "Implement", "batch": "wf_demo1", "label": "impl:1", "aid": "w1" }), 0.0).unwrap();
+    assert_eq!((ev.phase.as_deref(), ev.batch.as_deref()), (Some("Implement"), Some("wf_demo1")));
+}
