@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, snapshot } from './lib/state.mjs';
-import { sanitizeEvent } from './lib/mapping.mjs';
+import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage, readAgentMeta } from './lib/transcript.mjs';
 import { startDemo } from './lib/demo.mjs';
 
@@ -29,7 +29,7 @@ export function parseArgs(argv) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs']);
 const MAX_SESSIONS = 12;
 
 export function createLabServer(opts) {
@@ -71,7 +71,7 @@ export function createLabServer(opts) {
     const p = path.resolve(String(transcriptPath));
     if (!p.toLowerCase().startsWith(root)) return;
     const u = readLatestUsage(p);
-    if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx } }]);
+    if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx }, model: u.model, branch: u.branch }]);
   }
 
   function hostAllowed(req) {
@@ -84,7 +84,7 @@ export function createLabServer(opts) {
     const url = new URL(req.url, 'http://x');
     if (!hostAllowed(req)) { res.writeHead(403); return res.end('forbidden host'); }
 
-    if (req.method === 'POST' && url.pathname === '/hook') {
+    if (req.method === 'POST' && (url.pathname === '/hook' || url.pathname === '/statusline')) {
       // Only local processes (the hook script) may post. Browsers are refused (no CORS, Origin check).
       const ip = req.socket.remoteAddress || '';
       const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
@@ -97,6 +97,11 @@ export function createLabServer(opts) {
       req.on('end', () => {
         if (tooBig) return;
         let j; try { j = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
+        if (url.pathname === '/statusline') {
+          // Claude Code status line JSON (via scripts/statusline-tee.mjs): keep only the shown fields.
+          if (j && typeof j.session_id === 'string') publish([{ ts: Date.now(), sid: j.session_id, aid: 'main', type: 'statusline', sl: statuslineFields(j) }]);
+          res.writeHead(204); return res.end();
+        }
         const evs = Array.isArray(j.events) ? j.events.slice(0, 20) : [];
         publish(evs);
         if (evs[0] && evs[0].sid) hookUsage(String(evs[0].sid), j.transcriptPath);

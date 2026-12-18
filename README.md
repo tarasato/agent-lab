@@ -7,6 +7,7 @@
 
 | | |
 |---|---|
+| ![mail](docs/screens/desktop-th-mail-drop.png) | ![reading](docs/screens/desktop-th-mail-read.png) |
 | ![team](docs/screens/desktop-th-team-working.png) | ![talking](docs/screens/desktop-th-talking.png) |
 | ![coffee](docs/screens/desktop-th-coffee-sofa.png) | ![guide](docs/screens/desktop-th-guide.png) |
 | ![tube](docs/screens/desktop-th-tube-send.png) | ![tube stuck](docs/screens/desktop-th-tube-stuck.png) |
@@ -21,6 +22,8 @@
 
 | งานของ Claude Code | ในแล็บ |
 |---|---|
+| ข้อความใหม่จากผู้ใช้ (UserPromptSubmit · ข้อความ Telegram ผ่าน channel) | แคปซูลตกลงมาในท่อส่งเอกสาร "ติ๊ง!" มีไอคอนบอกที่มา (เครื่องบินกระดาษ = Telegram · `>` = terminal) หัวหน้าเดินมาเปิดอ่าน — ไม่แสดงเนื้อหา |
+| คิด / วางแผน / เครื่องมืออื่น | โต๊ะปฏิบัติการเคมีกลางห้อง: ผสมสาร ตะเกียงบุนเซนติดไฟ |
 | Read / Grep / Glob | ส่องกล้องจุลทรรศน์ |
 | Edit / Write | พิมพ์คอมพิวเตอร์ (จดบันทึก) |
 | Bash ทั่วไป | ขวดทดลองเดือดปุด ๆ |
@@ -37,6 +40,18 @@
 ปุ่ม **คู่มือ** มุมขวาบน: อธิบายทุกสัญลักษณ์พร้อมไอคอนพิกเซล (ไทย / EN) สร้างจากตารางเดียวกับที่ใช้วาดฉาก จึงตรงกับของจริงเสมอ
 
 แผงด้านข้าง: รายชื่อทีม · เวลาที่ใช้ของแต่ละตัว · จำนวนครั้งของแต่ละเครื่องมือ · โทเคน (ถ้าอ่านได้จาก transcript) · บันทึกเหตุการณ์สด · สลับภาษาไทย / English (ค่าเริ่มต้นภาษาไทย) · เลือกเซสชันได้
+
+### จอใหญ่กลางห้อง = status line
+
+จอบนผนังแสดงข้อมูลชุดเดียวกับ status line ของ Claude Code เรียงลำดับและใช้ป้ายเหมือนกัน:
+`โฟลเดอร์ · branch` / `model (effort)` / `ctx ▓▓░░ % (ใช้/ขนาด)` / `5h % ↻ เวลา · 7d % ↻ วัน` / `$ค่าใช้จ่าย · เวลา · +เพิ่ม/-ลบ`
+
+- ปกติ Agent Lab คำนวณเองจากสิ่งที่มี: โฟลเดอร์ · branch และ model (จาก transcript) · บริบทโดยประมาณ (`≈`) · เวลาโดยประมาณ · บรรทัดที่แก้ (นับจาก Edit/Write) — ส่วนที่รู้ได้จาก Claude Code อย่างเดียว (effort, 5h / 7d, ค่าใช้จ่าย) แสดงเป็น `—`
+- อยากได้ค่าจริงครบ: ครอบคำสั่ง statusLine เดิมด้วย `scripts/statusline-tee.mjs` (ผลที่แสดงใน terminal เหมือนเดิมทุกอย่าง แค่ส่ง JSON เดียวกันมาที่ Agent Lab บนเครื่องด้วย):
+  ```json
+  "statusLine": { "type": "command", "command": "node /path/to/agent-lab/scripts/statusline-tee.mjs -- <คำสั่ง statusLine เดิม>" }
+  ```
+  เซิร์ฟเวอร์เก็บแค่ช่องที่แสดง และตัด path เหลือชื่อโฟลเดอร์สุดท้าย
 
 ## วิธีรัน
 
@@ -105,6 +120,9 @@ server.mjs                 HTTP + SSE (ไม่มี dependency), โหมด
 hooks/agent-lab-hook.mjs   hook ของ Claude Code → POST สรุปเหตุการณ์ไปที่เซิร์ฟเวอร์
 lib/mapping.mjs            เหตุการณ์ → สถานี/แอนิเมชัน, สรุปอินพุตของเครื่องมือ
 lib/redact.mjs             ตัวกรองความลับ
+lib/statusline.mjs         เนื้อหาจอใหญ่ (status line)
+lib/legend.mjs             ข้อมูลปุ่มคู่มือ (สร้างจากตารางใน mapping)
+scripts/statusline-tee.mjs (ไม่บังคับ) ส่ง JSON ของ status line มาที่จอใหญ่
 lib/state.mjs              reducer ที่ใช้ร่วมกันทั้งเซิร์ฟเวอร์และเบราว์เซอร์
 lib/transcript.mjs         อ่าน transcript JSONL (โหมด tail)
 lib/demo.mjs               เซสชันสังเคราะห์สำหรับเดโม
@@ -117,7 +135,7 @@ test/                      unit test
 
 ## English (short)
 
-Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools, raised hand = waiting for approval, coffee = idle, recycling = compaction).
+Agent Lab turns Claude Code activity into an animated pixel-art lab. The main agent is the Lab Head; every sub-agent is a researcher who walks in, works at a bench and leaves when done. Tools map to stations (microscope = Read/Grep/Glob, computer = Edit/Write, flask = Bash, centrifuge = tests/builds with pass/fail light, rocket = git push/deploy, satellite dish = web, pneumatic document tube = MCP tools and incoming user messages (Telegram / terminal icon, never the text), chemistry bench = thinking, wall monitor = your status line fields (exact with scripts/statusline-tee.mjs, otherwise derived / "—"), raised hand = waiting for approval, coffee = idle, recycling = compaction).
 
 - `npm start` (hooks) · `npm run demo` (synthetic session) · `npm run tail` (read-only transcripts, no hooks) · `--lan` to view from a phone · `npm test`
 - Hooks: `node scripts/install-hooks.mjs --dry-run`, then `--apply` (backs up `~/.claude/settings.json` and merges; existing hooks are kept), `uninstall` to remove only Agent Lab entries. The hook is fire-and-forget, prints nothing and always exits 0.

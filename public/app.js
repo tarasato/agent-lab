@@ -1,5 +1,6 @@
 import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
 import { buildLegend } from '/lib/legend.mjs';
+import { statusLines } from '/lib/statusline.mjs';
 import { I18N } from './i18n.js';
 import * as A from './art.js';
 
@@ -33,6 +34,8 @@ const CORRIDORS = [26, 150, 236, 360];
 const MIN_DWELL = 1100;
 const IDLE_AFTER = 75 * 1000;
 const TALK_MS = 4500;
+const MAIL_MS = 7000;               // a new owner message: drop, walk over, read
+const MAIL_SPOT = { x: 298, y: 92 };  // beside the tube
 const FRESH_MS = 20 * 1000;
 
 // ------------------------------------------------------------ state
@@ -152,6 +155,7 @@ function syncActors() {
   let overflow = 0;
   const t = now();
   const talk = s.talk && t - s.talk.at < TALK_MS ? s.talk : null;
+  const mail = s.mail && t - s.mail.at < MAIL_MS ? s.mail : null;
   const list = Object.values(s.agents).sort((a, b) => a.startedAt - b.startedAt);
 
   for (const ag of list) {
@@ -214,10 +218,13 @@ function syncActors() {
     const partner = talk ? actors.get(`${sid}/${talk.from === 'main' ? talk.to : talk.from}`) : null;
     let target = null;
     if (meeting) target = null; // stand still while someone is talking to us
+    else if (mail && head.shown !== 'waiting') target = { ...MAIL_SPOT, face: 'front', mail: true };
     else if (partner && partner.mode === 'work' && !partner.path.length) target = { x: Math.min(372, partner.x + 13), y: partner.y, face: 'front', talkWith: partner.key };
     else if (head.shown === 'coffee') target = { ...SEATS[0], face: 'front', sit: true };
     else if (head.shown !== 'waiting') target = STATION_POS[head.shown] || STATION_POS.console;
     head.talkWith = target && target.talkWith ? target.talkWith : null;
+    head.reading = !!(target && target.mail) && !head.path.length && Math.hypot(head.x - MAIL_SPOT.x, head.y - MAIL_SPOT.y) < 2;
+    if (head.reading) head.openedMail = mail.at;
     if (target && (head.tx !== target.x || head.ty !== target.y)) routeTo(head, target.x, target.y);
     head.sitting = !!(target && target.sit) && !head.path.length;
     if (!head.path.length && target) head.face = target.face;
@@ -302,13 +309,15 @@ function draw() {
   const headSt = head && !head.walking ? head.shown : null;
   const headRes = head && head.agent ? head.agent.result : null;
   A.propCoffeeMachine(44, A.COUNTER_Y + 2, t, headSt === 'coffee', fx);
-  for (const [st, x] of Object.entries(COUNTER_PROPS)) A.PROPS[st](x, A.COUNTER_Y + 2, t, headSt === st, headRes, nowMs, fx, 56);
+  const ses = state.sessions[focusId()];
+  const mail = ses && ses.mail && nowMs - ses.mail.at < MAIL_MS ? { age: nowMs - ses.mail.at, source: ses.mail.source, opened: head && head.openedMail === ses.mail.at } : null;
+  for (const [st, x] of Object.entries(COUNTER_PROPS)) A.PROPS[st](x, A.COUNTER_Y + 2, t, headSt === st, headRes, nowMs, fx, 56, st === 'tube' ? mail : null);
 
   // depth-sorted things
   const items = [];
   items.push({ y: ROCKET_PAD.y, draw: () => A.propRocket(ROCKET_PAD.x, ROCKET_PAD.y, t, headSt === 'rocket', headRes, nowMs, fx) });
   items.push({ y: BIN.y, draw: () => A.propRecycleBin(BIN.x, BIN.y, t, headSt === 'recycle', fx) });
-  items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, headSt === 'console' || headSt === 'summon') });
+  items.push({ y: 113, draw: () => A.drawDesk(192, 118, t, !head || head.walking || head.reading ? false : (headSt === 'console' || headSt === 'summon' || headSt === 'waiting'), fx) });
   items.push({ y: LOUNGE.y - 0.5, draw: () => A.drawLoungeBack(LOUNGE.x, LOUNGE.y, t) });
   items.push({ y: LOUNGE.y + 0.5, draw: () => A.drawLoungeFront(LOUNGE.x, LOUNGE.y, t, fx) });
   SLOTS.forEach((s, i) => {
@@ -350,13 +359,14 @@ function poseFor(a) {
   if (a.meeting) return a.meeting.talk === 'task' && !a.clip ? 'stand' : 'point';
   if (a.walking) return 'walk';
   if (isSitting(a)) return 'sit';
+  if (a.head && a.reading) return 'read';
   if (a.head && ([...actors.values()].some((o) => o.meeting) || a.talkWith)) return 'point';
   const st = a.shown;
   if (st === 'waiting') return 'raise';
   if (st === 'coffee') return 'sip';
   if (st === 'recycle') return 'sweep';
   if (st === 'rocket' || st === 'summon' || st === 'talk') return 'point';
-  if (st === 'console') return a.head ? 'stand' : 'work';
+  if (st === 'console') return 'work';
   return 'work';
 }
 
@@ -375,6 +385,7 @@ function speech(a, t, nowMs, talkNow) {
     if (a.meeting.talk === 'task') return turn ? T.talk.taskAck : '';
     return turn ? '' : T.talk.report;
   }
+  if (a.head && a.reading) return T.mail.read;
   if (a.head) {
     const m = [...actors.values()].find((o) => o.meeting);
     if (m) return m.meeting.talk === 'task' ? (turn ? '' : T.talk.task) : (turn ? T.talk.reportAck : '');
@@ -409,6 +420,58 @@ function drawOverlay(t, nowMs) {
   c.fillStyle = '#ffd6f6';
   c.fillText('AGENT LAB', 192 * k, 54 * k);
   c.shadowBlur = 0;
+
+  // wall monitor: the status line
+  const sesM = state.sessions[focusId()];
+  if (sesM) {
+    const M = A.MONITOR.text;
+    const { lines, exact } = statusLines(sesM, sesM.agents.main, nowMs);
+    const lh = M.h / lines.length;
+    const mfs = Math.max(Math.round(8 * (window.devicePixelRatio || 1)), Math.floor(lh * k * 0.78));
+    c.save();
+    c.beginPath(); c.rect(M.x * k, M.y * k, M.w * k, M.h * k); c.clip();
+    c.font = `600 ${mfs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    c.textAlign = 'left';
+    c.shadowBlur = k * 1.2;
+    lines.forEach((segs, i) => {
+      let x = M.x * k;
+      const y = (M.y + lh * (i + 0.5)) * k;
+      const full = segs.map(([t]) => t).join('');
+      const scaleW = Math.min(1, (M.w * k) / Math.max(1, c.measureText(full).width));
+      const lf = Math.max(6, Math.floor(mfs * scaleW));
+      c.font = `600 ${lf}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+      for (const [text, color] of segs) {
+        c.fillStyle = color; c.shadowColor = color;
+        if (/^[▓░]+$/.test(text)) {
+          // draw the context bar as blocks (glyph heights vary between fonts)
+          const cw = c.measureText('0').width;
+          for (let j = 0; j < text.length; j++) {
+            c.globalAlpha = text[j] === '▓' ? 1 : 0.35;
+            c.fillRect(x + j * cw + cw * 0.08, y - lf * 0.32, cw * 0.84, lf * 0.62);
+          }
+          c.globalAlpha = 1;
+          x += cw * text.length;
+        } else { c.fillText(text, x, y); x += c.measureText(text).width; }
+      }
+      c.font = `600 ${mfs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    });
+    c.shadowBlur = 0;
+    if (!exact) { c.fillStyle = 'rgba(125,255,154,0.35)'; c.font = `600 ${Math.round(mfs * 0.7)}px Consolas, monospace`; c.textAlign = 'right'; c.fillText('≈ lab', (M.x + M.w) * k, (M.y + 3) * k); }
+    c.restore();
+    c.textAlign = 'center';
+  }
+
+  // ding when an owner message lands in the tube
+  const fs0 = state.sessions[focusId()];
+  if (fs0 && fs0.mail) {
+    const age = nowMs - fs0.mail.at;
+    if (age > 850 && age < 2200) {
+      c.font = font(Math.max(Math.round(10 * (window.devicePixelRatio || 1)), Math.round(k * 4)), 800);
+      c.fillStyle = '#9ff6ff'; c.shadowColor = PAL.cyan; c.shadowBlur = k * 2;
+      c.fillText(T.mail.ding, 326 * k, (58 - (age - 850) / 200) * k);
+      c.shadowBlur = 0;
+    }
+  }
 
   if (state.overflow) { c.font = font(fs); c.fillStyle = PAL.amber; c.fillText(`+${state.overflow} ${T.more}`, DOOR.x * k, 18 * k); }
 
@@ -495,8 +558,8 @@ function drawIcon(id, cnv) {
       case 'rocket': A.propRocket(x, y, t, true, { station: 'rocket', ok: true, at: 0 }, 350, null); break;
       case 'summon': A.propPortal(9, 16, t); person(28, 30, 'point', { head: true, coat: PAL.coat }); break;
       case 'talk': person(12, 30, 'point', { head: true, coat: PAL.coat }); person(28, 30, 'stand', { clip: true }); break;
-      case 'console': A.drawDesk(x, y + 2, t, true); break;
-      case 'tube': A.propTube(x, y, t, true, null, 0, null, 18); break;
+      case 'console': A.drawDesk(x, y + 3, t, true, null); break;
+      case 'tube': A.propTube(x - 7, y, t, true, null, 0, null, 18); A.propTube(x + 9, y, t, false, null, 0, null, 18, { age: 1000, source: 'telegram', opened: false }); break;
       case 'coffee': A.drawLoungeBack(x, y, t); person(x, y, 'sit'); break;
       case 'waiting': person(x, y + 1, 'raise'); break;
       case 'recycle': A.propRecycleBin(x + 8, y, t, true, null); person(x - 6, y + 1, 'sweep'); break;
