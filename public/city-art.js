@@ -1,7 +1,9 @@
-// Original pixel art for the City theme: a floating sci-fi / magic city at night.
-// Drawn with plain rectangles in code (no image assets), like art.js. World px, 3/4 view.
+// Original pixel art for the world: floating islands (one per session), each a blended sci-fi +
+// magic city. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
+// World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
-import { spotAt, YARD } from '/lib/city.mjs';
+import { spotAt, YARD, CORE_ROWS, CORE_COLS, REPO_ROW, CORE_H } from '/lib/city.mjs';
+import * as A from './art.js';
 
 export const CPAL = {
   void: '#04050d', rock: '#1a1430', rockD: '#110d22', rockL: '#2a2148', rim: '#3ef0ff',
@@ -76,10 +78,14 @@ export function buildCityStatic(city) {
     r(b.x, b.y + b.h - 1, b.w, 1, shade(CPAL.yard, 0.6));
     const fn = BUILDINGS[b.id];
     if (fn) fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
+    const add = BLEND[b.id];
+    if (add) add(b.body.x, b.body.y, b.body.w, b.body.h, b);
   }
+  for (const b of city.repoBlocks || []) drawRepoBlock(b);
+  drawPlaza(city);
   // rune line down the middle of the roads (dim; pulses are dynamic)
   for (const y of roadRows(city)) for (let x = L.x + 4; x < L.x + L.w - 4; x += 8) r(x, y, 4, 1, hexA(CPAL.cyan, 0.18));
-  for (const x of roadCols()) for (let y = L.y + 4; y < L.y + 24 + 3 * 120; y += 8) r(x, y, 1, 4, hexA(CPAL.cyan, 0.18));
+  for (const x of roadCols()) for (let y = L.y + 4; y < roadBottom(city); y += 8) r(x, y, 1, 4, hexA(CPAL.cyan, 0.18));
   // quarters: ground and street stripes (houses are drawn per frame: residents come and go)
   for (const q of city.quarters) {
     r(q.x, q.y, q.w, q.h, '#1b1f38');
@@ -104,7 +110,9 @@ export function buildCityStatic(city) {
   return cv;
 }
 
-export const roadRows = (city) => { const out = []; for (let k = 0; k <= 3; k++) out.push(city.land.y + 11 + k * 120); return out; };
+const repoRows = (city) => Math.ceil(((city && city.repoBlocks) || []).length / CORE_COLS);
+export const roadRows = (city) => { const out = []; for (let k = 0; k <= CORE_ROWS + repoRows(city); k++) out.push(city.land.y + 11 + k * 120); return out; };
+const roadBottom = (city) => city.land.y + CORE_H + repoRows(city) * REPO_ROW;
 export const roadCols = () => { const out = []; for (let k = 0; k <= 4; k++) out.push(32 + 11 + k * 136); return out; };
 
 export function drawHouse(h) {
@@ -424,6 +432,8 @@ export function drawBuildingFx(b, t, info, fx) {
     }
     default: break;
   }
+  const add = BLEND_FX[b.id];
+  if (add) add(b, t, info, fx, on, pulse);
 }
 
 /** House windows: lit while the resident works, dark with a green check when done. */
@@ -482,6 +492,10 @@ export function drawAirship(b, t, res, now, fx) {
   r(cx - 6, y0 - 2, 12, 4, CPAL.wood); r(cx - 4, y0 - 1, 2, 2, CPAL.warm); r(cx + 2, y0 - 1, 2, 2, CPAL.warm);
   r(cx - 5, y0 - 3, 1, 2, '#666'); r(cx + 4, y0 - 3, 1, 2, '#666');
   if (age < 3000 && res.ok) { r(cx - 1, y0 + 3, 3, 4, CPAL.amber); px(cx, y0 + 7, CPAL.red); }
+  // rocket boosters under the envelope (the airship is also a rocket)
+  r(cx - 12 + tilt, y0 - 4, 3, 4, '#55608a'); r(cx + 9 + tilt, y0 - 4, 3, 4, '#55608a');
+  const burn = age < 3000 && res.ok ? 1 : 0.35 + 0.25 * Math.sin(t * 9);
+  ctx.globalAlpha = burn; px(cx - 11 + tilt, y0, CPAL.amber); px(cx + 10 + tilt, y0, CPAL.amber); ctx.globalAlpha = 1;
 }
 
 // ------------------------------------------------------------ activity glyphs (over heads)
@@ -526,9 +540,353 @@ export function drawRoadPulses(city, t) {
   rows.forEach((y, i) => { const x = city.land.x + ((t * 60 + i * 97) % city.land.w); r(x, y, 6, 1, CPAL.cyan); glow(x + 3, y, 6, CPAL.cyan, 0.25); });
 }
 
+/**
+ * Ley-line pulses (ambience hum): more and faster with more working agents, each in the colour of
+ * an active workflow phase (cyan when there are none). hum = ambience().hum or null.
+ */
+export function drawLeyPulses(city, t, hum) {
+  if (!hum || !hum.pulses) { drawRoadPulses(city, t * 0.5); return; }
+  const rows = roadRows(city), cols = roadCols();
+  const L = city.land, bottom = roadBottom(city);
+  for (let i = 0; i < hum.pulses; i++) {
+    const c = hum.colors[i % hum.colors.length] || CPAL.cyan;
+    const sp = 40 + hum.speed * 50;
+    if (i % 3 === 2) { const x = cols[i % cols.length]; const y = L.y + ((t * sp + i * 131) % (bottom - L.y)); r(x - 1, y, 3, 6, c); glow(x, y + 3, 7, c, 0.3); }
+    else { const y = rows[i % rows.length]; const x = L.x + ((t * sp + i * 173) % L.w); r(x, y - 1, 7, 3, c); glow(x + 3, y, 7, c, 0.3); }
+  }
+}
+
 /** Static art of one district (for the guide icons): lot, yard and building. */
 export function drawDistrict(b) {
   r(b.x, b.y, b.w, b.h - YARD, CPAL.lot); r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
   const fn = BUILDINGS[b.id];
   if (fn) fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
+}
+
+
+// ------------------------------------------------------------ blended sci-fi + magic districts
+// Static additions drawn over each district building (BLEND) and animated ones (BLEND_FX).
+
+function runeCircle(cx, cy, rx, ry, c, a = 0.4, points = 5) {
+  ctx.strokeStyle = hexA(c, a); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath();
+  for (let i = 0; i <= points; i++) { const k = (i * 2) % points; const ang = -Math.PI / 2 + (k * Math.PI * 2) / points; const px0 = cx + Math.cos(ang) * rx * 0.9, py0 = cy + Math.sin(ang) * ry * 0.9; if (i) ctx.lineTo(px0, py0); else ctx.moveTo(px0, py0); }
+  ctx.stroke();
+}
+function holoScreen(x, y, w, h, c = CPAL.cyan) { r(x, y, w, h, hexA(c, 0.16)); r(x, y, w, 1, hexA(c, 0.8)); r(x, y + h - 1, w, 1, hexA(c, 0.4)); }
+
+const BLEND = {
+  observatory(x, y, w, h, b) {
+    // holo dish on the east roof + star rune circle in the yard
+    r(x + w - 24, y + 24, 2, 10, '#666e90');
+    ctx.strokeStyle = hexA(CPAL.cyan, 0.7); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x + w - 23, y + 22, 7, Math.PI * 0.1, Math.PI * 0.9); ctx.stroke();
+    runeCircle(b.x + 22, b.y + b.h - YARD / 2, 14, 6, CPAL.white, 0.35, 5);
+  },
+  teleport(x, y, w, h) {
+    // a tube joining the two pneumatic tubes: the shuttle line
+    r(x + 30, y + 30, w - 60, 4, 'rgba(169,196,221,0.28)'); r(x + 30, y + 30, w - 60, 1, '#a9c4dd');
+  },
+  skyport(x, y, w) {
+    // rocket rails on the airship pad
+    const cx = x + 6 + (w - 30) / 2;
+    for (const dx of [-14, 13]) { r(cx + dx, y + 30, 2, 20, '#55608a'); r(cx + dx, y + 30, 2, 1, CPAL.amber); }
+  },
+  tavern(x, y, w, h, b) {
+    // potion café: bottle shelf in the window + an espresso alembic on the terrace
+    for (let i = 0; i < 5; i++) r(x + 16 + i * 5, y + 46, 3, 5, [CPAL.lime, CPAL.magenta, CPAL.cyan, CPAL.amber, CPAL.violet][i]);
+    const ax = b.x + 12, ay = b.y + b.h - YARD + 2;
+    ellipse(ax, ay + 6, 5, 5, '#a9c4dd'); ellipse(ax, ay + 6, 4, 4, '#3a2418'); r(ax - 1, ay - 4, 2, 6, '#a9c4dd');
+    r(ax + 1, ay - 4, 8, 1, '#a9c4dd'); r(ax + 8, ay - 4, 1, 10, '#a9c4dd'); r(ax + 6, ay + 6, 5, 4, '#d8dee9');
+  },
+  citadel(x, y, w, h, b) {
+    // holo rings anchored on the tower top; the recycling well is a mana well (rune rim)
+    const wl = citadelWell(b);
+    runeCircle(wl.x, wl.y, 15, 7, CPAL.violet, 0.5, 6);
+  },
+  library(x, y, w) {
+    // archive scanner emitters on the cornice
+    for (const sx of [x + 10, x + w - 14]) { r(sx, y + 28, 4, 3, '#55608a'); px(sx + 2, y + 29, CPAL.cyan); }
+  },
+  forge(x, y, w) {
+    // rune forge: glowing runes on the anvil + a second holo screen
+    r(x + w / 2 - 5, y + 46, 2, 1, CPAL.violet); r(x + w / 2 + 2, y + 46, 2, 1, CPAL.violet);
+    holoScreen(x + w - 40, y + 50, 12, 8, CPAL.cyan);
+  },
+  alchemy(x, y, w, h, b) {
+    // rune-lit chemistry bench in the yard (west)
+    const bx = b.x + 8, by = b.y + b.h - YARD + 4;
+    r(bx, by, 26, 4, CPAL.wood); r(bx, by + 4, 2, 6, CPAL.woodD); r(bx + 24, by + 4, 2, 6, CPAL.woodD);
+    for (let i = 0; i < 3; i++) { r(bx + 3 + i * 8, by - 4, 3, 4, '#a9c4dd'); px(bx + 4 + i * 8, by - 2, [CPAL.lime, CPAL.magenta, CPAL.cyan][i]); }
+    holoScreen(x + 6, y + 20, 14, 10, CPAL.lime);
+  },
+  colosseum(x, y, w, h) {
+    // centrifuge cradle around the proving pillar
+    const cx = x + w / 2, cy = y + h - 26;
+    ctx.strokeStyle = '#9aa6d8'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(cx, cy - 18, 9, 3, 0, 0, Math.PI * 2); ctx.stroke();
+  },
+  gate(x, y) {
+    // mail portal: rune ring around the arch
+    ctx.strokeStyle = hexA(CPAL.cyan, 0.5); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x + 43, y + 32, 17, Math.PI, 0); ctx.stroke();
+  },
+};
+
+const BLEND_FX = {
+  observatory(b, t, info, fx, on) {
+    const { x, y, w } = b.body;
+    ctx.globalAlpha = on ? 0.55 + 0.3 * Math.sin(t * 4) : 0.25;
+    r(x + w - 29, y + 15, 12, 1, CPAL.cyan); r(x + w - 27, y + 13, 8, 1, CPAL.cyan);
+    ctx.globalAlpha = 1;
+    // the star rune circle turns
+    const cx = b.x + 22, cy = b.y + b.h - YARD / 2;
+    for (let i = 0; i < 5; i++) { const a = t * (on ? 1.5 : 0.3) + (i * Math.PI * 2) / 5; px(cx + Math.cos(a) * 14, cy + Math.sin(a) * 6, on ? CPAL.white : '#6a76b8'); }
+  },
+  teleport(b, t, info, fx, on) {
+    const { x, y, w } = b.body;
+    const p = (t * (on ? 0.8 : 0.2)) % 1, sx = x + 30 + p * (w - 66);
+    r(sx, y + 30, 6, 4, on ? CPAL.amber : '#8a7a5a'); px(sx + 1, y + 31, '#ffffff');
+  },
+  library(b, t, info, fx, on) {
+    if (!on) return;
+    const { x, y, w, h } = b.body;
+    const sy = y + 32 + ((t * 30) % (h - 34));
+    ctx.globalAlpha = 0.55; r(x + 10, sy, w - 20, 1, CPAL.cyan); ctx.globalAlpha = 0.15; r(x + 10, sy - 3, w - 20, 3, CPAL.cyan); ctx.globalAlpha = 1;
+  },
+  forge(b, t, info, fx, on) {
+    const { x, y, w } = b.body;
+    for (let i = 0; i < 2; i++) r(x + w - 39, y + 52 + i * 3, 2 + ((i * 5 + Math.floor(t * (on ? 7 : 1))) % 9), 1, hexA(CPAL.cyan, on ? 0.9 : 0.3));
+    if (on) glow(x + w / 2 - 1, y + 46, 8, CPAL.violet, 0.3 + 0.2 * Math.sin(t * 6));
+  },
+  alchemy(b, t, info, fx, on) {
+    const { x, y } = b.body;
+    for (let i = 0; i < 3; i++) r(x + 8, y + 23 + i * 2, 3 + ((i * 4 + Math.floor(t * (on ? 5 : 1))) % 8), 1, hexA(CPAL.lime, on ? 0.9 : 0.35));
+    const bx = b.x + 8, by = b.y + b.h - YARD + 4;
+    for (let i = 0; i < 3; i++) { ctx.globalAlpha = on ? 0.5 + 0.5 * Math.sin(t * 4 + i) : 0.2; r(bx + 2 + i * 8, by + 1, 5, 1, CPAL.violet); }
+    ctx.globalAlpha = 1;
+  },
+  colosseum(b, t, info, fx, on) {
+    const { x, y, w, h } = b.body;
+    const cx = x + w / 2, cy = y + h - 44;
+    const a = t * (on ? 9 : 1.2);
+    const ox = Math.cos(a) * 8, oy = Math.sin(a) * 3;
+    glow(cx + ox, cy + oy, 6, on ? CPAL.amber : CPAL.violet, on ? 0.5 : 0.25);
+    r(cx + ox - 1, cy + oy - 1, 3, 3, on ? '#ffe9a8' : '#9b7bff');
+  },
+  gate(b, t, info) {
+    const { x, y } = b.body;
+    const m = info.mail;
+    for (let i = 0; i < 10; i++) { const a = t * (m ? 6 : 2) + (i * Math.PI) / 5; px(x + 43 + Math.cos(a) * 9, y + 44 + Math.sin(a) * 9, i % 2 ? CPAL.cyan : CPAL.violet); }
+    glow(x + 43, y + 44, 14, CPAL.cyan, m ? 0.35 : 0.12);
+  },
+  citadel(b, t, info, fx, on) {
+    // holo rings around the Archmage tower (brighter with the reactor / effort level)
+    const cx = b.body.x + b.body.w / 2;
+    const lvl = info.reactor == null ? 0.4 : info.reactor;
+    for (let i = 0; i < 2; i++) {
+      const ry = b.body.y + 6 + i * 8 + Math.sin(t * 2 + i) * 1.5;
+      ctx.strokeStyle = hexA(CPAL.cyan, 0.25 + 0.5 * lvl); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(cx, ry, 20 - i * 4, 3, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    const wl = citadelWell(b);
+    ctx.globalAlpha = 0.4 + 0.3 * Math.sin(t * 2); r(wl.x - 6, wl.y - 2, 12, 2, info.recycle ? CPAL.lime : CPAL.violet); ctx.globalAlpha = 1;
+  },
+};
+
+// ------------------------------------------------------------ repo districts, plaza, landmarks
+
+/** Repo colour from its key (stable). */
+export function repoColor(key) {
+  let h = 0; for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PHASE_COLORS[h % PHASE_COLORS.length];
+}
+
+/** A repo district: a guild workshop with a banner in the repo's colour and a holo signboard. */
+export function drawRepoBlock(b) {
+  const c = repoColor(b.repo);
+  r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
+  r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
+  for (let x = b.x; x < b.x + b.w; x += 8) r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
+  const { x, y, w, h } = b.body;
+  wall(x + 4, y + 24, w - 8, h - 24, '#2c3354');
+  roof(x + 2, y + 12, w - 4, 12, shade(c, 0.55));
+  for (let i = 0; i < 4; i++) r(x + 12 + i * ((w - 30) / 3), y + 32, 6, 8, CPAL.glass);
+  r(x + w / 2 - 6, y + h - 14, 12, 14, '#141836');
+  r(x + 6, y + 2, 1, 22, '#aaa'); r(x + 7, y + 2, 9, 6, c); // banner
+  holoScreen(x + w - 26, y + 26, 18, 10, c);
+}
+export function drawRepoFx(b, t, n) {
+  const c = repoColor(b.repo);
+  const { x, y, w } = b.body;
+  for (let i = 0; i < 4; i++) { ctx.globalAlpha = n ? 0.55 + 0.35 * Math.sin(t * 3 + i) : 0.2; r(x + 12 + i * ((w - 30) / 3), y + 32, 6, 8, c); }
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 2; i++) r(x + w - 24, y + 29 + i * 3, 3 + ((i * 5 + Math.floor(t * (n ? 6 : 1))) % 12), 1, hexA(c, n ? 0.9 : 0.4));
+}
+
+/** Civic plaza on the south coast: flagstones and a harbour dock where messengers land. */
+function drawPlaza(city) {
+  const p = city.plaza; if (!p) return;
+  r(p.x, p.y, p.w, p.h, '#232a48');
+  for (let y = p.y + 2; y < p.y + p.h - 2; y += 8) for (let x = p.x + ((y / 8) % 2) * 6; x < p.x + p.w; x += 12) r(x, y, 10, 6, rnd(x, y) < 0.5 ? '#2a3254' : '#262d4c');
+  r(p.x, p.y, p.w, 1, hexA(CPAL.violet, 0.35));
+  const hb = city.harbour;
+  r(hb.x - 14, hb.y - 2, 28, 6, CPAL.wood); r(hb.x - 14, hb.y + 4, 28, 2, CPAL.woodD);
+  for (const dx of [-12, 10]) r(hb.x + dx, hb.y + 4, 2, 8, CPAL.woodD);
+  glow(hb.x, hb.y + 2, 10, CPAL.cyan, 0.25);
+}
+
+/**
+ * Landmarks (one set per country): the arcane server-rack tower (btop; LEDs follow the machine's
+ * CPU), the notice board (Guide), the control obelisk (side panel; beacon = usage limits) and the
+ * flag pole (country flag). info: { sys: {on, cpu, hist}, alarm: 'none'|'warn'|'crit', flag, sleeping }.
+ */
+export function drawLandmark(m, t, info = {}) {
+  const { x: cx, y: by } = m.base;
+  r(cx - m.w / 2 - 1, by - 1, m.w + 2, 3, 'rgba(0,0,0,0.35)');
+  if (m.id === 'rack') {
+    const x = cx - 9, y = by - 46;
+    wall(x, y, 18, 46, '#262c4c');
+    for (let i = 0; i < 4; i++) r(x + 3 - i, y - 4 + i, 12 + 2 * i, 1, i % 2 ? CPAL.violet : '#4d58a8'); // arcane cap
+    const sys = info.sys || {};
+    const cpu = sys.on ? Math.max(0, Math.min(100, sys.cpu || 0)) : 0;
+    const lit = Math.round((cpu / 100) * 8);
+    for (let j = 0; j < 8; j++) {
+      const ly = y + 38 - j * 4;
+      r(x + 3, ly, 12, 3, '#141836');
+      const on = sys.on && j < lit;
+      const c = j >= 6 ? CPAL.red : j >= 4 ? CPAL.amber : CPAL.lime;
+      for (let i = 0; i < 3; i++) px(x + 5 + i * 3, ly + 1, on && (Math.floor(t * 6 + i + j) % 5) ? c : '#2a3050');
+    }
+    // beacon on top: connection to the machine monitor
+    px(cx, y - 6, sys.on ? (Math.floor(t * 2) % 2 ? CPAL.cyan : '#1a6a7a') : '#4a2a30');
+    if (sys.on) glow(cx, y - 6, 6, CPAL.cyan, 0.3);
+  } else if (m.id === 'board') {
+    const x = cx - 20, y = by - 34;
+    r(x + 3, y + 16, 2, 18, CPAL.woodD); r(x + 35, y + 16, 2, 18, CPAL.woodD);
+    r(x, y, 40, 22, CPAL.wood); r(x + 1, y + 1, 38, 20, '#3a2418');
+    r(x - 2, y - 2, 44, 3, '#7a3b2b');
+    // pinned notes: the legend
+    const notes = [[4, 4, '#e8e2cc'], [15, 3, '#d8f0ff'], [27, 5, '#ffe9c8'], [7, 12, '#ffd6f6'], [21, 12, '#e8e2cc']];
+    for (const [nx, ny, c] of notes) { r(x + nx, y + ny, 9, 7, c); px(x + nx + 4, y + ny, CPAL.red); r(x + nx + 1, y + ny + 3, 6, 1, '#8a8a99'); }
+    glow(cx, y + 10, 18, CPAL.amber, 0.08 + 0.04 * Math.sin(t * 2));
+  } else if (m.id === 'obelisk') {
+    const x = cx - 7, y = by - 40;
+    for (let i = 0; i < 40; i++) { const w = Math.max(4, 14 - Math.floor(i / 6)); r(cx - w / 2, by - i, w, 1, i % 6 ? '#3a4270' : '#4d5893'); }
+    const al = info.alarm || 'none';
+    const c = al === 'crit' ? CPAL.red : al === 'warn' ? CPAL.amber : CPAL.cyan;
+    for (let i = 0; i < 3; i++) { ctx.globalAlpha = 0.5 + 0.5 * Math.sin(t * 3 + i); r(cx - 1, y + 10 + i * 8, 3, 4, c); }
+    ctx.globalAlpha = 1;
+    glow(cx, y + 4, al === 'none' ? 6 : 10, c, al === 'crit' ? 0.5 + 0.3 * Math.sin(t * 8) : 0.3);
+    px(cx, y + 2, c);
+  } else if (m.id === 'flag') {
+    const x = cx, y = by - 48;
+    r(x, y, 2, 48, '#c9cfe0'); px(x, y - 1, CPAL.amber);
+    drawFlag(x + 2, y + 2, 22, 14, info.flag, t);
+  }
+  if (info.sleeping && m.id === 'flag') { ctx.globalAlpha = 0.5; r(cx + 2, by - 46, 22, 14, CPAL.void); ctx.globalAlpha = 1; }
+}
+
+/** A country flag (3 bands + rune) waving a little. */
+export function drawFlag(x, y, w, h, flag, t = 0) {
+  if (!flag) { r(x, y, w, h, CPAL.violet); return; }
+  const [a, b, c] = flag.bands;
+  for (let i = 0; i < w; i++) {
+    const wave = Math.round(Math.sin(t * 3 + i * 0.4) * 1);
+    for (let j = 0; j < h; j++) {
+      const band = flag.pattern === 'h' ? Math.floor((j * 3) / h) : flag.pattern === 'v' ? Math.floor((i * 3) / w) : Math.min(2, Math.floor(((i / w + j / h) * 3) / 2));
+      ctx.fillStyle = [a, b, c][band]; ctx.fillRect(x + i, y + j + wave, 1, 1);
+    }
+  }
+}
+
+// ------------------------------------------------------------ ambience in the city (lib/ambience.mjs)
+
+/** Fog over the land (context fills up) and dim lanterns. */
+export function drawFog(land, t, haze, lampDim) {
+  if (lampDim > 0) { r(land.x, land.y, land.w, land.h, `rgba(2,3,10,${(lampDim * 0.9).toFixed(3)})`); }
+  if (haze > 0) {
+    for (let i = 0; i < 6; i++) {
+      const y = land.y + ((i + 0.5) * land.h) / 6 + Math.sin(t * 0.4 + i) * 6;
+      ctx.globalAlpha = Math.min(0.5, haze * 1.6);
+      r(land.x, y - 10, land.w, 20, 'rgba(170,184,210,0.55)');
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** Sky tint over a whole country: a cool day haze, a violet dusk, a deep night. */
+export function skyTint(night) {
+  if (night == null) return null;
+  if (night < 0.15) return 'rgba(120,170,255,0.06)';
+  if (night < 0.85) return `rgba(90,40,120,${(0.06 + night * 0.08).toFixed(3)})`;
+  return 'rgba(0,4,30,0.22)';
+}
+
+/** The treasury vault by the citadel: gold glow + coins from the session cost. */
+export function drawVault(b, t, cost) {
+  const x = b.x + b.w - 18, y = b.y + 24;
+  r(x - 8, y - 8, 16, 10, '#4a3a20'); r(x - 8, y - 9, 16, 2, '#7a6038'); r(x - 1, y - 5, 2, 3, CPAL.amber);
+  const coins = (cost && cost.coins) || 0;
+  for (let i = 0; i < coins; i++) px(x - 7 + (i % 6) * 3, y + 3 - Math.floor(i / 6) * 2, i % 2 ? CPAL.amber : '#ffe066');
+  if (coins) glow(x, y - 2, 8 + coins, CPAL.amber, 0.12 + 0.2 * (cost.fill || 0) + 0.05 * Math.sin(t * 2));
+}
+
+/** Cleaning golem (compaction): a stone body with a glowing rune eye and a broom. */
+export function drawGolem(x, y, t, dir) {
+  x = Math.round(x); y = Math.round(y);
+  r(x - 4, y - 1, 9, 2, 'rgba(0,0,0,0.35)');
+  const bob = Math.floor(t * 6) % 2;
+  r(x - 4, y - 10 - bob, 9, 9, '#5a6488'); r(x - 3, y - 13 - bob, 7, 4, '#6d78a0');
+  px(x + (dir > 0 ? 1 : -1), y - 12 - bob, CPAL.lime);
+  r(x - 4, y - 1, 3, 1, '#3a4270'); r(x + 2, y - 1, 3, 1, '#3a4270');
+  r(x + dir * 5, y - 8, 1, 8, CPAL.wood); r(x + dir * 5 - 1, y - 1, 3, 1, CPAL.amber);
+}
+export function golemPos(city, i, t) {
+  const rows = roadRows(city);
+  const y = rows[(i * 2 + 1) % rows.length] + 4;
+  const L = city.land, span = Math.min(L.w, 568) - 40;
+  const d = (t * 16 + i * 151) % (2 * span);
+  return d < span ? { x: L.x + 20 + d, y, dir: 1 } : { x: L.x + 20 + span - (d - span), y, dir: -1 };
+}
+
+// ------------------------------------------------------------ sleeping country
+
+/** A dimmed copy of a static layer (cached by the caller). */
+export function dimLayer(src, w, h) {
+  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const g = cv.getContext('2d');
+  g.drawImage(src, 0, 0);
+  g.fillStyle = 'rgba(3,4,14,0.55)'; g.fillRect(0, 0, w, h);
+  return cv;
+}
+
+/** A few window lights twinkling (1 fps) in a sleeping city. */
+export function drawSleepLights(city, t) {
+  const sec = Math.floor(t);
+  const bs = city.buildings;
+  for (let i = 0; i < 14; i++) {
+    const b = bs[i % bs.length].body;
+    if (rnd(i, sec) < 0.45) continue;
+    const x = b.x + 6 + Math.floor(rnd(i, 3) * (b.w - 12)), y = b.y + 26 + Math.floor(rnd(i, 5) * Math.max(1, b.h - 34));
+    r(x, y, 2, 2, rnd(i, 7) < 0.5 ? CPAL.warm : '#9fd6ff');
+  }
+}
+
+// ------------------------------------------------------------ messengers
+
+/** Airship courier carrying a glowing scroll (between countries). */
+export function drawCourierShip(x, y, t, dir = 1) {
+  x = Math.round(x); y = Math.round(y);
+  ellipse(x, y - 6, 9, 4, '#b9c2e0'); ellipse(x, y - 7, 7, 2, '#dfe5f5');
+  r(x - dir * 10, y - 8, 3, 4, CPAL.magenta);
+  r(x - 3, y - 2, 6, 3, CPAL.wood);
+  const s = 0.6 + 0.4 * Math.sin(t * 8);
+  glow(x, y + 4, 7, CPAL.amber, 0.45 * s);
+  r(x - 3, y + 2, 7, 3, '#f4ecd0'); r(x - 4, y + 2, 1, 3, CPAL.amber); r(x + 4, y + 2, 1, 3, CPAL.amber);
+}
+/** A walking courier inside one country: a small runner holding a glowing scroll up. */
+export function drawCourierWalker(x, y, t, phase) {
+  A.drawPerson(x, y, { t, pose: 'walk', facing: 'front', coat: '#f4ecd0', skin: A.SKINS[1], hair: A.HAIRS[0], phase, visor: CPAL.amber });
+  const s = 0.6 + 0.4 * Math.sin(t * 8);
+  glow(x + 7, y - 22, 6, CPAL.amber, 0.5 * s);
+  r(x + 5, y - 24, 5, 3, '#f4ecd0'); px(x + 4, y - 24, CPAL.amber); px(x + 10, y - 24, CPAL.amber);
 }

@@ -872,6 +872,7 @@ export const PROPS = {
 // pose: stand | walk | work | raise | sip | sit | sweep | point | read
 // hairStyle: short | spiky | bob | pony | bun | curly | silver (the lab head's thick silver hair)
 // goggles: 'eyes' (worn) | 'up' (pushed up on the hair) | null
+// hat: 'wizard' (pointed hat with a star band) | 'hood' | null · visor: a holo visor over the eyes (sub-agents)
 export const HAIR_STYLES = ['short', 'spiky', 'bob', 'pony', 'bun', 'curly'];
 const SILVER = { base: '#cfd5e2', light: '#f2f5fb', dark: '#9aa3ba', deep: '#7c859e' };
 
@@ -963,13 +964,40 @@ export function drawPerson(x, y, o) {
     px(x, Y - 16, shade(skin));
     r(x, Y - 15, 2, 1, '#a35a4a'); // mouth
     drawHair(x, Y, hair, hairStyle, 'front');
-    if (goggles === 'eyes') drawGoggles(x, Y - 19, blink, t);
-    else if (goggles === 'up') drawGoggles(x, Y - 23, true, t, true);
+    if (o.visor) drawVisor(x, Y - 19, t, o.visor);
+    else if (goggles === 'eyes') drawGoggles(x, Y - 19, blink, t);
+    else if (goggles === 'up' && !o.hat) drawGoggles(x, Y - 23, true, t, true);
   } else {
     drawHair(x, Y, hair, hairStyle, 'back');
-    if (goggles) { r(x - 4, Y - (goggles === 'up' ? 22 : 18), 9, 1, '#2a2f3d'); } // strap around the back
+    if (o.visor) r(x - 4, Y - 18, 9, 1, '#2a2f3d');
+    else if (goggles && !o.hat) { r(x - 4, Y - (goggles === 'up' ? 22 : 18), 9, 1, '#2a2f3d'); } // strap around the back
   }
+  if (o.hat) drawHat(x, Y, o.hat, o.hatColor || '#5a3e8a', t, facing);
   ctx.globalAlpha = 1;
+}
+
+/** Holo visor (sub-agents): a band of light across the eyes with a scan glint. */
+function drawVisor(x, gy, t, color) {
+  const c = typeof color === 'string' ? color : '#3ef0ff';
+  r(x - 4, gy, 9, 2, '#1d2433');
+  r(x - 3, gy, 7, 1, hexA(c, 0.85)); r(x - 3, gy + 1, 7, 1, hexA(c, 0.45));
+  px(x - 3 + (Math.floor(t * 4) % 7), gy, '#ffffff');
+}
+
+/** Pointed wizard hat with a glowing star band, or a hood (the head: lab coat + magic). */
+function drawHat(x, Y, kind, color, t, facing) {
+  const d = shade(color);
+  if (kind === 'hood') {
+    r(x - 4, Y - 24, 9, 3, color); r(x - 5, Y - 22, 2, 8, color); r(x + 4, Y - 22, 2, 8, color);
+    r(x - 3, Y - 25, 7, 1, d); px(x + 1, Y - 26, d);
+    return;
+  }
+  // brim, cone (leaning back a little), band with a twinkling star
+  r(x - 6, Y - 22, 13, 1, d); r(x - 5, Y - 23, 11, 1, color);
+  for (let i = 0; i < 8; i++) { const w = Math.max(1, 7 - i); r(x - 3 + Math.floor(i / 3), Y - 24 - i, w, 1, i % 3 === 2 ? d : color); }
+  r(x - 4, Y - 24, 9, 1, '#ffc247');
+  if (facing !== 'back') px(x, Y - 27, Math.floor(t * 3) % 2 ? '#ffffff' : '#ffe066');
+  px(x + 1, Y - 32, '#ffe066');
 }
 
 function drawGoggles(x, gy, eyesClosed, t, up = false) {

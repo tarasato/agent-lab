@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DISTRICTS, DISTRICT_IDS, districtFor, cityQuarters, citySignature, cityMembers, buildCity, spotAt, findPath, pathLength, lineClear, walkable, laneWaypoints, pathClear,
   camFit, camClamp, camZoomAt, camPinch, camLerp, camCenter, screenToWorld, worldToScreen, inView, hitTest, personBox, boundsOf,
-  HOUSES_PER_ROW, CELL, ASPECT,
+  HOUSES_PER_ROW, CELL, ASPECT, REPO_BLOCKS_MAX,
 } from '../lib/city.mjs';
 import { STATIONS } from '../lib/mapping.mjs';
 import { buildCityLegend } from '../lib/legend.mjs';
@@ -268,4 +268,41 @@ test('city guide: generated from the mapping tables, every district explained', 
     const [name, meaning] = (I18N[lang].city && I18N[lang].city.legend[e.id]) || [];
     assert.ok(name && meaning, `${lang} city text missing for ${e.id}`);
   }
+});
+
+test('buildCity with repos: one labelled district per non-home repo (max 6) south of the core, reachable; landmarks on the plaza', () => {
+  const repos = [
+    { key: 'home', name: 'app', branch: 'main', home: true },
+    ...Array.from({ length: 8 }, (_, i) => ({ key: 'r' + i, name: 'lib' + i, branch: i % 2 ? 'feat/x' + i : '' })),
+  ];
+  const quarters = cityQuarters(ses(Array.from({ length: 30 }, (_, i) => ({ id: 'w' + i, startedAt: i, phase: ['Build', 'Fix'][i % 2], batch: 'wf' }))));
+  const plain = buildCity(quarters);
+  const city = buildCity(quarters, { repos });
+  assert.equal(plain.repoBlocks.length, 0);
+  assert.equal(city.repoBlocks.length, REPO_BLOCKS_MAX, 'at most 6, the home repo is the core');
+  assert.ok(!city.repoBlocks.some((b) => b.repo === 'home'));
+  assert.equal(city.repoBlocks[0].label, 'lib0');
+  assert.equal(city.repoBlocks[1].label, 'lib1 · feat/x1');
+  assert.deepEqual(city.repoById.r1, city.repoBlocks[1]);
+  assert.equal(city.byId['repo:r1'], city.repoBlocks[1]);
+  assert.ok(city.h > plain.h, 'the repo rows grow the country south');
+  const coreBottom = Math.max(...city.buildings.map((b) => b.y + b.h));
+  const start = city.byId.citadel.door;
+  for (const b of city.repoBlocks) {
+    assert.ok(b.y >= coreBottom, `${b.id} is south of the core`);
+    assert.ok(b.x + b.w <= city.quarters[0].x, `${b.id} stays west of the quarters`);
+    for (const o of [...city.buildings, ...city.repoBlocks]) if (o !== b) assert.ok(!(b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h), `${b.id} overlaps ${o.id}`);
+    for (let i = 0; i < 20; i++) {
+      const p = spotAt(b, i);
+      assert.ok(cellFree(city, p) && !inside(b.body, p), `${b.id} spot ${i}`);
+      const path = findPath(city.grid, start, p);
+      assert.deepEqual(path[path.length - 1], p);
+      assert.ok(pathClear(city.grid, start, path), `${b.id} spot ${i} reachable`);
+    }
+  }
+  // landmarks: on the plaza at the south coast, the flag pole at the harbour
+  assert.deepEqual(city.landmarks.map((m) => m.id), ['rack', 'board', 'obelisk', 'flag']);
+  for (const m of city.landmarks) assert.ok(m.base.y <= city.plaza.y + city.plaza.h && m.base.y >= city.plaza.y, m.id);
+  assert.equal(city.landmarks.find((m) => m.id === 'flag').base.x, city.harbour.x);
+  assert.ok(cellFree(city, { x: city.harbour.x, y: city.plaza.y + 4 }), 'the plaza is walkable');
 });
