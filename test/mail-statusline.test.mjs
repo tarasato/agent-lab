@@ -77,6 +77,18 @@ test('wall monitor: same order/labels as the status line, exact when posted', ()
   assert.equal(text(lines[4]), '$1.23 · 1h05m · +120/-30');
 });
 
+test('wall monitor with a stale status line: last limits / cost / effort marked ≈, duration extrapolated', () => {
+  const s = createState();
+  applyEvent(s, { sid: 'z', aid: 'main', type: 'usage', ts: 1, tokens: { ctx: 50000 }, model: 'claude-opus-5-5', branch: 'main' });
+  applyEvent(s, { sid: 'z', aid: 'main', type: 'statusline', ts: 1000, sl: statuslineFields(SL_JSON) });
+  const ses = s.sessions.z;
+  const { lines, exact } = statusLines(ses, ses.agents.main, 1000 + 10 * 60000);
+  assert.equal(exact, false);
+  assert.equal(text(lines[1]), 'Opus 5.5 (high)');
+  assert.match(text(lines[3]), /^5h ≈42% .* · 7d ≈18% /);
+  assert.equal(text(lines[4]), '≈$1.23 · ≈1h15m · +120/-30');
+});
+
 test('wall monitor without status line data: derived values (≈) and dashes', () => {
   const s = createState();
   applyEvent(s, { sid: 'y', aid: 'main', type: 'session', ts: 1, cwd: 'demo-app' });
