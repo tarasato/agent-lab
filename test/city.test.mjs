@@ -136,6 +136,26 @@ test('findPath: walks around buildings (every leg stays on walkable cells) and i
   assert.deepEqual(findPath(g, a, { x: a.x + 3, y: a.y }), [{ x: a.x + 3, y: a.y }], 'same cell: straight there');
 });
 
+test('findPath reuses its search buffers and gives the same walks as a fresh search', () => {
+  const quarters = cityQuarters(ses(Array.from({ length: 40 }, (_, i) => ({ id: 'w' + i, startedAt: i, phase: ['Build', 'Review'][i % 2], batch: 'wf' }))));
+  const city = buildCity(quarters);
+  const ends = [...city.buildings.map((b) => b.door), ...Object.values(city.houses).map((h) => h.door)];
+  const first = findPath(city.grid, ends[0], ends[1]);
+  const bufs = city.grid.astar;
+  assert.ok(bufs, 'buffers kept on the grid');
+  for (let n = 0; n < 200; n++) {
+    const a = ends[(n * 7) % ends.length], b = ends[(n * 13 + 5) % ends.length];
+    const fresh = buildCity(quarters).grid; // never searched before
+    assert.deepEqual(findPath(city.grid, a, b), findPath(fresh, a, b));
+  }
+  assert.equal(city.grid.astar, bufs, 'no new buffers per search');
+  assert.deepEqual(findPath(city.grid, ends[0], ends[1]), first);
+  // a path is still found after the generation counter wraps
+  city.grid.astar.gen = 0xfffffffe;
+  assert.deepEqual(findPath(city.grid, ends[0], ends[1]), first);
+  assert.deepEqual(findPath(city.grid, ends[0], ends[1]), first);
+});
+
 test('lane offsets never put a waypoint on a building or house, and every leg stays walkable', () => {
   const quarters = cityQuarters(ses(Array.from({ length: 30 }, (_, i) => ({ id: 'w' + i, startedAt: i, phase: ['Build', 'Review', 'Fix'][i % 3], batch: 'wf' }))));
   for (const city of [buildCity([]), buildCity(quarters)]) {
