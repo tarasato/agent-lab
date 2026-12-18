@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node server.mjs",
     "demo": "node server.mjs --demo",
+    "demo:swarm": "node server.mjs --demo=swarm",
     "tail": "node server.mjs --tail",
     "lan": "node server.mjs --lan",
     "hooks:dry-run": "node scripts/install-hooks.mjs --dry-run",
