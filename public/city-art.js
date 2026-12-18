@@ -1,0 +1,534 @@
+// Original pixel art for the City theme: a floating sci-fi / magic city at night.
+// Drawn with plain rectangles in code (no image assets), like art.js. World px, 3/4 view.
+import { PHASE_COLORS } from '/lib/groups.mjs';
+import { spotAt, YARD } from '/lib/city.mjs';
+
+export const CPAL = {
+  void: '#04050d', rock: '#1a1430', rockD: '#110d22', rockL: '#2a2148', rim: '#3ef0ff',
+  road: '#20253f', roadD: '#1a1f36', roadL: '#2a3050', lot: '#171c33', yard: '#262d4c', yardL: '#2f375a',
+  cyan: '#3ef0ff', magenta: '#ff4fd8', lime: '#7dff6a', amber: '#ffc247', red: '#ff5468', violet: '#9b7bff', white: '#eef2ff',
+  stone: '#3a4270', stoneD: '#2b3158', stoneL: '#4d5893', glass: '#0b1430', warm: '#ffb347', dark: '#0b0f1c', wood: '#6b4630', woodD: '#4a2f1f',
+};
+
+let ctx = null;
+export function setCtx(c) { ctx = c; }
+export function r(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+const px = (x, y, c) => r(x, y, 1, 1, c);
+export function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+export function glow(x, y, rad, color, a = 0.25) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+  g.addColorStop(0, hexA(color, a)); g.addColorStop(1, hexA(color, 0));
+  ctx.fillStyle = g; ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+}
+function shade(hex, f = 0.7) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v * f)));
+  return '#' + [c((n >> 16) & 255), c((n >> 8) & 255), c(n & 255)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+function rnd(a, b = 0) {
+  let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+function ellipse(cx, cy, rx, ry, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
+function windows(x, y, cols, rows, dx, dy, c, w = 3, h = 4) { for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) r(x + i * dx, y + j * dy, w, h, c); }
+/** Gable roof in 3/4 view: eave band + slope with shingle rows. */
+function roof(x, y, w, h, c) {
+  const d = shade(c, 0.75), l = shade(c, 1.2);
+  for (let i = 0; i < h; i++) { const inset = Math.max(0, Math.round((h - i) * 0.6)); r(x + inset, y + i, w - 2 * inset, 1, i % 3 === 0 ? d : c); }
+  r(x - 2, y + h, w + 4, 2, d); r(x + Math.round(h * 0.6), y, w - 2 * Math.round(h * 0.6), 1, l);
+}
+function wall(x, y, w, h, c) { r(x, y, w, h, c); r(x, y, 2, h, shade(c, 0.8)); r(x + w - 2, y, 2, h, shade(c, 0.8)); r(x, y + h - 1, w, 1, shade(c, 0.6)); }
+
+// ------------------------------------------------------------ static city layer
+
+/** Everything that never moves: void, island, roads, lots, building bodies, houses. */
+export function buildCityStatic(city) {
+  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(city.w, city.h) : Object.assign(document.createElement('canvas'), { width: city.w, height: city.h });
+  const prev = ctx;
+  ctx = cv.getContext('2d');
+  const L = city.land;
+  r(0, 0, city.w, city.h, CPAL.void);
+  for (let i = 0; i < Math.round((city.w * city.h) / 900); i++) px(Math.floor(rnd(i, 7) * city.w), Math.floor(rnd(i, 9) * city.h), rnd(i, 3) < 0.2 ? '#9fb3ff' : rnd(i, 4) < 0.5 ? '#3a4270' : '#262c4c');
+  // the island: rocky underside with crystals, glowing rim
+  for (let x = L.x - 4; x < L.x + L.w + 4; x += 4) {
+    const d = 10 + Math.floor(rnd(x, 1) * 14) + (Math.abs(x - (L.x + L.w / 2)) < L.w / 3 ? 8 : 0);
+    r(x, L.y + L.h, 4, d, CPAL.rock); r(x, L.y + L.h + d - 3, 4, 3, CPAL.rockD);
+    if (rnd(x, 2) < 0.18) { r(x + 1, L.y + L.h + d - 6, 2, 5, rnd(x, 3) < 0.5 ? CPAL.violet : CPAL.cyan); }
+  }
+  r(L.x - 4, L.y - 4, L.w + 8, L.h + 8, CPAL.rockL);
+  r(L.x - 2, L.y - 2, L.w + 4, L.h + 4, CPAL.road);
+  ctx.fillStyle = hexA(CPAL.rim, 0.35); ctx.fillRect(L.x - 4, L.y - 4, L.w + 8, 1); ctx.fillRect(L.x - 4, L.y + L.h + 3, L.w + 8, 1);
+  ctx.fillRect(L.x - 4, L.y - 4, 1, L.h + 8); ctx.fillRect(L.x + L.w + 3, L.y - 4, 1, L.h + 8);
+  // cobbles everywhere on the land
+  for (let y = L.y; y < L.y + L.h; y += 4) for (let x = L.x + ((y / 4) % 2) * 3; x < L.x + L.w; x += 6) {
+    if (rnd(x, y) < 0.45) r(x, y, 4, 2, rnd(y, x) < 0.5 ? CPAL.roadD : CPAL.roadL);
+  }
+  // district lots + yards
+  for (const b of city.buildings) {
+    r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
+    r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
+    for (let x = b.x; x < b.x + b.w; x += 8) r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
+    for (let y = b.y + b.h - YARD; y < b.y + b.h; y += 8) r(b.x, y, b.w, 1, CPAL.yardL);
+    r(b.x, b.y + b.h - 1, b.w, 1, shade(CPAL.yard, 0.6));
+    const fn = BUILDINGS[b.id];
+    if (fn) fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
+  }
+  // rune line down the middle of the roads (dim; pulses are dynamic)
+  for (const y of roadRows(city)) for (let x = L.x + 4; x < L.x + L.w - 4; x += 8) r(x, y, 4, 1, hexA(CPAL.cyan, 0.18));
+  for (const x of roadCols()) for (let y = L.y + 4; y < L.y + 24 + 3 * 120; y += 8) r(x, y, 1, 4, hexA(CPAL.cyan, 0.18));
+  // quarters: ground and street stripes (houses are drawn per frame: residents come and go)
+  for (const q of city.quarters) {
+    r(q.x, q.y, q.w, q.h, '#1b1f38');
+    r(q.x, q.y, q.w, 1, hexA(CPAL.violet, 0.4));
+    for (const s of q.streets) {
+      for (const ly of s.lanes) { r(q.x, ly, q.w, 16, CPAL.road); r(q.x, ly + 7, q.w, 1, hexA(s.color, 0.28)); }
+      r(q.x, s.y, 3, s.rows * 48, hexA(s.color, 0.7)); // phase colour along the street start
+    }
+  }
+  // parks on spare land: glowing trees and crystal lamps
+  for (const pk of city.parks || []) {
+    r(pk.x + 4, pk.y + 4, pk.w - 8, pk.h - 8, '#132238');
+    for (let i = 0; i < (pk.w * pk.h) / 40; i++) px(pk.x + 4 + Math.floor(rnd(i, pk.x) * (pk.w - 8)), pk.y + 4 + Math.floor(rnd(i, pk.y + 1) * (pk.h - 8)), rnd(i, 5) < 0.5 ? '#1b3350' : '#0f1b2e');
+    for (let ty = pk.y + 26; ty < pk.y + pk.h - 4; ty += 30) for (let tx = pk.x + 14; tx < pk.x + pk.w - 10; tx += 30) {
+      const jx = tx + Math.floor(rnd(tx, ty) * 10) - 5, jy = ty + Math.floor(rnd(ty, tx) * 8) - 4;
+      if (rnd(jx, jy) < 0.25) { r(jx - 1, jy - 10, 3, 10, '#55608a'); r(jx - 2, jy - 14, 5, 4, rnd(jx, 1) < 0.5 ? CPAL.cyan : CPAL.violet); continue; }
+      const c = ['#2f7a6a', '#5a3e8a', '#2a5a8a'][Math.floor(rnd(jx, jy + 3) * 3)];
+      r(jx - 1, jy - 6, 2, 6, CPAL.woodD); ellipse(jx, jy - 11, 7, 6, c); ellipse(jx - 2, jy - 13, 3, 2, shade(c, 1.4)); r(jx - 4, jy, 9, 1, 'rgba(0,0,0,0.35)');
+    }
+  }
+  ctx = prev;
+  return cv;
+}
+
+export const roadRows = (city) => { const out = []; for (let k = 0; k <= 3; k++) out.push(city.land.y + 11 + k * 120); return out; };
+export const roadCols = () => { const out = []; for (let k = 0; k <= 4; k++) out.push(32 + 11 + k * 136); return out; };
+
+export function drawHouse(h) {
+  const { x, y, color } = h;
+  r(x, y + 12, 20, 20, '#2a2c48'); r(x, y + 12, 2, 20, '#232540'); r(x + 18, y + 12, 2, 20, '#232540'); r(x, y + 31, 20, 1, '#141628');
+  roof(x - 1, y + 3, 22, 9, shade(color, 0.6));
+  r(x + 14, y, 3, 6, '#3a3550'); // chimney
+  r(x + 8, y + 23, 5, 9, '#1a1426'); px(x + 12, y + 27, CPAL.amber); // door
+  r(x + 3, y + 16, 4, 4, CPAL.glass); r(x + 14, y + 16, 4, 4, CPAL.glass);
+  r(x + 2, y + 32, 16, 1, 'rgba(0,0,0,0.35)');
+}
+
+// ------------------------------------------------------------ district buildings (static parts)
+// Each draws inside its body rect (x, y, w, h); the yard below the body is open ground.
+
+const BUILDINGS = {
+  library(x, y, w, h) {
+    const gx = x + 8, gw = w - 16;
+    wall(gx, y + 30, gw, h - 30, CPAL.stoneD);
+    for (let i = 0; i < 7; i++) { const cx = gx + 4 + i * ((gw - 10) / 6); r(cx, y + 32, 4, h - 36, CPAL.stoneL); r(cx, y + 32, 1, h - 36, '#6a76b8'); }
+    for (let i = 0; i < 6; i++) { const cx = gx + 9 + i * ((gw - 10) / 6); r(cx, y + 36, 5, 14, CPAL.glass); }
+    for (let i = 0; i < 3; i++) r(gx - 2 - i * 2, y + h - 3 + i, gw + 4 + i * 4, 1, CPAL.stoneL); // steps
+    // pediment
+    for (let i = 0; i < 10; i++) r(gx + 2 + (10 - i) * 3, y + 20 + i, gw - 4 - (10 - i) * 6, 1, i % 3 ? CPAL.stone : CPAL.stoneL);
+    r(gx - 2, y + 30, gw + 4, 2, CPAL.stoneL);
+    // spire with a book emblem
+    const sx = x + w / 2 - 6;
+    wall(sx, y + 6, 12, 18, CPAL.stone);
+    for (let i = 0; i < 6; i++) r(sx + i, y + 6 - i, 12 - 2 * i, 1, CPAL.violet);
+    r(sx + 3, y + 10, 6, 5, CPAL.glass);
+    r(x + w / 2 - 5, y + 24, 10, 5, '#e8e2cc'); r(x + w / 2, y + 24, 1, 5, '#9a8f70');
+  },
+  forge(x, y, w, h) {
+    wall(x + 6, y + 26, w - 12, h - 26, '#45293a');
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 12; i++) if ((i + j) % 2) r(x + 8 + i * 8, y + 30 + j * 8, 6, 1, '#553246');
+    roof(x + 4, y + 14, w - 8, 12, '#6b3b3b');
+    // chimney stack
+    wall(x + w - 30, y + 2, 12, 22, '#3b2633'); r(x + w - 32, y, 16, 3, '#2a1a24');
+    // big doorway
+    r(x + w / 2 - 15, y + 38, 30, h - 38, '#1a0f14'); r(x + w / 2 - 16, y + 36, 32, 2, '#7a4a3a');
+    // anvil silhouette in the doorway
+    r(x + w / 2 - 6, y + h - 9, 12, 3, '#3a3a48'); r(x + w / 2 - 3, y + h - 6, 6, 5, '#2a2a36');
+    // holo screen frame
+    r(x + 12, y + 32, 22, 14, '#0b2030'); r(x + 11, y + 31, 24, 1, CPAL.cyan);
+    // sign: hammer
+    r(x + w - 26, y + 34, 14, 10, '#2a1a24'); r(x + w - 22, y + 36, 6, 3, CPAL.amber); r(x + w - 20, y + 39, 2, 4, CPAL.wood);
+  },
+  alchemy(x, y, w, h) {
+    // side hut + cauldron
+    wall(x + 10, y + 40, 30, h - 40, '#2e2850'); roof(x + 8, y + 32, 34, 8, '#4a3a78');
+    r(x + 16, y + 48, 6, 6, CPAL.glass); r(x + 28, y + 52, 6, h - 52, '#1a1426');
+    // tower
+    const tx = x + w / 2 - 10;
+    wall(tx, y + 22, 22, h - 22, '#3a2f66');
+    for (let i = 0; i < 4; i++) r(tx + 8, y + 28 + i * 9, 6, 5, CPAL.glass);
+    for (let i = 0; i < 5; i++) r(tx - 1, y + 26 + i * 8, 24, 1, '#4a3d80');
+    // giant flask on top (glass bulb + neck)
+    ellipse(tx + 11, y + 13, 13, 11, '#a9c4dd'); ellipse(tx + 11, y + 13, 11, 9, '#13203a');
+    r(tx + 8, y - 4 + 4, 6, 6, '#a9c4dd'); r(tx + 9, y + 1, 4, 5, '#13203a');
+    // pipes to the right
+    r(tx + 22, y + 34, 20, 3, '#55608a'); r(tx + 40, y + 34, 3, h - 34, '#55608a'); r(tx + 22, y + 34, 20, 1, '#7a86b8');
+    r(x + w - 26, y + h - 14, 16, 14, '#2a2346'); r(x + w - 25, y + h - 13, 14, 2, '#3e3466');
+  },
+  colosseum(x, y, w, h) {
+    const cx = x + w / 2, cy = y + h - 26;
+    ellipse(cx, cy, w / 2 - 4, 24, '#6b5534');
+    ellipse(cx, cy - 3, w / 2 - 14, 15, '#8a6d40');
+    ellipse(cx, cy - 1, w / 2 - 22, 10, '#b89a5e'); // sand
+    // front wall with arches
+    ctx.save(); ctx.beginPath(); ctx.ellipse(cx, cy, w / 2 - 4, 24, 0, 0, Math.PI); ctx.clip();
+    r(x, cy + 6, w, 30, '#7a6038');
+    for (let i = 0; i < 10; i++) { const ax = x + 8 + i * 10; r(ax, cy + 11, 5, 8, '#2a1f14'); r(ax, cy + 10, 5, 1, '#9a7a48'); }
+    r(x, cy + 6, w, 1, '#a48552');
+    ctx.restore();
+    // pennants on the rim
+    for (let i = 0; i < 5; i++) { const fx = x + 16 + i * 20; r(fx, cy - 30 + Math.abs(i - 2) * 3, 1, 8, '#ccc'); r(fx + 1, cy - 30 + Math.abs(i - 2) * 3, 4, 3, PHASE_COLORS[i]); }
+    // proving pillar in the middle
+    r(cx - 2, cy - 12, 5, 10, CPAL.stoneL); r(cx - 3, cy - 13, 7, 2, CPAL.stone);
+  },
+  skyport(x, y, w, h) {
+    // pad
+    r(x + 6, y + 38, w - 30, h - 40, '#2c3352'); r(x + 6, y + 38, w - 30, 1, '#4a557f'); r(x + 6, y + h - 3, w - 30, 1, '#141a30');
+    const cx = x + 6 + (w - 30) / 2;
+    ellipse(cx, y + 50, 18, 8, '#353e64'); ellipse(cx, y + 50, 16, 7, '#2c3352');
+    r(cx - 5, y + 47, 2, 7, CPAL.amber); r(cx + 4, y + 47, 2, 7, CPAL.amber); r(cx - 4, y + 50, 9, 1, CPAL.amber); // H
+    // control tower
+    const tx = x + w - 22;
+    wall(tx + 4, y + 16, 10, h - 16, CPAL.stone);
+    r(tx, y + 8, 18, 9, '#55608a'); r(tx + 2, y + 10, 14, 4, CPAL.glass); r(tx + 8, y + 2, 2, 6, '#888');
+    // fuel tanks
+    for (let i = 0; i < 2; i++) { r(x + 8 + i * 12, y + 22, 9, 15, '#4a3d63'); r(x + 8 + i * 12, y + 22, 9, 2, '#6a5d8a'); }
+  },
+  observatory(x, y, w, h) {
+    const cx = x + w / 2;
+    wall(x + 18, y + 34, w - 36, h - 34, '#353d68');
+    for (let i = 0; i < 5; i++) r(x + 24 + i * 14, y + 42, 5, 8, CPAL.glass);
+    r(x + 16, y + 33, w - 32, 2, CPAL.stoneL);
+    // dome
+    ctx.fillStyle = '#8f9bc9'; ctx.beginPath(); ctx.arc(cx, y + 34, 26, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#6e7aa8'; ctx.beginPath(); ctx.arc(cx + 4, y + 34, 22, Math.PI * 1.1, Math.PI * 1.9); ctx.fill();
+    for (let i = -2; i <= 2; i++) r(cx + i * 10, y + 14 + Math.abs(i) * 3, 1, 20 - Math.abs(i) * 3, '#5c6894');
+    // dish on the roof
+    r(x + w - 20, y + 22, 2, 12, '#666e90');
+  },
+  teleport(x, y, w, h) {
+    wall(x + 14, y + 36, w - 28, h - 36, '#3a2448');
+    r(x + 12, y + 34, w - 24, 3, '#5a3470');
+    for (let i = 0; i < 4; i++) r(x + 22 + i * 20, y + 44, 8, 6, CPAL.glass);
+    r(x + w / 2 - 6, y + h - 12, 12, 12, '#1a1022');
+    // two pneumatic tubes rising into the sky
+    for (const tx of [x + 30, x + w - 36]) {
+      r(tx, y, 6, 36, 'rgba(169,196,221,0.35)'); r(tx, y, 1, 36, '#a9c4dd'); r(tx + 5, y, 1, 36, '#6f8aa8');
+      for (let j = 4; j < 36; j += 8) r(tx - 1, y + j, 8, 2, '#55608a');
+    }
+    // portal ring frame
+    ctx.strokeStyle = '#7a4a9a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(x + w / 2, y + 20, 13, 13, 0, 0, Math.PI * 2); ctx.stroke();
+  },
+  tavern(x, y, w, h, b) {
+    wall(x + 10, y + 26, w - 20, h - 26, '#5a3d30');
+    for (const fx of [x + 10, x + 40, x + 70, x + w - 12]) r(fx, y + 26, 2, h - 26, CPAL.woodD);
+    r(x + 10, y + 42, w - 20, 2, CPAL.woodD);
+    roof(x + 6, y + 10, w - 12, 15, '#7a3b2b');
+    r(x + 22, y + 2, 8, 12, '#3b2a22');
+    r(x + w / 2 - 6, y + h - 14, 12, 14, '#2a1a12');
+    // hanging sign with a mug
+    r(x + w - 30, y + 28, 1, 4, '#888'); r(x + w - 36, y + 32, 14, 9, CPAL.wood); r(x + w - 32, y + 34, 5, 5, CPAL.amber); px(x + w - 27, y + 35, CPAL.amber);
+    // terrace benches under the first row of seats
+    if (b) { const s0 = spotAt(b, 0), s1 = spotAt(b, Math.max(0, Math.floor((b.w - 12) / 14) - 1)); r(s0.x - 7, s0.y - 7, s1.x - s0.x + 14, 3, CPAL.wood); r(s0.x - 7, s0.y - 4, s1.x - s0.x + 14, 1, CPAL.woodD); }
+  },
+  gate(x, y, w, h) {
+    // wall + two towers + arch
+    wall(x, y + 24, w, h - 24, '#2f3560');
+    for (let i = 0; i < w; i += 6) r(x + i, y + 20, 4, 4, '#2f3560');
+    for (const tx of [x + 4, x + 60]) { wall(tx, y + 8, 22, h - 8, '#39407a'); for (let i = 0; i < 22; i += 6) r(tx + i, y + 4, 4, 4, '#39407a'); r(tx + 8, y + 18, 6, 8, CPAL.glass); }
+    r(x + 28, y + 30, 30, h - 30, '#0b0f24');
+    ctx.fillStyle = '#0b0f24'; ctx.beginPath(); ctx.arc(x + 43, y + 30, 15, Math.PI, 0); ctx.fill();
+    // herald post (capsule receiver) on the right
+    const hx = x + w - 18;
+    r(hx, y + 4, 8, h - 16, 'rgba(169,196,221,0.3)'); r(hx, y + 4, 1, h - 16, '#a9c4dd'); r(hx + 7, y + 4, 1, h - 16, '#6f8aa8');
+    r(hx - 3, y + h - 14, 14, 12, '#55608a'); r(hx - 2, y + h - 12, 12, 5, '#0b1430');
+  },
+  citadel(x, y, w, h, b) {
+    const cx = x + w / 2;
+    wall(x + 10, y + 40, w - 20, h - 40, '#2d3466');
+    for (let i = 0; i < 4; i++) r(x + 18 + i * 18, y + 46, 6, 8, CPAL.glass);
+    r(cx - 8, y + h - 16, 16, 16, '#141836');
+    wall(cx - 16, y + 14, 32, 28, '#39428a');
+    for (let i = 0; i < 3; i++) r(cx - 10 + i * 8, y + 20, 4, 10, CPAL.glass);
+    for (let i = 0; i < 10; i++) r(cx - 14 + i * 1.4, y + 14 - i, 28 - i * 2.8, 1, i % 2 ? '#4d58a8' : '#5a66c0');
+    r(cx - 1, y + 1, 2, 4, '#9fb3ff');
+    if (b) {
+      // plaza: rune circle in the yard, recycling well on the west, fountain on the east
+      ctx.strokeStyle = hexA(CPAL.cyan, 0.25); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(cx, b.y + b.h - YARD / 2, 40, 11, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx, b.y + b.h - YARD / 2, 30, 7, 0, 0, Math.PI * 2); ctx.stroke();
+      const wl = citadelWell(b);
+      ellipse(wl.x, wl.y, 12, 6, '#4a5290'); ellipse(wl.x, wl.y - 1, 9, 4, '#0b1430');
+      r(wl.x - 10, wl.y - 14, 2, 13, CPAL.wood); r(wl.x + 8, wl.y - 14, 2, 13, CPAL.wood); r(wl.x - 11, wl.y - 16, 22, 3, '#7a3b2b');
+      const fn = { x: b.x + b.w - 34, y: b.y + 40 };
+      ellipse(fn.x, fn.y, 14, 6, '#4a5290'); ellipse(fn.x, fn.y - 1, 11, 4, '#1a3a6a'); r(fn.x - 1, fn.y - 12, 3, 10, CPAL.stoneL);
+    }
+  },
+  guild(x, y, w, h) {
+    wall(x + 6, y + 24, w - 12, h - 24, '#3a2a5c');
+    roof(x + 2, y + 8, w - 4, 16, '#5a3e8a');
+    for (let i = 0; i < 5; i++) { const bx = x + 12 + i * ((w - 30) / 4); r(bx, y + 28, 6, 14, PHASE_COLORS[i]); r(bx, y + 42, 3, 2, PHASE_COLORS[i]); r(bx, y + 27, 6, 1, '#ddd'); }
+    // portal arch (swirl is dynamic)
+    r(x + w / 2 - 12, y + 34, 24, h - 34, '#5a3e8a');
+    r(x + w / 2 - 9, y + 38, 18, h - 38, '#0d0820');
+    ctx.fillStyle = '#0d0820'; ctx.beginPath(); ctx.arc(x + w / 2, y + 38, 9, Math.PI, 0); ctx.fill();
+  },
+};
+
+/** The recycling well on the citadel plaza (west side). */
+export const citadelWell = (b) => ({ x: b.x + 30, y: b.y + 44 });
+
+// ------------------------------------------------------------ dynamic layer
+
+/**
+ * Animated details of one district. info: { n: agents working here, res: newest result here
+ * ({ ok, at }) or null, now: ms, mail: {age, source, opened} (gate), summon: bool (guild), recycle: bool }.
+ */
+export function drawBuildingFx(b, t, info, fx) {
+  const { x, y, w, h } = b.body;
+  const on = info.n > 0;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 3);
+  switch (b.id) {
+    case 'library': {
+      const gx = x + 8, gw = w - 16;
+      for (let i = 0; i < 6; i++) { const cx = gx + 9 + i * ((gw - 10) / 6); ctx.globalAlpha = on ? 0.55 + 0.3 * Math.sin(t * 2 + i) : 0.25; r(cx, y + 36, 5, 14, CPAL.cyan); }
+      ctx.globalAlpha = 1;
+      r(x + w / 2 - 3, y + 10, 6, 5, on ? CPAL.cyan : '#2a4a6a');
+      if (on) { // books orbiting the spire
+        for (let i = 0; i < 3; i++) { const a = t * 1.6 + (i * Math.PI * 2) / 3; const bx = x + w / 2 + Math.cos(a) * 16, by = y + 8 + Math.sin(a) * 5; r(bx - 2, by - 1, 4, 3, ['#ff9bd9', '#7fd6ff', '#ffd479'][i]); px(bx, by - 1, '#fff'); }
+        glow(x + w / 2, y + 12, 24, CPAL.cyan, 0.18);
+      }
+      break;
+    }
+    case 'forge': {
+      const cx = x + w / 2;
+      glow(cx, y + 54, 22, CPAL.warm, on ? 0.35 + 0.15 * pulse : 0.12);
+      r(cx - 14, y + 40, 28, 2, hexA(CPAL.warm, on ? 0.7 : 0.3));
+      glow(x + w - 24, y + 1, 10, CPAL.warm, 0.4);
+      if (Math.random() < 0.15) fx.spawn('smoke', x + w - 24, y - 1, {});
+      // holo screen lines
+      for (let i = 0; i < 4; i++) { const lw = 4 + ((i * 7 + Math.floor(t * (on ? 6 : 1))) % 14); r(x + 14, y + 34 + i * 3, lw, 1, hexA(CPAL.cyan, on ? 0.9 : 0.35)); }
+      if (on && Math.random() < 0.35) fx.spawn('spark', cx + (Math.random() - 0.5) * 8, y + h - 10, {});
+      break;
+    }
+    case 'alchemy': {
+      const tx = x + w / 2 - 10;
+      const lvl = Math.round(Math.sin(t * 2) * (on ? 2 : 0.5));
+      ctx.save(); ctx.beginPath(); ctx.ellipse(tx + 11, y + 13, 11, 9, 0, 0, Math.PI * 2); ctx.clip();
+      r(tx, y + 12 + lvl, 22, 12, on ? CPAL.lime : '#3f8a3a');
+      ctx.restore();
+      if (on) { glow(tx + 11, y + 12, 26, CPAL.lime, 0.2); if (Math.random() < 0.4) fx.spawn('bubble', tx + 9 + Math.random() * 4, y + 2, { color: Math.random() < 0.5 ? CPAL.lime : CPAL.violet }); }
+      for (let i = 0; i < 4; i++) r(tx + 8, y + 28 + i * 9, 6, 5, hexA(CPAL.violet, on ? 0.5 + 0.3 * Math.sin(t * 3 + i) : 0.2));
+      if (Math.random() < (on ? 0.12 : 0.03)) fx.spawn('steam', x + w - 18, y + h - 16, {});
+      break;
+    }
+    case 'colosseum': {
+      const cx = x + w / 2, cy = y + h - 26;
+      const age = info.res ? info.now - info.res.at : Infinity;
+      if (age < 2600 && info.res.ok) {
+        ctx.globalAlpha = Math.max(0, 1 - age / 2600);
+        r(cx - 2, y - 40, 5, cy - y + 28, CPAL.lime); glow(cx, cy - 12, 30, CPAL.lime, 0.4);
+        ctx.globalAlpha = 1;
+        if (Math.random() < 0.3) fx.spawn('confetti', cx, cy - 14);
+      } else if (age < 2600) {
+        glow(cx, cy - 8, 26, CPAL.red, 0.35 * (1 - age / 2600));
+        if (Math.random() < 0.6) fx.spawn('smoke', cx + (Math.random() - 0.5) * 10, cy - 12, { dark: true });
+      } else if (on) {
+        ctx.strokeStyle = hexA(CPAL.amber, 0.8); ctx.lineWidth = 1;
+        for (let i = 0; i < 8; i++) { const a = t * 2 + (i * Math.PI) / 4; px(cx + Math.cos(a) * 16, cy - 1 + Math.sin(a) * 6, CPAL.amber); }
+        glow(cx, cy - 8, 18, CPAL.amber, 0.2 + 0.1 * pulse);
+      }
+      // torches
+      for (const tx of [x + 10, x + w - 12]) { r(tx, cy - 8, 2, 8, CPAL.wood); px(tx, cy - 10 + (Math.floor(t * 8) % 2), CPAL.amber); px(tx + 1, cy - 9, CPAL.red); }
+      break;
+    }
+    case 'skyport': {
+      // pad lights chase
+      const n = 8;
+      for (let i = 0; i < n; i++) px(x + 8 + i * ((w - 34) / (n - 1)), y + h - 4, Math.floor(t * 6) % n === i ? CPAL.amber : '#4a3a20');
+      px(x + w - 13, y + 1, Math.floor(t * 2) % 2 ? CPAL.red : '#4a1a20');
+      break;
+    }
+    case 'observatory': {
+      const cx = x + w / 2;
+      if (on) {
+        r(cx - 2, y + 9, 5, 25, '#0b1430');
+        const a = -Math.PI / 2 + Math.sin(t * 0.6) * 0.5;
+        ctx.strokeStyle = hexA('#c9e9ff', 0.5); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx, y + 12); ctx.lineTo(cx + Math.cos(a) * 70, y + 12 + Math.sin(a) * 70); ctx.stroke();
+        glow(cx, y + 12, 16, CPAL.white, 0.25);
+      } else r(cx - 1, y + 10, 3, 24, '#4a5682');
+      // rotating dish
+      const da = t * (on ? 2 : 0.4);
+      const dw = Math.round(Math.abs(Math.cos(da)) * 6) + 1;
+      r(x + w - 19 - dw / 2, y + 17, dw, 5, '#b9c2e0'); px(x + w - 19, y + 16, on ? CPAL.lime : '#888');
+      break;
+    }
+    case 'teleport': {
+      const cx = x + w / 2;
+      // portal ring swirl
+      for (let i = 0; i < 8; i++) { const a = t * (on ? 4 : 1) + (i * Math.PI) / 4; px(cx + Math.cos(a) * 10, y + 20 + Math.sin(a) * 10, i % 2 ? CPAL.magenta : CPAL.violet); }
+      glow(cx, y + 20, 16, CPAL.magenta, on ? 0.3 : 0.1);
+      if (on) for (const [k, tx] of [x + 31, x + w - 35].entries()) { const p = ((t * 0.9 + k * 0.5) % 1); const cyy = k ? y + 34 - p * 36 : y + p * 34; r(tx + 1, cyy, 3, 4, k ? CPAL.lime : CPAL.amber); }
+      const age = info.res ? info.now - info.res.at : Infinity;
+      const light = age < 3000 ? (info.res.ok ? CPAL.lime : CPAL.red) : '#3a2a4a';
+      r(x + w / 2 - 2, y + 37, 4, 2, light); if (age < 3000) glow(x + w / 2, y + 38, 10, light, 0.4);
+      break;
+    }
+    case 'tavern': {
+      for (let i = 0; i < 3; i++) { const wx = x + 18 + i * 30; ctx.globalAlpha = 0.75 + 0.2 * Math.sin(t * 5 + i * 2) * (Math.random() < 0.1 ? 1 : 0.3); r(wx, y + 30, 8, 8, CPAL.warm); r(wx + 3, y + 30, 1, 8, CPAL.woodD); }
+      ctx.globalAlpha = 1;
+      glow(x + w / 2, y + 40, 40, CPAL.warm, 0.1 + (on ? 0.06 : 0));
+      if (Math.random() < 0.05) fx.spawn('smoke', x + 26, y + 1, {});
+      for (const lx of [x + 14, x + w - 16]) { r(lx, y + 46, 3, 4, CPAL.amber); glow(lx + 1, y + 48, 8, CPAL.amber, 0.3); }
+      break;
+    }
+    case 'gate': {
+      // shimmering barrier in the arch
+      for (let i = 0; i < 6; i++) { ctx.globalAlpha = 0.25 + 0.2 * Math.sin(t * 3 + i); r(x + 30 + i * 5, y + 32 + ((i * 7 + Math.floor(t * 10)) % 20), 2, 6, CPAL.cyan); }
+      ctx.globalAlpha = 1;
+      const hx = x + w - 18;
+      const m = info.mail;
+      if (m) {
+        const drop = Math.min(1, m.age / 800);
+        const cyy = y + 4 + drop * (h - 26);
+        r(hx + 2, cyy, 4, 7, '#d8dee9'); r(hx + 2, cyy + 2, 4, 1, CPAL.amber);
+        if (!m.opened) { glow(hx + 4, y + h - 10, 14, CPAL.cyan, 0.4 + 0.2 * pulse); px(hx + 4, y + h - 9, Math.floor(t * 4) % 2 ? CPAL.lime : CPAL.cyan); }
+      }
+      break;
+    }
+    case 'citadel': {
+      const cx = x + w / 2;
+      const bob = Math.sin(t * 1.5) * 2;
+      // floating crystal
+      const cy = y - 8 + bob;
+      ctx.fillStyle = on ? '#7ff6ff' : '#4fb8d8';
+      ctx.beginPath(); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 5, cy); ctx.lineTo(cx, cy + 8); ctx.lineTo(cx - 5, cy); ctx.closePath(); ctx.fill();
+      r(cx - 1, cy - 5, 1, 6, '#e8ffff');
+      glow(cx, cy, on ? 26 : 16, CPAL.cyan, on ? 0.35 : 0.18);
+      for (let i = 0; i < 3; i++) r(cx - 10 + i * 8, y + 20, 4, 10, hexA(CPAL.cyan, on ? 0.6 : 0.25));
+      const wl = citadelWell(b);
+      if (info.recycle) { for (let i = 0; i < 6; i++) { const a = t * 6 + i; px(wl.x + Math.cos(a) * 7, wl.y - 1 + Math.sin(a) * 3, i % 2 ? CPAL.lime : CPAL.cyan); } glow(wl.x, wl.y, 14, CPAL.lime, 0.3); }
+      const fn = { x: b.x + b.w - 34, y: b.y + 40 };
+      for (let i = 0; i < 3; i++) px(fn.x - 1 + i, fn.y - 13 - ((t * 8 + i * 3) % 4), '#9fd6ff');
+      break;
+    }
+    case 'guild': {
+      const cx = x + w / 2;
+      const s = info.summon ? 1 : 0.35;
+      for (let i = 0; i < 10; i++) { const a = t * (info.summon ? 5 : 1.5) + (i * Math.PI) / 5; px(cx + Math.cos(a) * 6, y + 46 + Math.sin(a) * 9, i % 2 ? CPAL.magenta : CPAL.violet); }
+      glow(cx, y + 46, 20, CPAL.magenta, 0.3 * s);
+      break;
+    }
+    default: break;
+  }
+}
+
+/** House windows: lit while the resident works, dark with a green check when done. */
+export function drawHouseFx(hs, t, mode) {
+  const { x, y } = hs;
+  if (mode === 'done') {
+    r(x + 6, y + 5, 8, 7, '#0e2a18'); px(x + 8, y + 9, CPAL.lime); px(x + 9, y + 10, CPAL.lime); px(x + 10, y + 9, CPAL.lime); px(x + 11, y + 8, CPAL.lime); px(x + 12, y + 7, CPAL.lime);
+    return;
+  }
+  const c = mode === 'waiting' ? CPAL.amber : mode === 'idle' ? '#7f8fb8' : CPAL.warm;
+  const a = 0.75 + 0.2 * Math.sin(t * 2 + x);
+  ctx.globalAlpha = a; r(x + 3, y + 16, 4, 4, c); r(x + 14, y + 16, 4, 4, c); ctx.globalAlpha = 1;
+  if (mode !== 'idle' && Math.random() < 0.01) px(x + 15, y - 1, '#9aa3bd');
+}
+
+/** A coloured disc under an agent's feet (its street / phase colour). */
+export function drawFootRing(x, y, color, a = 0.55) { ctx.globalAlpha = a; ellipse(x, y, 7, 2.5, color); ctx.globalAlpha = 1; }
+
+/** Pulsing ring under the hovered / selected agent. */
+export function drawSelectRing(x, y, t, color) {
+  ctx.strokeStyle = color; ctx.lineWidth = 1;
+  ctx.globalAlpha = 0.6 + 0.4 * Math.sin(t * 6);
+  ctx.beginPath(); ctx.ellipse(x + 0.5, y + 0.5, 9, 3.5, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+/** Yellow beacon over someone waiting for approval. */
+export function drawBeacon(x, y, t) {
+  const b = Math.round(Math.sin(t * 6) * 1.5);
+  glow(x, y - 36 + b, 10, CPAL.amber, 0.45);
+  r(x - 2, y - 42 + b, 4, 8, CPAL.amber); r(x - 2, y - 32 + b, 4, 3, CPAL.amber);
+  r(x - 1, y - 41 + b, 2, 6, '#2a1600'); r(x - 1, y - 31 + b, 2, 1, '#2a1600');
+}
+
+/** Summon / leave flash. p = 0..1. */
+export function drawPortalFlash(x, y, p) {
+  const a = Math.max(0, 1 - p);
+  glow(x, y - 12, 18 + p * 10, CPAL.magenta, 0.5 * a);
+  ctx.globalAlpha = a;
+  for (let i = 0; i < 8; i++) { const ang = (i * Math.PI) / 4 + p * 3; px(x + Math.cos(ang) * (4 + p * 12), y - 12 + Math.sin(ang) * (6 + p * 14), i % 2 ? CPAL.magenta : CPAL.white); }
+  r(x - 1, y - 30, 2, 30, CPAL.violet);
+  ctx.globalAlpha = 1;
+}
+
+/** The airship of the skyport: docked, lifting off (ok) or tilting with smoke (failed). */
+export function drawAirship(b, t, res, now, fx) {
+  const cx = b.body.x + 6 + (b.body.w - 30) / 2, baseY = b.body.y + 40;
+  const age = res ? now - res.at : Infinity;
+  let dy = Math.sin(t * 1.5) * 1, tilt = 0;
+  if (age < 3000 && res.ok) { dy -= Math.pow(age / 1000, 2) * 40; if (Math.random() < 0.8) fx.spawn('smoke', cx, baseY + dy + 6, {}); }
+  else if (age < 3000) { tilt = 4; if (Math.random() < 0.5) fx.spawn('smoke', cx + 6, baseY + dy - 4, { dark: true }); }
+  if (age >= 3000 && age < 6000 && res.ok) return; // away on its trip, back in a moment
+  const y0 = baseY + dy;
+  ellipse(cx + tilt, y0 - 8, 16, 6, '#9aa6d8'); ellipse(cx + tilt, y0 - 9, 14, 4, '#b9c2e0');
+  r(cx - 16 + tilt, y0 - 9, 4, 2, CPAL.magenta); r(cx + 13 + tilt, y0 - 12, 3, 8, '#6a76b8');
+  r(cx - 6, y0 - 2, 12, 4, CPAL.wood); r(cx - 4, y0 - 1, 2, 2, CPAL.warm); r(cx + 2, y0 - 1, 2, 2, CPAL.warm);
+  r(cx - 5, y0 - 3, 1, 2, '#666'); r(cx + 4, y0 - 3, 1, 2, '#666');
+  if (age < 3000 && res.ok) { r(cx - 1, y0 + 3, 3, 4, CPAL.amber); px(cx, y0 + 7, CPAL.red); }
+}
+
+// ------------------------------------------------------------ activity glyphs (over heads)
+
+const GLYPHS = {
+  microscope: ['.#####.', '#.....#', '#.###.#', '#.....#', '#.###.#', '#.....#', '.#####.'], // book
+  computer: ['.####..', '.#####.', '..##...', '..##...', '..##...', '..##...', '..##...'], // hammer
+  flask: ['..###..', '..#.#..', '..#.#..', '.#...#.', '#.###.#', '#######', '.#####.'],
+  centrifuge: ['#.....#', '.#...#.', '..#.#..', '...#...', '..#.#..', '.#...#.', '#.....#'], // crossed swords
+  antenna: ['...#...', '...#...', '.#####.', '..###..', '..#.#..', '.#...#.', '.......'], // star
+  rocket: ['..###..', '.#####.', '#######', '.#####.', '..#.#..', '..###..', '.......'], // airship
+  tube: ['..###..', '.#...#.', '.#####.', '.#...#.', '.#####.', '.#...#.', '..###..'], // capsule
+  summon: ['..###..', '.#...#.', '#..#..#', '#.#.#.#', '#..#..#', '.#...#.', '..###..'],
+  talk: ['#####..', '#...#..', '#...#..', '#####..', '.#.....', '.......', '.......'],
+  console: ['...#...', '.#.#.#.', '..###..', '#######', '..###..', '.#.#.#.', '...#...'], // spark
+  recycle: ['..###..', '.#...#.', '#.....#', '#..#..#', '#.....#', '.#...#.', '..##...'],
+};
+const GLYPH_COLOR = { microscope: CPAL.cyan, computer: CPAL.warm, flask: CPAL.lime, centrifuge: CPAL.amber, antenna: CPAL.white, rocket: '#9fd6ff', tube: CPAL.magenta, summon: CPAL.violet, talk: '#c9ffec', console: CPAL.cyan, recycle: CPAL.lime };
+
+/** Small activity glyph on a dark chip, centred at (x, y). */
+export function drawGlyph(station, x, y, alpha = 1) {
+  const g = GLYPHS[station]; if (!g) return;
+  ctx.globalAlpha = alpha * 0.85; r(x - 5, y - 5, 11, 11, '#0b0f1c'); ctx.globalAlpha = alpha;
+  const c = GLYPH_COLOR[station] || CPAL.white;
+  for (let j = 0; j < 7; j++) for (let i = 0; i < 7; i++) if (g[j][i] === '#') px(x - 3 + i, y - 3 + j, c);
+  ctx.globalAlpha = 1;
+}
+
+/** Mug in hand for agents at the tavern. */
+export function drawMug(x, y) { r(x + 4, y - 14, 3, 3, CPAL.amber); px(x + 7, y - 13, CPAL.amber); px(x + 5, y - 15, '#fff'); }
+
+/** Tiny holo-desk at a house door while the resident thinks at home. */
+export function drawHoloDesk(x, y, t) {
+  r(x - 5, y - 6, 10, 1, hexA(CPAL.cyan, 0.8));
+  ctx.globalAlpha = 0.35 + 0.15 * Math.sin(t * 4); r(x - 5, y - 13, 10, 7, CPAL.cyan); ctx.globalAlpha = 1;
+  for (let i = 0; i < 2; i++) r(x - 4, y - 12 + i * 3, 3 + ((Math.floor(t * 4) + i * 3) % 6), 1, '#e8ffff');
+}
+
+/** Rune pulses travelling along the main roads (cheap: a few pixels). */
+export function drawRoadPulses(city, t) {
+  const rows = roadRows(city);
+  rows.forEach((y, i) => { const x = city.land.x + ((t * 60 + i * 97) % city.land.w); r(x, y, 6, 1, CPAL.cyan); glow(x + 3, y, 6, CPAL.cyan, 0.25); });
+}
+
+/** Static art of one district (for the guide icons): lot, yard and building. */
+export function drawDistrict(b) {
+  r(b.x, b.y, b.w, b.h - YARD, CPAL.lot); r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
+  const fn = BUILDINGS[b.id];
+  if (fn) fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
+}

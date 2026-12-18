@@ -34,6 +34,7 @@ export const I18N = {
       title: 'City legend', head: 'Archmage', overview: 'Overview', follow: 'Follow', unfollow: 'Stop following', close: 'Close',
       here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
       hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
+      hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building',
       note: 'City theme: the same events as the lab, drawn as a floating city · only short summaries are shown, never message content or secrets',
       legend: {
         observatory: ['Observatory', 'Web search / fetch · the dome opens and the telescope beams at the sky'],
@@ -50,7 +51,7 @@ export const I18N = {
         quarter: ['Guild quarter + streets', 'One quarter per workflow run (phases such as Build / Review / Fix are its streets, with a done / total plaque), one per burst of same-type sub-agents, and the Commons for the rest · each sub-agent has a house: lit = working, dark + check = done · a sub-agent thinks at home'],
         portal: ['Summoning portal', 'A sub-agent starts (appears in a flash) / finishes (reports, then vanishes)'],
         beacon: ['Raised hand + yellow beacon', 'Waiting for your approval (permission)'],
-        hud: ['Herald board (top left)', 'Same fields as your Claude Code status line + agents working / idle / total, and the workflow phases'],
+        hud: ['Herald board (top left)', 'Same fields as your Claude Code status line + agents working / idle / total, and the workflow phases · click it to fold it to one line (remembered)'],
       },
     },
     legend: {
