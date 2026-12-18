@@ -556,4 +556,53 @@ test('world: touch hit slop keeps agents tappable at the 12-country overview (ph
   tap('touch');
   assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'agent', 'a finger gets the slop');
   assert.ok(h.city.debug.selected.id.startsWith('c04/'), 'an agent of the tapped country');
+  // tapped in the overview: the camera frames that country (the thought sheet shrinks the stage)
+  assert.equal(h.city.debug.flySid, 'c04');
+  h.tick(16, 200);
+  assert.ok(h.view.width / h.city.debug.cam.w > k * 2, 'zoomed in on the country');
+});
+
+test('world overview (12 countries): banners only — no agent tags, quarter signs or chatter; banners never overlap', () => {
+  const h = harness({ w: 390 * 3, h: 500 * 3 });
+  globalThis.window.devicePixelRatio = 3;
+  try {
+    const list = twelve(12, 6);
+    for (const s of list) { s.country = { name: 'Country ' + s.id, key: 'k' + s.id }; for (const a of Object.values(s.agents)) if (a.kind !== 'head') { a.phase = 'Build'; a.batch = 'wf'; a.label = 'impl:' + a.id; } }
+    Object.assign(list[3].agents.c3a1, { status: 'waiting', station: 'waiting', summary: 'needs you' });
+    h.sessions = list;
+    h.tick(16, 200);
+    h.city.onKey({ key: '0' });
+    h.tick(16, 60);
+    texts.length = 0;
+    h.tick(16, 1);
+    const drawn = texts.map((t) => t.s);
+    assert.ok(!drawn.includes(I18N.en.city.head), 'no head tags far out');
+    assert.deepEqual(drawn.filter((x) => x.startsWith('impl:')), ['impl:c3a1'], 'only the waiting agent is tagged');
+    assert.ok(!drawn.some((x) => /^WORKFLOW|^BUILD/.test(x)), 'no quarter signs / street plaques');
+    assert.ok(drawn.some((x) => x.includes('needs you')), 'a waiting agent still speaks up');
+    const bn = h.city.debug.banners;
+    assert.equal(bn.length, 12);
+    for (let i = 0; i < bn.length; i++) for (let j = i + 1; j < bn.length; j++) {
+      const a = bn[i], b = bn[j];
+      assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), `banners ${a.sid} / ${b.sid} overlap`);
+    }
+    // the frame buffer is bounded by the canvas, not by the size of the world
+    const { buffer, world } = h.city.debug;
+    assert.ok(world.w > h.view.width, 'the world is bigger than the canvas');
+    assert.ok(buffer.w <= h.view.width + 128 && buffer.h <= h.view.height + 128, `buffer ${buffer.w}x${buffer.h} for a ${h.view.width}x${h.view.height} canvas`);
+  } finally { globalThis.window.devicePixelRatio = 1; }
+});
+
+test('world: the touch hint wraps instead of being cut, so "hold for a tooltip" is always shown', () => {
+  const mm = globalThis.matchMedia;
+  globalThis.matchMedia = (q) => ({ matches: /coarse/.test(q) });
+  try {
+    const h = harness({ w: 390, h: 500 });
+    h.sessions = twelve(3, 1);
+    texts.length = 0;
+    h.tick(16, 2);
+    const drawn = texts.map((t) => t.s).join(' | ');
+    assert.ok(drawn.includes('hold for a tooltip'), drawn);
+    assert.ok(!/buil…/.test(drawn), 'not clipped');
+  } finally { globalThis.matchMedia = mm; }
 });

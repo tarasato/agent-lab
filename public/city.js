@@ -607,6 +607,9 @@ export function createWorld(env) {
     if (hit && hit.kind === 'control') { onAct(hit.act, hit.sid || null); return; }
     select(hit);
     const t = hit && hit.kind === 'agent' ? selectedAgent(hit) : null;
+    // tapped in the overview: frame that agent's country (the thought log takes part of the screen
+    // on a phone, and the agent should stay big enough to see)
+    if (t && mode === 'auto' && !flySid && countries.size > 1) { flySid = t.sid; setFocus(t.sid); }
     if (t) openThoughts(t.sid, t.aid);
   }
   function select(e) {
@@ -923,6 +926,8 @@ export function createWorld(env) {
     c.textBaseline = 'middle'; c.textAlign = 'center';
     const shown = [...countries.values()].filter((K) => K.city && K.wc && countryInView(K, 0));
     const bigSigns = C.BLOCK_W * k > 150 * D;
+    // zoomed far out (overview of many countries): only the banners, plus agents that need you
+    const far = countries.size > 1 && C.BLOCK_W * k < 40 * D;
     const sfs = Math.max(Math.round(10 * D), Math.round(k * 3.4));
     const plaques = [];
     for (const K of shown) {
@@ -961,7 +966,7 @@ export function createWorld(env) {
         c.fillStyle = col; c.fillText(txt, p.x, p.y);
         placeLabel(plaques, { x: p.x - w / 2, y: p.y - sfs * 0.65, w, h: sfs * 1.3 }, { keep: true });
       }
-      quarterSigns(c, K, s, k, D, plaques);
+      if (!far) quarterSigns(c, K, s, k, D, plaques);
       boardPlaque(c, K, k, D, plaques);
       // Ding! at the gate
       const mail = K.frameInfo.mail;
@@ -982,8 +987,9 @@ export function createWorld(env) {
         c.globalAlpha = 1;
       }
     }
-    const placed = [...plaques];
-    for (const K of shown) if (getSession(K.sid)) agentLabels(c, t, nowMs, K, k, fs, D, placed);
+    const flags = layoutBanners(c, k, D, shown);
+    const placed = [...plaques, ...flags.map((b) => b.box)];
+    for (const K of shown) if (getSession(K.sid)) agentLabels(c, t, nowMs, K, k, fs, D, placed, far);
     // zoomed out, a courier is a few px: a glowing scroll marker keeps it visible
     if (k < 1.2) {
       const nowP = performance.now();
@@ -997,19 +1003,37 @@ export function createWorld(env) {
         c.globalAlpha = 1;
       }
     }
-    countryBanners(c, t, k, D, shown);
+    drawBanners(c, D, flags);
     hud(c, nowMs, D);
     drawCompass(c);
     minimap(c, D);
     if (nowMs < hintUntil) {
       c.font = font(Math.round(11 * D), 600); c.textAlign = 'left';
       const mr = miniRect();
-      const tx = clip(c, touchUI ? T.city.hintTouch : T.city.hint, (mr ? mr.x : view.width) - 30 * D);
-      const w = c.measureText(tx).width + 14 * D;
-      rr(c, 8 * D, view.height - 30 * D, w, 22 * D, 6 * D, 'rgba(8,11,24,0.8)', 'rgba(62,240,255,0.5)', D);
-      c.fillStyle = '#c7cfe8'; c.fillText(tx, 15 * D, view.height - 19 * D); c.textAlign = 'center';
+      // wrapped at the " · " breaks (never cut): on a phone the touch hint takes two or three lines
+      const lines = wrapHint(c, touchUI ? T.city.hintTouch : T.city.hint, (mr ? mr.x : view.width) - 30 * D);
+      const lh = 16 * D;
+      const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 14 * D, h = lines.length * lh + 6 * D;
+      rr(c, 8 * D, view.height - 8 * D - h, w, h, 6 * D, 'rgba(8,11,24,0.8)', 'rgba(62,240,255,0.5)', D);
+      c.fillStyle = '#c7cfe8';
+      lines.forEach((l, i) => c.fillText(l, 15 * D, view.height - 8 * D - h + 3 * D + lh * (i + 0.5)));
+      c.textAlign = 'center';
     }
     if (!countries.size) { c.font = font(Math.round(13 * D)); c.fillStyle = '#c7cfe8'; c.fillText(T.empty, view.width / 2, view.height * 0.6); }
+  }
+
+  /** Split a " · "-separated hint into lines no wider than max (a part wider than max is clipped). */
+  function wrapHint(c, text, max) {
+    const parts = String(text).split(' · ');
+    const lines = [];
+    let cur = '';
+    for (const p of parts) {
+      const next = cur ? cur + ' · ' + p : p;
+      if (!cur || c.measureText(next).width <= max) cur = next;
+      else { lines.push(cur); cur = p; }
+    }
+    if (cur) lines.push(cur);
+    return lines.map((l) => clip(c, l, max));
   }
 
   // quarter signs + street plaques (PHASE · done/total): the quarter sign goes first; a street
@@ -1058,22 +1082,60 @@ export function createWorld(env) {
     c.textAlign = 'center';
   }
 
-  /** Country name + flag over each island (tap = fly there); asleep countries say so. */
-  function countryBanners(c, t, k, D, shown) {
-    banners = [];
+  /**
+   * Country name + flag over each island (tap = fly there); asleep countries say so. Laid out
+   * before the other labels: a banner that runs into the next one on its row is cut short (the
+   * "asleep" note goes first, then the name), and agent tags / bubbles keep clear of them.
+   */
+  function layoutBanners(c, k, D, shown) {
     const bfs = Math.round((countries.size > 1 ? 11 : 10) * D);
-    c.font = font(bfs, 800); c.textAlign = 'left';
-    for (const K of shown) {
+    c.font = font(bfs, 800);
+    const fw = bfs * 1.6, h = bfs * 1.6, gap = 3 * D;
+    const cb = compassBox();
+    const out = shown.map((K) => {
       const L = K.city.land;
       const p = S(K.wc.x + L.x, K.wc.y + L.y - 6, k);
-      const name = K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : '');
-      const fw = bfs * 1.6, fh = bfs * 1.1;
-      const txt = clip(c, name, Math.max(80 * D, L.w * k - fw - bfs * 2));
-      const w = fw + c.measureText(txt).width + bfs * 1.4, h = bfs * 1.6;
-      const box = { x: Math.max(2 * D, p.x), y: Math.max(2 * D, p.y - h), w, h };
+      const full = K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : '');
+      const max = Math.max(80 * D, L.w * k - fw - bfs * 2);
+      const box = { x: Math.max(2 * D, p.x), y: Math.max(2 * D, p.y - h), w: 0, h };
       if (hudBox && box.x < hudBox.x + hudBox.w && box.y < hudBox.y + hudBox.h) box.y = Math.max(box.y, hudBox.y + hudBox.h + 4 * D); // not under the herald board
-      const cb = compassBox();
       if (box.x < cb.x + cb.w && box.y < cb.y + cb.h) box.y = Math.max(box.y, cb.y + cb.h + 4 * D, hudBox ? hudBox.y + hudBox.h + 4 * D : 0); // nor under the compass
+      return { K, box, full, name: K.wc.name, max, fw, bfs };
+    });
+    const textW = (txt) => fw + c.measureText(txt).width + bfs * 1.4;
+    for (const b of out) { b.txt = clip(c, b.full, b.max); b.box.w = textW(b.txt); }
+    // left to right: a banner that would run into a later one on its row gets the room up to it
+    const byX = out.slice().sort((a, b) => a.box.x - b.box.x);
+    for (let i = 0; i < byX.length; i++) {
+      const a = byX[i];
+      let room = Infinity;
+      for (let j = i + 1; j < byX.length; j++) {
+        const b = byX[j];
+        if (b.box.y < a.box.y + a.box.h && a.box.y < b.box.y + b.box.h && b.box.x >= a.box.x + fw + bfs * 3) room = Math.min(room, b.box.x - gap - a.box.x);
+      }
+      if (a.box.w <= room) continue;
+      const avail = room - fw - bfs * 1.4;
+      a.txt = textW(a.name) <= room ? a.name : avail >= bfs * 2 ? clip(c, a.name, avail) : '';
+      a.box.w = Math.max(fw + bfs, Math.min(room, textW(a.txt)));
+    }
+    // still overlapping (stacked at the same spot, e.g. pushed under the herald board): move down
+    const byY = out.slice().sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+    for (let i = 1; i < byY.length; i++) {
+      const b = byY[i].box;
+      for (let j = 0; j < i; j++) {
+        const a = byY[j].box;
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) b.y = a.y + a.h + gap;
+      }
+    }
+    return out;
+  }
+  function drawBanners(c, D, list) {
+    banners = [];
+    c.textAlign = 'left';
+    for (const { K, box, txt, fw, bfs } of list) {
+      const { w, h } = box;
+      const fh = bfs * 1.1;
+      c.font = font(bfs, 800);
       const hot = isHot('flag', K.sid, K.sid) || flySid === K.sid;
       rr(c, box.x, box.y, w, h, h * 0.3, 'rgba(8,11,24,0.85)', hot ? '#ffffff' : K.wc.color, D);
       const fx0 = box.x + bfs * 0.5, fy0 = box.y + (h - fh) / 2;
@@ -1084,15 +1146,17 @@ export function createWorld(env) {
         else c.fillRect(fx0 + (fw / 3) * i, fy0, fw / 3 + 0.5, fh);
       }
       if (K.wc.flag) { c.fillStyle = '#ffffff'; c.textAlign = 'center'; c.font = font(Math.round(bfs * 0.8), 800); c.fillText(K.wc.flag.rune, fx0 + fw / 2, fy0 + fh / 2); c.textAlign = 'left'; c.font = font(bfs, 800); }
-      c.globalAlpha = K.sleeping ? 0.7 : 1;
-      c.fillStyle = '#ffffff'; c.fillText(txt, fx0 + fw + bfs * 0.5, box.y + h / 2);
-      c.globalAlpha = 1;
+      if (txt) {
+        c.globalAlpha = K.sleeping ? 0.7 : 1;
+        c.fillStyle = '#ffffff'; c.fillText(txt, fx0 + fw + bfs * 0.5, box.y + h / 2);
+        c.globalAlpha = 1;
+      }
       banners.push({ sid: K.sid, ...box });
     }
     c.textAlign = 'center';
   }
 
-  function agentLabels(c, t, nowMs, K, k, fs, D, placed) {
+  function agentLabels(c, t, nowMs, K, k, fs, D, placed, far = false) {
     const s = getSession(K.sid);
     const names = getNames(K.sid);
     const ox = K.wc.x, oy = K.wc.y;
@@ -1106,15 +1170,16 @@ export function createWorld(env) {
       const ag = a.agent;
       const failed = !!(ag.result && nowMs - ag.result.at < 2500 && ag.result.ok === false);
       const hot = hl(a);
-      const urgent = (a.head && !K.sleeping) || failed || (a.shown === 'waiting' && a.mode === 'live') || hot;
-      const partner = talk && !a.head && ag.id === partnerId;
+      // far out the head is one of many: only what needs you (waiting, failed) or what you point at
+      const urgent = (a.head && !K.sleeping && !far) || failed || (a.shown === 'waiting' && a.mode === 'live') || hot;
+      const partner = talk && !a.head && ag.id === partnerId && !far;
       return { a, ag, failed, urgent, hot, partner, prio: hot ? 5 : a.head ? 4 : urgent ? 3 : partner ? 2 : a.walking ? 0 : 1 };
     }).sort((p, q) => q.prio - p.prio || q.a.y - p.a.y);
     for (const { a, ag, failed, urgent, hot, partner } of entries) {
       const sit = !a.walking && a.dest && a.dest.sit && a.shown === 'coffee' ? 4 : 0;
       const p = S(ox + a.x, oy + a.y - 31 - sit - (a.head ? 6 : 0), k);
       let topY = p.y;
-      if ((pol.tag !== 'none' || urgent) && !(K.sleeping && !hot && k < 2.5)) {
+      if (((pol.tag !== 'none' && !far) || urgent) && !(K.sleeping && !hot && k < 2.5)) {
         const name = a.head ? T.city.head : names[ag.id] || ag.label || T.researcher;
         c.font = font(fs, 700);
         const nm = clip(c, name, pol.tag === 'full' || urgent ? Math.max(k * 46, fs * 7) : Math.max(fs * 3, pol.clipPx - fs * 0.8));
@@ -1130,8 +1195,8 @@ export function createWorld(env) {
       if (K.sleeping) continue;
       // bubbles: only what matters (the glyph shows the activity); everything when hovered / selected or a tiny team
       const text = speech(a, t, talk, partner, failed);
-      const important = urgent || partner || (a.head && (a.talkWith || a.reading));
-      if (text && (important || (crowd <= 4 && pol.bubbles === 'all'))) {
+      const important = urgent || partner || (a.head && !far && (a.talkWith || a.reading));
+      if (text && (important || (!far && crowd <= 4 && pol.bubbles === 'all'))) {
         c.font = font(fs, 600);
         const tx = clip(c, text, Math.max(k * 70, fs * 10));
         const tw = c.measureText(tx).width + fs;
