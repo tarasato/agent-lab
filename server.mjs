@@ -11,6 +11,7 @@ import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
 import { findAgentMeta } from './lib/meta.mjs';
 import { startDemo } from './lib/demo.mjs';
+import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,7 +34,7 @@ export function parseArgs(argv) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/sysparse.mjs']);
 const MAX_SESSIONS = 12;
 
 export function createLabServer(opts) {
@@ -42,6 +43,11 @@ export function createLabServer(opts) {
   const usageThrottle = new Map();
   const transcripts = new Map(); // sid -> transcript path (from hook posts)
   const AGENT_IDLE_MS = opts.agentIdleMs || 20 * 60 * 1000;
+  const sidRoot = new Map(); // sid → Claude Code pid (learnt from hook posts, Linux only)
+  const sysEvery = opts.sysEveryMs || 1000;
+  const sampler = opts.sysmon === false ? null : createSampler({ sidRoot, getAgents: () => labAgents(state) });
+  let sysTimer = null;
+  let lastSys = null;
   const modes = [];
   if (opts.demo) modes.push('demo'); else modes.push('hooks');
   if (opts.tail) modes.push('tail');
@@ -78,6 +84,27 @@ export function createLabServer(opts) {
     if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx }, model: u.model, branch: u.branch }]);
   }
 
+  // btop view: sample the machine about once a second, only while a browser is connected
+  function sysTick() {
+    let d = null;
+    try { d = sampler.sample(); } catch { d = null; }
+    if (!d) return;
+    lastSys = d;
+    const data = `event: sys\ndata: ${JSON.stringify(d)}\n\n`;
+    for (const res of clients) res.write(data);
+  }
+  function sysWatch() {
+    if (!sampler) return;
+    if (clients.size && !sysTimer) { lastSys = null; sysTick(); sysTimer = setInterval(sysTick, sysEvery); }
+    else if (!clients.size && sysTimer) { clearInterval(sysTimer); sysTimer = null; }
+  }
+  function learnRoot(sid, ppid) {
+    if (!sampler || !sampler.linux || !Number.isInteger(ppid) || ppid <= 1) return;
+    if (sidRoot.has(sid) && fs.existsSync('/proc/' + sidRoot.get(sid))) return; // a resumed session gets a new pid
+    const root = claudeAncestor(ppid);
+    if (root) { sidRoot.set(sid, root); if (sidRoot.size > 64) sidRoot.delete(sidRoot.keys().next().value); }
+  }
+
   function hostAllowed(req) {
     if (opts.lan) return true;
     const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
@@ -108,7 +135,7 @@ export function createLabServer(opts) {
         }
         const evs = Array.isArray(j.events) ? j.events.slice(0, 20) : [];
         publish(evs);
-        if (evs[0] && evs[0].sid) hookUsage(String(evs[0].sid), j.transcriptPath);
+        if (evs[0] && evs[0].sid) { hookUsage(String(evs[0].sid), j.transcriptPath); learnRoot(String(evs[0].sid), j.ppid); }
         res.writeHead(204); res.end();
       });
       return;
@@ -119,8 +146,10 @@ export function createLabServer(opts) {
     if (url.pathname === '/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write(`event: snapshot\ndata: ${JSON.stringify({ state: snapshot(state), serverNow: Date.now(), modes })}\n\n`);
+      if (lastSys) res.write(`event: sys\ndata: ${JSON.stringify(lastSys)}\n\n`);
       clients.add(res);
-      req.on('close', () => clients.delete(res));
+      sysWatch();
+      req.on('close', () => { clients.delete(res); sysWatch(); });
       return;
     }
 
@@ -164,7 +193,8 @@ export function createLabServer(opts) {
   const stoppers = [];
 
   return {
-    server, state, publish, modes, sweep, transcripts,
+    server, state, publish, modes, sweep, transcripts, sidRoot,
+    sysActive: () => !!sysTimer,
     listen() {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -186,11 +216,19 @@ export function createLabServer(opts) {
     close() {
       clearInterval(heartbeat);
       clearInterval(sweeper);
+      if (sysTimer) { clearInterval(sysTimer); sysTimer = null; }
       for (const s of stoppers) s();
       for (const r of clients) r.end();
       return new Promise((r) => server.close(() => r()));
     },
   };
+}
+
+/** Lab agents in the shape the process linker wants. */
+export function labAgents(state) {
+  const out = [];
+  for (const s of Object.values(state.sessions)) for (const a of Object.values(s.agents)) out.push({ sid: s.id, aid: a.id, tool: a.tool, station: a.station, status: a.status, since: a.since });
+  return out;
 }
 
 function lanAddresses() {
