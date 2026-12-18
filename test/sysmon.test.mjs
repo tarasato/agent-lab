@@ -296,3 +296,33 @@ test('server streams `sys` samples only while a browser is connected', async (t)
   applyEvent(st, { ts: 9000, sid: 'S', aid: 'a', type: 'tool_start', tool: 'Bash', station: 'centrifuge', summary: 'npm test' });
   assert.equal(labAgents(st).find((x) => x.aid === 'a').since, 9000);
 });
+
+test('hook ppid → session\'s Claude Code pid → shells link per session; repeated command links via toolAt', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-proc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const proc = path.join(root, 'proc');
+  const cc = (pid) => ({ pid, ppid: 1, comm: 'claude', ticks: 0, start: 10 });
+  const procs = [
+    cc(100), { pid: 150, ppid: 100, comm: 'sh', ticks: 0, start: 9000 }, // hook of session S runs under sh
+    cc(700), { pid: 750, ppid: 700, comm: 'node', ticks: 0, start: 9000 }, // hook of session T
+    { pid: 200, ppid: 100, comm: 'bash', cmdline: 'bash\0-c\0npm test', ticks: 0, start: 10000 },
+    { pid: 800, ppid: 700, comm: 'bash', cmdline: 'bash\0-c\0npm test', ticks: 0, start: 10000 },
+  ];
+  fakeProc(proc, { stat: STAT_A, procs });
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: os.tmpdir(), procRoot: proc, sysRoot: path.join(root, 'sys') });
+  const { port } = await lab.listen();
+  t.after(() => lab.close());
+  const post = (sid, ppid, evs) => fetch(`http://127.0.0.1:${port}/hook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ppid, events: evs.map((e) => ({ sid, aid: 'main', ...e })) }) });
+  const bash = (ts) => ({ type: 'tool_start', tool: 'Bash', station: 'centrifuge', summary: 'npm test', ts });
+  // shells start at boot (1000 ms) + 100 s. S ran the same command long before: only toolAt is near.
+  await post('S', 150, [bash(30_000), { type: 'tool_end', tool: 'Bash', station: 'centrifuge', ok: true, ts: 40_000 }, bash(101_000)]);
+  await post('T', 750, [bash(101_000)]);
+  assert.equal(lab.sidRoot.get('S'), 100);
+  assert.equal(lab.sidRoot.get('T'), 700);
+  assert.equal(lab.state.sessions.S.agents.main.since, 30_000);
+  lab.sampler.sample(1000);
+  fakeProc(proc, { stat: STAT_B, procs });
+  const d = lab.sampler.sample(2000);
+  assert.deepEqual(d.procs.find((p) => p.pid === 200).link, { sid: 'S', aid: 'main' });
+  assert.deepEqual(d.procs.find((p) => p.pid === 800).link, { sid: 'T', aid: 'main' }, 'not the other Claude Code session');
+});
