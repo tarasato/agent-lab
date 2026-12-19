@@ -6,10 +6,11 @@
 use crate::js;
 use crate::sources::LabAgent;
 use crate::sysparse::{
-    classify_procs, cpu_percents, gpu_proc_rows, is_claude_proc, jn, link_shells, nvidia_gpus, parse_diskstats,
-    parse_fdinfo, parse_gpu, parse_loadavg, parse_meminfo, parse_net_dev, parse_pid_stat, parse_proc_stat,
-    parse_uevent, pci_name, pick_procs, proc_name, rate, CpuTimes, GpuClient, GpuFiles, GpuProcRow, Link, ProcInfo,
-    ProcRow, Shell, StickyLink, Uevent, HWMON_FILES, NVIDIA_APPS, NVIDIA_MEDIA, NVIDIA_QUERY,
+    classify_procs, cpu_percents, disk_kind, disk_mount, disk_rates, gpu_proc_rows, is_claude_proc, jn, link_shells,
+    nvidia_gpus, parse_disk_list, parse_fdinfo, parse_gpu, parse_loadavg, parse_meminfo, parse_net_dev, parse_pid_stat,
+    parse_proc_stat, parse_uevent, pci_name, pick_procs, proc_name, rate, CpuTimes, DiskCounters, GpuClient, GpuFiles,
+    GpuProcRow, Link, ProcInfo, ProcRow, Shell, StickyLink, Uevent, HWMON_FILES, NVIDIA_APPS, NVIDIA_MEDIA,
+    NVIDIA_QUERY,
 };
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -140,7 +141,7 @@ struct Cur {
     t: f64,
     cpus: Vec<CpuTimes>,
     net: (f64, f64),
-    disk: (f64, f64),
+    disks: Vec<DiskCounters>,
     procs: Vec<Proc>,
 }
 
@@ -174,6 +175,8 @@ pub struct Sampler {
     nv_list: Vec<Value>,
     nv_media: bool,
     nv_off: bool,
+    /// disk name → (model, size bytes) read from /sys once per disk
+    disk_cache: HashMap<String, (Option<String>, Option<f64>)>,
 }
 
 impl Sampler {
@@ -198,6 +201,7 @@ impl Sampler {
             nv_list: Vec::new(),
             nv_media: true,
             nv_off: false,
+            disk_cache: HashMap::new(),
         }
     }
 
@@ -422,6 +426,36 @@ impl Sampler {
         out
     }
 
+    /// `readDisks()`: each physical disk with its model, mount point, size and rates.
+    fn read_disks(&mut self, prev: &[DiskCounters], cur: &[DiskCounters], dt: f64) -> Vec<Value> {
+        let mounts = read(&self.opts.proc_root.join("mounts")).unwrap_or_default();
+        disk_rates(prev, cur, dt)
+            .into_iter()
+            .map(|r| {
+                let sys = self.opts.sys_root.clone();
+                let (model, size) = self
+                    .disk_cache
+                    .entry(r.name.clone())
+                    .or_insert_with(|| {
+                        let b = sys.join("block").join(&r.name);
+                        let model = read(&b.join("device").join("model"))
+                            .map(|m| crate::sysparse::js_trim(&m).to_string())
+                            .filter(|m| !m.is_empty());
+                        let sectors = crate::sysparse::js_to_number(crate::sysparse::js_trim(
+                            &read(&b.join("size")).unwrap_or_default(),
+                        ));
+                        (model, (sectors > 0.0).then_some(sectors * 512.0))
+                    })
+                    .clone();
+                json!({
+                    "name": r.name, "kind": disk_kind(&r.name), "model": model, "mount": disk_mount(&mounts, &r.name),
+                    "size": size.map(jn).unwrap_or(Value::Null),
+                    "read": jn(r.read), "write": jn(r.write), "rops": jn(r.rops), "wops": jn(r.wops),
+                })
+            })
+            .collect()
+    }
+
     /// `sample()`: None on the first call (baseline), then
     /// `{t, platform, cpu{total,cores}, cores, load, mem, net, disk, gpu, uptime, procs, nproc}`.
     /// `agents` = labAgents(state), `sid_root` = sid → Claude Code pid.
@@ -437,11 +471,11 @@ impl Sampler {
                 t: now,
                 cpus: ps.cpus,
                 net: parse_net_dev(&read(&pr.join("net").join("dev")).unwrap_or_default()),
-                disk: parse_diskstats(&read(&pr.join("diskstats")).unwrap_or_default()),
+                disks: parse_disk_list(&read(&pr.join("diskstats")).unwrap_or_default()),
                 procs: self.scan_procs(),
             }
         } else {
-            Cur { t: now, cpus: os::cpus(), net: (0.0, 0.0), disk: (0.0, 0.0), procs: Vec::new() }
+            Cur { t: now, cpus: os::cpus(), net: (0.0, 0.0), disks: Vec::new(), procs: Vec::new() }
         };
         let Some(p) = self.prev.take() else {
             for x in &cur.procs {
@@ -468,10 +502,10 @@ impl Sampler {
                 "net".into(),
                 json!({"rx": jn(rate(p.net.0, cur.net.0, dt)), "tx": jn(rate(p.net.1, cur.net.1, dt))}),
             );
-            out.insert(
-                "disk".into(),
-                json!({"read": jn(rate(p.disk.0, cur.disk.0, dt)), "write": jn(rate(p.disk.1, cur.disk.1, dt))}),
-            );
+            let disks = self.read_disks(&p.disks, &cur.disks, dt);
+            let sum = |k: &str| disks.iter().map(|d| d[k].as_f64().unwrap_or(0.0)).sum::<f64>();
+            let (r, w) = (sum("read"), sum("write"));
+            out.insert("disk".into(), json!({"read": jn(r), "write": jn(w), "disks": disks}));
             out.insert("gpu".into(), Value::Array(self.read_gpus(now, &cur.procs)));
             let uptime = if self.boot_ms != 0.0 && !self.boot_ms.is_nan() {
                 jn(js::js_round((now - self.boot_ms) / 1000.0))

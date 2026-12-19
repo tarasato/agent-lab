@@ -6,7 +6,7 @@
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
 import { btopPlan } from '/lib/touch.mjs';
-import { boardLayout, along } from '/lib/board.mjs';
+import { boardLayout, boardDrives, along, MAX_DRIVES } from '/lib/board.mjs';
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
 /** Rolling history of samples for the graphs. */
 export function createHistory() {
@@ -55,6 +55,33 @@ const MAGIC = '#9b7bff', CYAN = '#3ef0ff';
 /** bytes / s → 0..1 busy level on a log scale (1 KB/s … 100 MB/s). */
 const busy = (bps) => Math.max(0, Math.min(1, Math.log10(Math.max(1, bps) / 1024) / 5));
 /**
+ * The disks a sample shows, one drive each: the server's per-disk list, or (an older server) one
+ * drive for all disks together. [] = no disk data (not Linux / no sample).
+ */
+export function sysDisks(d) {
+    if (!d || !d.disk)
+        return [];
+    if (d.disk.disks && d.disk.disks.length)
+        return d.disk.disks;
+    return [{ name: '', kind: 'nvme', model: null, mount: '', size: null, read: d.disk.read || 0, write: d.disk.write || 0, rops: 0, wops: 0 }];
+}
+/** Drive slots the board draws for a sample (1..MAX_DRIVES). */
+const driveCount = (d) => Math.max(1, Math.min(MAX_DRIVES, sysDisks(d).length));
+const KIND_LABEL = { nvme: 'M.2 NVMe', sata: 'SATA', mmc: 'eMMC', virtio: 'virtio' };
+/** operations / s, short: 950, 5.1k, 12k */
+const fmtOps = (n) => (n < 1000 ? String(Math.round(n)) : n < 10000 ? (n / 1000).toFixed(1) + 'k' : Math.round(n / 1000) + 'k');
+/**
+ * An activity LED: off while the disk moves under 1 KB/s, else it flickers faster and stays lit
+ * longer the more bytes go through (log scale, ~3 Hz at a few KB/s → 25 Hz and nearly solid at 100 MB/s).
+ */
+export function diskLed(bps, t, phase = 0) {
+    const lv = busy(bps);
+    if (lv <= 0)
+        return false;
+    const k = (t * (3 + 22 * lv) + phase) % 1;
+    return k < 0.3 + 0.6 * lv;
+}
+/**
  * Draw the Datacenter view (B) into screen box {x, y, w, h}: this machine as a giant motherboard
  * seen from above, blended sci-fi + magic. CPU socket (one die per core, lit by its load), VRM
  * phases glowing with total CPU, RAM DIMMs filling with memory used (+ a swap bank), the M.2 drive
@@ -80,7 +107,7 @@ export function drawBtop(c, box, h, info) {
     const listW = side ? Math.round(box.w * 0.34) : 0;
     const bb = { x: box.x, y: box.y, w: box.w - listW, h: box.h };
     const portrait = bb.h > bb.w * 1.05;
-    const L = boardLayout(portrait, countries.length);
+    const L = boardLayout(portrait, countries.length, driveCount(d));
     const pad = 6 * dpr;
     // landscape: the whole board fits; portrait: it fills the width and scrolls when taller
     const sw = (bb.w - 2 * pad) / L.BW;
@@ -380,7 +407,7 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
     if (cache && L.BW * at.s <= CACHE_MAX_PX) {
         // the zoom step: a power of two at or above the drawn scale (never blurry), capped by the width
         const sc = Math.min(CACHE_MAX_PX / L.BW, Math.pow(2, Math.ceil(Math.log2(Math.max(1 / 16, at.s)))));
-        const key = `${L.BW}x${L.BH}|${sc}|${info.title || ''}|${opts.full || ''}|` + countries.map((k) => k.color + (k.sleeping ? 'z' : '')).join(',');
+        const key = `${L.BW}x${L.BH}|${sc}|${info.title || ''}|${opts.full || ''}|${sysDisks(h.last).slice(0, MAX_DRIVES).map((k) => k.kind).join('+')}|` + countries.map((k) => k.color + (k.sleeping ? 'z' : '')).join(',');
         if (!cache.cv || cache.key !== key) {
             const w = Math.ceil(L.BW * sc), hh = Math.ceil(L.BH * sc);
             const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, hh) : Object.assign(document.createElement('canvas'), { width: w, height: hh });
@@ -402,7 +429,7 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
     }
     drawBoard(c, L, h, countries, t, font, info, { st: false, dy: true, lite, show: (u) => u * at.s >= minPx }, opts.full);
     if (opts.hot) {
-        const part = boardParts(L, countries).find((p) => (p.id === 'header' ? 'header:' + p.sid : p.id) === opts.hot);
+        const part = boardParts(L, countries, driveCount(h.last)).find((p) => boardPartKey(p) === opts.hot);
         if (part) {
             c.strokeStyle = '#ffffff';
             c.lineWidth = Math.max(2, 2 * dpr / at.s);
@@ -411,19 +438,21 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
     }
     c.restore();
 }
+/** A part's hit / hot key: 'header:<sid>', 'm2:<drive>' or the id. */
+export const boardPartKey = (p) => (p.id === 'header' || p.id === 'm2' ? `${p.id}:${p.sid ?? ''}` : p.id);
 /** The board's tappable parts, the topmost first (headers, the PCH and the full-view plate before the rest). */
-export function boardParts(L, countries) {
+export function boardParts(L, countries, nDrives = 1) {
     const out = [];
     if (L.full.w)
         out.push({ id: 'full', ...L.full });
     L.headers.forEach((r, i) => { if (countries[i])
         out.push({ id: 'header', sid: countries[i].sid, ...r }); });
     const d0 = L.dimms[0], dl = L.dimms[L.dimms.length - 1];
-    out.push({ id: 'pch', ...L.pch }, { id: 'vrm', ...L.vrm }, { id: 'cpu', ...L.cpu }, { id: 'ram', x: d0.x - 4, y: d0.y - 6, w: dl.x + dl.w + 4 - (d0.x - 4), h: d0.h + 12 }, { id: 'swap', ...L.swap }, { id: 'gpu', ...L.pcie }, { id: 'm2', ...L.m2 }, { id: 'nic', x: L.io.x, y: L.io.y, w: L.nic.x + L.nic.w - L.io.x, h: L.io.h }, { id: 'sys', x: L.cmos.x - L.cmos.r, y: Math.min(L.cmos.y - L.cmos.r, L.info.y), w: L.info.x + L.info.w - (L.cmos.x - L.cmos.r), h: Math.max(L.cmos.r * 2, L.info.h) });
+    out.push({ id: 'pch', ...L.pch }, { id: 'vrm', ...L.vrm }, { id: 'cpu', ...L.cpu }, { id: 'ram', x: d0.x - 4, y: d0.y - 6, w: dl.x + dl.w + 4 - (d0.x - 4), h: d0.h + 12 }, { id: 'swap', ...L.swap }, { id: 'gpu', ...L.pcie }, ...boardDrives(L, nDrives).map((r, i) => ({ id: 'm2', sid: String(i), ...r })), { id: 'nic', x: L.io.x, y: L.io.y, w: L.nic.x + L.nic.w - L.io.x, h: L.io.h }, { id: 'sys', x: L.cmos.x - L.cmos.r, y: Math.min(L.cmos.y - L.cmos.r, L.info.y), w: L.info.x + L.info.w - (L.cmos.x - L.cmos.r), h: Math.max(L.cmos.r * 2, L.info.h) });
     return out;
 }
 /** What a part of the board stands for, with its live numbers (tooltip / long-press). Only the sample's numbers. */
-export function boardPartTip(id, d, k) {
+export function boardPartTip(id, d, k, drive = 0) {
     if (id === 'header')
         return k ? `${k.name} — ${k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`}` : '';
     if (id === 'full')
@@ -443,8 +472,16 @@ export function boardPartTip(id, d, k) {
         const g = d.gpu && d.gpu[0];
         return g ? `GPU · ${g.model || g.name || 'GPU'} · ${g.busy == null ? '—' : g.busy.toFixed(0) + '%'}${g.vramTotal ? ` · VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : ''}${g.temp != null ? ` · ${g.temp.toFixed(0)}°C` : ''}${g.power != null ? ` · ${g.power.toFixed(0)}W` : ''}${(d.gpu || []).length > 1 ? ` · +${d.gpu.length - 1} GPU` : ''}` : 'PCIe x16 · no GPU reported';
     }
-    if (id === 'm2')
-        return d.disk ? `M.2 NVMe · read ${fmtBytes(d.disk.read)}/s · write ${fmtBytes(d.disk.write)}/s` : 'M.2 NVMe · disk n/a';
+    if (id === 'm2') {
+        const ds = sysDisks(d), i = Math.max(0, Math.min(ds.length - 1, drive)), dk = ds[i];
+        if (!dk)
+            return 'Drive · disk n/a';
+        const more = i === MAX_DRIVES - 1 && ds.length > MAX_DRIVES ? ` · +${ds.length - MAX_DRIVES} more disks` : '';
+        const ops = (n) => (n ? ` (${fmtOps(n)} IOPS)` : '');
+        if (!dk.name)
+            return `Disks · read ${fmtBytes(dk.read)}/s · write ${fmtBytes(dk.write)}/s`;
+        return `${KIND_LABEL[dk.kind]} · ${dk.model || dk.name} (${dk.name})${dk.size ? ` · ${fmtBytes(dk.size)}` : ''} · ${dk.mount || 'not mounted'} · read ${fmtBytes(dk.read)}/s${ops(dk.rops)} · write ${fmtBytes(dk.write)}/s${ops(dk.wops)}${more}`;
+    }
     if (id === 'nic')
         return d.net ? `NIC · ▲ ${fmtBytes(d.net.tx)}/s · ▼ ${fmtBytes(d.net.rx)}/s` : 'NIC · net n/a';
     if (id === 'sys')
@@ -767,31 +804,82 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
     }
     else if (DY)
         text('PCIe x16 · no GPU reported', pc.x + pc.w / 2, pc.y + pc.h / 2 - 24, 13, SILK_D, 'center');
-    // M.2 drive: controller + NAND, read (green) / write (amber) activity LEDs, rates on the label
-    const m = L.m2;
-    if (ST) {
-        R(m.x, m.y, m.w, m.h, '#1b2a3a');
-        R(m.x + 6, m.y + 8, 40, m.h - 16, '#0d1016');
-        for (let k = 0; k < 3; k++)
-            R(m.x + 54 + k * ((m.w - 96) / 3), m.y + 8, (m.w - 96) / 3 - 6, m.h - 16, '#14161e');
-        R(m.x + m.w - 22, m.y + 10, 12, m.h - 20, GOLD);
-        text('M.2 NVMe', m.x + 6, m.y - 10, 12, SILK_D);
-    }
-    if (DY) {
-        const ledR = disk && rd > 0.02 && Math.floor(t * (4 + 16 * rd)) % 2 === 0, ledW = disk && wr > 0.02 && Math.floor(t * (4 + 16 * wr) + 1) % 2 === 0;
-        R(m.x + 12, m.y + 14, 10, 8, ledR ? '#7dff6a' : '#14301a');
-        R(m.x + 28, m.y + 14, 10, 8, ledW ? '#ffc247' : '#3a2e14');
-        if (ledR)
-            glowAt(m.x + 17, m.y + 18, 14, '#7dff6a', 0.5);
-        if (ledW)
-            glowAt(m.x + 33, m.y + 18, 14, '#ffc247', 0.5);
-        if (disk) {
-            text(`READ  ${fmtBytes(disk.read)}/s`, m.x + 54, m.y + m.h * 0.32, 12, '#b8ffb0');
-            text(`WRITE ${fmtBytes(disk.write)}/s`, m.x + 54, m.y + m.h * 0.7, 12, '#ffe0a0');
+    // the drive bay: one drive per physical disk (an M.2 stick for NVMe, a SATA drive for sd*), each
+    // with its own read (green) / write (amber) activity LEDs and its model, mount and rates on the label
+    const disks = sysDisks(d);
+    boardDrives(L, Math.max(1, disks.length)).forEach((m, i) => {
+        const dk = disks[i] || null;
+        const sata = !!dk && dk.kind === 'sata';
+        if (ST) {
+            if (sata) {
+                // a 2.5" / 3.5" drive seen from above: metal case, label, SATA data + power connectors
+                R(m.x, m.y, m.w, m.h, '#4a505c');
+                R(m.x + 2, m.y + 2, m.w - 4, m.h - 4, '#2c3039');
+                R(m.x + 26, m.y + 4, m.w - 46, m.h - 8, '#161a22');
+                R(m.x + m.w - 12, m.y + m.h * 0.12, 8, m.h * 0.26, GOLD);
+                R(m.x + m.w - 12, m.y + m.h * 0.46, 8, m.h * 0.42, GOLD);
+                for (const yy of [m.y + 6, m.y + m.h - 6]) {
+                    c.fillStyle = '#8a8e9a';
+                    c.beginPath();
+                    c.arc(m.x + 8, yy, 2.5, 0, Math.PI * 2);
+                    c.fill();
+                }
+            }
+            else {
+                // an M.2 stick: controller, NAND packages, gold fingers with the key notch
+                R(m.x, m.y, m.w, m.h, '#1b2a3a');
+                R(m.x + 4, m.y + 4, 20, m.h - 8, '#0d1016');
+                const nx = m.x + 28, nw = m.w - 50;
+                for (let k = 0; k < 3; k++)
+                    R(nx + (k * nw) / 3, m.y + 4, nw / 3 - 4, m.h - 8, '#14161e');
+                R(m.x + m.w - 16, m.y + 5, 10, m.h - 10, GOLD);
+                R(m.x + m.w - 16, m.y + m.h * 0.62, 10, 3, '#1b2a3a');
+                c.fillStyle = GOLD;
+                c.beginPath();
+                c.arc(m.x + 2, m.y + m.h / 2, 3, 0, Math.PI * 2);
+                c.fill();
+            }
         }
-        else
-            text('disk n/a', m.x + 54, m.y + m.h / 2, 12, SILK_D);
-    }
+        if (!DY)
+            return;
+        const lr = !!dk && diskLed(dk.read, t, i * 0.37), lw = !!dk && diskLed(dk.write, t, i * 0.37 + 0.5);
+        const ly = m.h >= 30 ? [m.y + m.h * 0.3 - 4, m.y + m.h * 0.66 - 4] : [m.y + m.h / 2 - 4, m.y + m.h / 2 - 4];
+        const lx = m.h >= 30 ? [m.x + 9, m.x + 9] : [m.x + 5, m.x + 15];
+        R(lx[0], ly[0], 9, 8, lr ? '#7dff6a' : '#14301a');
+        R(lx[1], ly[1], 9, 8, lw ? '#ffc247' : '#3a2e14');
+        if (lr)
+            glowAt(lx[0] + 4.5, ly[0] + 4, 13, '#7dff6a', 0.3 + 0.4 * busy(dk.read));
+        if (lw)
+            glowAt(lx[1] + 4.5, ly[1] + 4, 13, '#ffc247', 0.3 + 0.4 * busy(dk.write));
+        const tx0 = m.x + 30, tw = m.w - 50;
+        if (!dk) {
+            text('disk n/a', tx0, m.y + m.h / 2, 11, SILK_D);
+            return;
+        }
+        // cut to the room on the label, measured in the font actually used (the full view enlarges small text)
+        const fitW = (s0, u, w) => {
+            c.font = font(u, 700);
+            const fw = c.measureText(s0).width;
+            return fw <= w ? s0 : cut(s0, Math.max(4, Math.floor((s0.length * w) / fw)));
+        };
+        const fit = (s0, u) => fitW(s0, u, tw);
+        const head = dk.name ? dk.model || dk.name : 'ALL DISKS';
+        const where = dk.name ? [dk.name, dk.size ? fmtBytes(dk.size) : '', dk.mount || 'not mounted'].filter(Boolean).join(' · ') : '';
+        const rate = (lbl, bps, ops) => `${lbl} ${fmtBytes(bps)}/s${ops ? ' ' + fmtOps(ops) : ''}`;
+        if (m.h >= 44) {
+            const u = 10;
+            text(fit(head, u), tx0, m.y + m.h * 0.2, u, SILK);
+            text(fit(where, 9), tx0, m.y + m.h * 0.48, 9, SILK_D);
+            text(fitW(rate('R', dk.read, dk.rops), u, tw / 2 - 2), tx0, m.y + m.h * 0.78, u, '#b8ffb0');
+            text(fitW(rate('W', dk.write, dk.wops), u, tw / 2), tx0 + tw / 2, m.y + m.h * 0.78, u, '#ffe0a0');
+        }
+        else {
+            const u = Math.max(6, Math.min(10, m.h / 3));
+            text(fit(dk.name ? `${head} · ${dk.mount || dk.name}` : head, u), tx0, m.y + m.h * 0.3, u, SILK);
+            text(fitW(rate('R', dk.read, dk.rops), u, tw / 2 - 2), tx0, m.y + m.h * 0.72, u, '#b8ffb0');
+            text(fitW(rate('W', dk.write, dk.wops), u, tw / 2), tx0 + tw / 2, m.y + m.h * 0.72, u, '#ffe0a0');
+        }
+    });
     // CMOS cell + uptime / load / clock silkscreen
     const cm = L.cmos;
     if (ST) {
