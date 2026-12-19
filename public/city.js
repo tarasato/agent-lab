@@ -72,6 +72,8 @@ export function createWorld(env) {
   let active = false;
   let world = W.buildWorld([]);
   let worldSig = null;
+  let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
+  let terrainLayer = null, terrainSig = '';
   const countries = new Map();  // sid → country (its own city, actors, spots, layers, ambience)
   let listAt = -1e9, stateSig = '';
   const messengers = [];
@@ -149,6 +151,7 @@ export function createWorld(env) {
     if (sig !== worldSig) {
       world = W.buildWorld(list);
       worldSig = sig; mini = null;
+      terrain = W.buildTerrain(world); terrainLayer = null;
       for (const c of world.countries) {
         let K = countries.get(c.sid);
         if (!K) { K = createCountry(c.sid); countries.set(c.sid, K); }
@@ -792,6 +795,21 @@ export function createWorld(env) {
     return K.staticLayer;
   }
 
+  /**
+   * The world map layer (1 px per terrain cell): rebuilt with the world, and repainted when a
+   * country falls asleep / wakes up or its sky moves to another 0.05 step (the tint is blended in).
+   */
+  function terrainOf() {
+    const looks = world.countries.map((c) => {
+      const K = countries.get(c.sid);
+      const night = K && K.amb && !K.sleeping ? Math.round(K.amb.sky.night * 20) / 20 : null;
+      return { color: c.color, shade: K && K.sleeping ? CA.SLEEP_SHADE : CA.skyShade(night) };
+    });
+    const sig = looks.map((l) => l.color + (l.shade ? l.shade.join(',') : '')).join('|');
+    if (!terrainLayer || sig !== terrainSig) { terrainLayer = CA.buildTerrainLayer(terrain, looks); terrainSig = sig; }
+    return terrainLayer;
+  }
+
   /** Everything that moves in one country, in its local coordinates (bctx is translated). */
   function drawCountry(K, t, nowMs, nowP, camL) {
     const city = K.city, s = getSession(K.sid), amb = K.amb, info = K.frameInfo;
@@ -859,27 +877,22 @@ export function createWorld(env) {
     // pixels than the canvas shows, whatever the size of the world)
     const bs = Math.min(1, k);
     const ix = Math.floor(cam.x * bs), iy = Math.floor(cam.y * bs);
-    const bw = Math.ceil(cam.w * bs) + 2, bh = Math.ceil(ch * bs) + 2;
+    const bw = Math.ceil(cam.w * bs - 1e-6) + 2, bh = Math.ceil(ch * bs - 1e-6) + 2; // (float noise must not toggle the size)
     const BW = Math.ceil(bw / 64) * 64, BH = Math.ceil(bh / 64) * 64;
     if (buf.width !== BW || buf.height !== BH) { buf.width = BW; buf.height = BH; }
-    bctx.setTransform(1, 0, 0, 1, 0, 0);
-    bctx.fillStyle = CA.CPAL.void; bctx.fillRect(0, 0, BW, BH);
     bctx.imageSmoothingEnabled = false;
     CA.setCtx(bctx); A.setCtx(bctx);
-    // the sea between the islands: a few stars
-    for (let gy = Math.floor(cam.y / 48); gy <= Math.floor((cam.y + ch) / 48); gy++) for (let gx = Math.floor(cam.x / 48); gx <= Math.floor((cam.x + cam.w) / 48); gx++) {
-      const h = W.hash(gx + ',' + gy);
-      if (h % 3) continue;
-      bctx.fillStyle = h % 7 ? '#262c4c' : '#9fb3ff';
-      bctx.fillRect(Math.floor((gx * 48 + (h >>> 4) % 48) * bs) - ix, Math.floor((gy * 48 + (h >>> 10) % 48) * bs) - iy, 1, 1);
-    }
+    // the sea under everything, then the map of countries (land, beaches, borders) over it
+    CA.drawSea(bctx, cam, ch, bs, ix, iy, BW, BH, t);
+    bctx.drawImage(terrainOf(), -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
     for (const K of countries.values()) {
       if (!K.city || !K.wc || !countryInView(K, 24)) continue;
       const ox = K.wc.x * bs - ix, oy = K.wc.y * bs - iy;
       bctx.setTransform(1, 0, 0, 1, 0, 0);
       bctx.drawImage(layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
       const tint = K.amb && !K.sleeping ? CA.skyTint(K.amb.sky.night) : null;
-      if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox, oy, K.city.w * bs, K.city.h * bs); }
+      const L = K.city.land; // the same tint is blended into the country's land (terrainOf)
+      if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox + L.x * bs, oy + L.y * bs, L.w * bs, L.h * bs); }
       bctx.setTransform(bs, 0, 0, bs, ox, oy);
       drawCountry(K, t, nowMs, nowP, { x: cam.x - K.wc.x, y: cam.y - K.wc.y, w: cam.w });
     }
@@ -899,7 +912,8 @@ export function createWorld(env) {
     vctx.imageSmoothingEnabled = false;
     vctx.fillStyle = CA.CPAL.void; vctx.fillRect(0, 0, W0, H0);
     const up = k / bs;
-    vctx.drawImage(buf, 0, 0, bw, bh, -(cam.x * bs - ix) * up, -(cam.y * bs - iy) * up, bw * up, bh * up);
+    // whole display px: a sub-pixel offset resamples the pixel art (a shimmer whenever it changes)
+    vctx.drawImage(buf, 0, 0, bw, bh, -Math.round((cam.x * bs - ix) * up), -Math.round((cam.y * bs - iy) * up), bw * up, bh * up);
     overlay(t, nowMs, k);
   }
 
@@ -1356,11 +1370,12 @@ export function createWorld(env) {
   function minimap(c, D) {
     const m = miniRect(); if (!m) return;
     const sx = m.w / world.w;
-    const sleepSig = [...countries.values()].map((K) => (K.sleeping ? 1 : 0)).join('');
+    const sleepSig = [...countries.values()].map((K) => (K.sleeping ? 1 : 0)).join('') + terrainSig;
     if (!mini || mini.w !== Math.round(m.w) || mini.h !== Math.round(m.h) || mini.sig !== worldSig + sleepSig) {
       const cv = document.createElement('canvas'); cv.width = Math.round(m.w); cv.height = Math.round(m.h);
       const g = cv.getContext('2d'); g.imageSmoothingEnabled = true;
-      g.fillStyle = CA.CPAL.void; g.fillRect(0, 0, cv.width, cv.height);
+      g.fillStyle = CA.SEA.deep; g.fillRect(0, 0, cv.width, cv.height);
+      g.drawImage(terrainOf(), 0, 0, terrain.cols * terrain.cell * sx, terrain.rows * terrain.cell * sx);
       for (const K of countries.values()) if (K.city && K.wc) g.drawImage(layerOf(K), K.wc.x * sx, K.wc.y * sx, K.city.w * sx, K.city.h * sx);
       mini = { cv, w: cv.width, h: cv.height, sig: worldSig + sleepSig };
     }
@@ -1481,7 +1496,9 @@ export function createWorld(env) {
   return {
     frame(dt) {
       const { nowMs, nowP } = simulate(dt, true);
-      topFrac = uiTop();
+      // the board's height can change (another country, a status line more): glide, never jump
+      const tf = uiTop();
+      topFrac = Math.abs(tf - topFrac) < 0.002 ? tf : topFrac + (tf - topFrac) * Math.min(1, dt * 4);
       updateCam(dt);
       draw(nowMs, nowP);
     },

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, COAST_MIN, COAST_MAX } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -205,4 +205,68 @@ test('world signature: touching a repo again does not reorder the districts or r
   ap({ type: 'repo', ts: 10, aid: 'a2', repo: { key: 'rB0000000000', name: 'rB', branch: 'b', kind: 'submodule' } });
   assert.deepEqual(sessionRepos(st.sessions.s1, 4).list.map((r) => r.name), ['app', 'rB', 'rA']);
   assert.equal(worldSignature(countries(st, 11)), sig);
+});
+
+test('stickyFocus: two busy sessions do not take turns; a quiet or ended one hands over', () => {
+  const st = createState();
+  applyEvent(st, ev({ ts: T0, sid: 'a', type: 'session' }));
+  applyEvent(st, ev({ ts: T0 + 10, sid: 'b', type: 'session' }));
+  let f = stickyFocus(st, null, T0 + 20);
+  assert.equal(f, 'b', 'nothing picked yet: the newest');
+  // a and b alternate events: the pick stays on b (the old latestSession swapped every event)
+  for (let i = 1; i <= 20; i++) {
+    const sid = i % 2 ? 'a' : 'b';
+    applyEvent(st, ev({ ts: T0 + 20 + i * 500, sid, type: 'tool_start', tool: 'Read' }));
+    f = stickyFocus(st, f, T0 + 20 + i * 500);
+    assert.equal(f, 'b', `event ${i}`);
+  }
+  // b goes quiet, a keeps going: a takes over after FOCUS_QUIET_MS
+  const bLast = st.sessions.b.lastAt;
+  applyEvent(st, ev({ ts: bLast + FOCUS_QUIET_MS + 1000, sid: 'a', type: 'tool_start', tool: 'Read' }));
+  assert.equal(stickyFocus(st, 'b', bLast + FOCUS_QUIET_MS - 1), 'b');
+  assert.equal(stickyFocus(st, 'b', bLast + FOCUS_QUIET_MS + 1000), 'a');
+  // gone: the newest
+  assert.equal(stickyFocus(st, 'zz', T0), stickyFocus(st, null, T0));
+  assert.equal(stickyFocus(createState(), 'a', T0), null);
+});
+
+test('terrain: every city stands on its own land, coasts are organic and deterministic, sea around', () => {
+  for (const [n, agents] of [[1, 0], [3, 0], [6, 2], [12, 0]]) {
+    const w = buildWorld(countries(stateWith(n, { agents }), T0));
+    const t = buildTerrain(w);
+    assert.equal(t.owner.length, t.cols * t.rows);
+    assert.ok(t.cols * t.cell >= w.w && t.rows * t.cell >= w.h);
+    assert.deepEqual(buildTerrain(w).owner, t.owner, 'deterministic');
+    w.countries.forEach((c, k) => {
+      const L = c.city.land;
+      // the whole city (corners + centre) is this country's land
+      for (const [fx, fy] of [[0.01, 0.01], [0.99, 0.01], [0.5, 0.5], [0.01, 0.99], [0.99, 0.99]]) {
+        assert.equal(terrainAt(t, c.x + L.x + fx * L.w, c.y + L.y + fy * L.h), k, `${n}: country ${k} at ${fx},${fy}`);
+      }
+      // the coast is not a rectangle: how far the land reaches west of the city varies along it
+      const reach = [];
+      for (let y = c.y + L.y; y < c.y + L.y + L.h; y += 16) {
+        let x = c.x + L.x; while (terrainAt(t, x - 1, y) === k) x -= t.cell;
+        reach.push(c.x + L.x - x);
+      }
+      assert.ok(Math.max(...reach) - Math.min(...reach) >= 2 * t.cell, `${n}: country ${k} has a wavy west coast`);
+      assert.ok(Math.min(...reach) >= COAST_MIN - t.cell && Math.max(...reach) <= COAST_MAX + t.cell);
+    });
+    // the world's edge is open sea
+    for (let i = 0; i < t.cols; i++) assert.notEqual(t.owner[i] >= 0, true, 'top row is sea');
+    assert.ok(t.owner.some((o) => o === SEA_CELL));
+    assert.ok([...t.owner].every((o) => o === SEA_CELL || o === ISLET_CELL || (o >= 0 && o < n)));
+  }
+  // same key → same coastline wherever it is; another key → another one
+  assert.equal(coastReach(7, 100, 200), coastReach(7, 100, 200));
+  let differ = 0;
+  for (let i = 0; i < 20; i++) if (Math.abs(coastReach(7, i * 37, 50) - coastReach(8, i * 37, 50)) > 1) differ++;
+  assert.ok(differ > 5);
+  for (let i = 0; i < 200; i++) { const v = valueNoise(3, i * 0.37, i * 0.21); assert.ok(v >= 0 && v <= 1); }
+});
+
+test('terrain: a big world uses coarser cells (bounded work)', () => {
+  const w = buildWorld(countries(stateWith(24, { agents: 30 }), T0));
+  const t = buildTerrain(w);
+  assert.ok(t.cols * t.rows <= 260000 * 1.05, `${t.cols}x${t.rows}`);
 });

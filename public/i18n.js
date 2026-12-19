@@ -44,7 +44,7 @@ export const I18N = {
       here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
       hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
       hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building · hold for a tooltip',
-      note: 'One country (a floating island) per Claude Code session, up to 12 in one world · one district per repo the crew works in · tap an agent for its thought log · generated from the same tables the renderer uses, so it never drifts',
+      note: 'One country (a walled city on its own land, on one world map) per Claude Code session, up to 12 in one world · one district per repo the crew works in · tap an agent for its thought log · generated from the same tables the renderer uses, so it never drifts',
       privacy: {
         title: 'Privacy',
         items: [
@@ -72,12 +72,12 @@ export const I18N = {
         hud: ['Herald board (top left)', 'The focused country: same fields as your Claude Code status line + agents working / idle / total, and the workflow phases · click it to fold it to one line (remembered)'],
         repo: ['Repo district', 'One workshop per repo the crew works in besides the home repo (max 6, south of the core), signed "folder · branch" · an agent working in it walks there with the station icon over its head · only the folder name, branch and a hashed key are known to the page, never the full path'],
         messenger: ['Airship courier', 'A message between agents: across the sea from harbour to harbour for another session (a hand-back or a cross-session message), a runner with a glowing scroll inside one country · at most 12 fly at once · only session ids / names travel, never the message body'],
-        country: ['Country', 'One floating island per Claude Code session (up to 12), named after the session, with its own flag and colour · packed into one world with sea between the coasts · countries off screen keep moving, just less often'],
+        country: ['Country', 'One country per Claude Code session (up to 12), named after the session, with its own flag and colour · a walled city on its own landmass (same session = same coastline); neighbours that touch share a dashed border, the rest is sea · countries off screen keep moving, just less often'],
         sleep: ['Sleeping country', 'The session ended or has been quiet for 10 minutes: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel'],
         rack: ['Arcane server-rack tower', 'This machine: its LEDs climb with the CPU · the beacon on top is the live connection (slow cyan blink = connected, amber = server restarted and rebuilding, fast red blink = lost, retrying) · tap it (or press B) for the full btop-style monitor'],
         board: ['Notice board', 'This guide: every district, landmark and sign of the city in one list · zoomed in, its face shows the mode (live hooks / transcript tail / demo) · tap it to open'],
         obelisk: ['Control obelisk', 'Shows / hides the side panel (L) · its runes glow amber, then red, as a usage limit (5 h / 7 d) runs out'],
-        flagpole: ['Flag pole', 'The country flag (one per session): tap it, or the name banner over the island, to fly there and list the repos (folder · branch)'],
+        flagpole: ['Flag pole', 'The country flag (one per session): tap it, or the name banner over the country, to fly there and list the repos (folder · branch)'],
         compass: ['Holo-compass (top left)', 'The same controls from anywhere: btop monitor (B), this guide, and show / hide the side panel (L) · hover or hold a button for its name'],
         thoughts: ['Thought log', 'Tap an agent: its card opens and the side panel shows what it thought, said and did, newest first (more loads as you scroll; new entries glow at the top) · read on demand from the transcript on this machine only (localhost), never over the LAN or the live stream, with secrets masked · encrypted thinking stays "(thinking encrypted)"'],
         'env-ctx': ['Fog + dim lanterns', 'Context window use: past 60 % a fog rolls over the streets, past 70 % the lanterns dim'],

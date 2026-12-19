@@ -1,7 +1,8 @@
-// Original pixel art for the world: floating islands (one per session), each a blended sci-fi +
-// magic city. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
+// Original pixel art for the world: a map of countries (one per session) in an animated sea, each
+// a walled, blended sci-fi + magic city on its own landmass. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
+import { valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, CORE_ROWS, CORE_COLS, REPO_ROW, CORE_H, staticSize, STATIC_MAX } from '/lib/city.mjs';
 import * as A from './art.js';
 
@@ -50,7 +51,7 @@ function wall(x, y, w, h, c) { r(x, y, w, h, c); r(x, y, 2, h, shade(c, 0.8)); r
 const newCanvas = (w, h) => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
 
 /**
- * Everything that never moves: void, island, roads, lots, building bodies, houses. One offscreen
+ * Everything that never moves: city wall, roads, lots, building bodies (transparent around the city). One offscreen
  * canvas per country, at most `max` px a side: a bigger city is drawn scaled down (staticSize) and
  * the caller stretches it back to city.w × city.h.
  */
@@ -61,18 +62,23 @@ export function buildCityStatic(city, max = STATIC_MAX) {
   ctx = cv.getContext('2d');
   if (sz.s < 1) ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
   const L = city.land;
-  r(0, 0, city.w, city.h, CPAL.void);
-  for (let i = 0; i < Math.round((city.w * city.h) / 900); i++) px(Math.floor(rnd(i, 7) * city.w), Math.floor(rnd(i, 9) * city.h), rnd(i, 3) < 0.2 ? '#9fb3ff' : rnd(i, 4) < 0.5 ? '#3a4270' : '#262c4c');
-  // the island: rocky underside with crystals, glowing rim
-  for (let x = L.x - 4; x < L.x + L.w + 4; x += 4) {
-    const d = 10 + Math.floor(rnd(x, 1) * 14) + (Math.abs(x - (L.x + L.w / 2)) < L.w / 3 ? 8 : 0);
-    r(x, L.y + L.h, 4, d, CPAL.rock); r(x, L.y + L.h + d - 3, 4, 3, CPAL.rockD);
-    if (rnd(x, 2) < 0.18) { r(x + 1, L.y + L.h + d - 6, 2, 5, rnd(x, 3) < 0.5 ? CPAL.violet : CPAL.cyan); }
-  }
-  r(L.x - 4, L.y - 4, L.w + 8, L.h + 8, CPAL.rockL);
+  // no backdrop: the country's land (drawTerrain) shows around the city. The city wall: a stone
+  // rampart with corner towers and crystal lamps, open at the harbour gate on the south side.
   r(L.x - 2, L.y - 2, L.w + 4, L.h + 4, CPAL.road);
-  ctx.fillStyle = hexA(CPAL.rim, 0.35); ctx.fillRect(L.x - 4, L.y - 4, L.w + 8, 1); ctx.fillRect(L.x - 4, L.y + L.h + 3, L.w + 8, 1);
-  ctx.fillRect(L.x - 4, L.y - 4, 1, L.h + 8); ctx.fillRect(L.x + L.w + 3, L.y - 4, 1, L.h + 8);
+  const wallC = '#4a4f78', wallD = '#2c3052', gate = city.harbour ? city.harbour.x : -1e9;
+  for (let x = L.x - 5; x < L.x + L.w + 5; x += 1) {
+    const merlon = ((x - L.x) >> 2) % 2 === 0;
+    r(x, L.y - 6, 1, merlon ? 4 : 3, wallC); r(x, L.y - 2, 1, 1, wallD);
+    if (Math.abs(x - gate) > 16) { r(x, L.y + L.h + 2, 1, merlon ? 4 : 3, wallC); r(x, L.y + L.h + 5, 1, 1, wallD); }
+  }
+  for (let y = L.y - 5; y < L.y + L.h + 5; y += 1) {
+    const merlon = ((y - L.y) >> 2) % 2 === 0;
+    r(L.x - 6, y, merlon ? 4 : 3, 1, wallC); r(L.x + L.w + 2 + (merlon ? 0 : 1), y, merlon ? 4 : 3, 1, wallC);
+  }
+  for (const [tx, ty] of [[L.x - 8, L.y - 8], [L.x + L.w, L.y - 8], [L.x - 8, L.y + L.h], [L.x + L.w, L.y + L.h]]) {
+    r(tx, ty, 8, 8, wallC); r(tx + 1, ty + 1, 6, 6, '#5a6090'); r(tx + 3, ty + 3, 2, 2, (tx + ty) % 3 ? CPAL.cyan : CPAL.violet);
+  }
+  for (let x = L.x + 40; x < L.x + L.w - 20; x += 96) { px(x, L.y - 7, CPAL.cyan); if (Math.abs(x - gate) > 16) px(x, L.y + L.h + 6, CPAL.cyan); }
   // cobbles everywhere on the land
   for (let y = L.y; y < L.y + L.h; y += 4) for (let x = L.x + ((y / 4) % 2) * 3; x < L.x + L.w; x += 6) {
     if (rnd(x, y) < 0.45) r(x, y, 4, 2, rnd(y, x) < 0.5 ? CPAL.roadD : CPAL.roadL);
@@ -834,6 +840,15 @@ export function skyTint(night) {
   return 'rgba(0,4,30,0.22)';
 }
 
+/** skyTint as [r, g, b, a] (the terrain blends it into the country's land, so land and city match). */
+export function skyShade(night) {
+  if (night == null) return null;
+  if (night < 0.15) return [120, 170, 255, 0.06];
+  if (night < 0.85) return [90, 40, 120, +(0.06 + night * 0.08).toFixed(3)];
+  return [0, 4, 30, 0.22];
+}
+export const SLEEP_SHADE = [3, 4, 14, 0.55]; // = dimLayer
+
 /** The treasury vault by the citadel: gold glow + coins from the session cost. */
 export function drawVault(b, t, cost) {
   const x = b.x + b.w - 18, y = b.y + 24;
@@ -868,6 +883,7 @@ export function dimLayer(src, w = src.width, h = src.height) {
   const cv = newCanvas(w, h);
   const g = cv.getContext('2d');
   g.drawImage(src, 0, 0, w, h);
+  g.globalCompositeOperation = 'source-atop'; // the layer is transparent around the city: keep it so
   g.fillStyle = 'rgba(3,4,14,0.55)'; g.fillRect(0, 0, w, h);
   return cv;
 }
@@ -902,4 +918,128 @@ export function drawCourierWalker(x, y, t, phase) {
   const s = 0.6 + 0.4 * Math.sin(t * 8);
   glow(x + 7, y - 22, 6, CPAL.amber, 0.5 * s);
   r(x + 5, y - 24, 5, 3, '#f4ecd0'); px(x + 4, y - 24, CPAL.amber); px(x + 10, y - 24, CPAL.amber);
+}
+
+// ------------------------------------------------------------ the world map: sea + land
+
+export const SEA = { deep: '#0f3557', mid: '#16466c', crest: '#4f97c4', foam: '#a9e4ff', grid: 'rgba(62,240,255,0.07)' };
+const LAND = { base: '#2f6a4c', beach: '#d8c088', dune: '#a7a46a', islet: '#41604c', border: '#f1e6c4', borderD: '#1a1226' };
+const rgbOf = (hex) => { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const mixRgb = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+
+/**
+ * Paint the terrain grid (lib/world.mjs buildTerrain) into a canvas, 1 px per cell: country land
+ * tinted with its colour, sand beaches, dashed borders where two countries meet, shallow water
+ * (translucent) along the coasts, wild islets. looks[k] = { color, shade: [r, g, b, a] | null }
+ * per country (shade = sleep dimming / night, blended in). The sea itself is drawSea (animated).
+ */
+export function buildTerrainLayer(terrain, looks) {
+  const { cols, rows, owner } = terrain;
+  const cv = newCanvas(cols, rows);
+  const g = cv.getContext('2d');
+  const img = g.createImageData(cols, rows);
+  const D = img.data;
+  const N = cols * rows;
+  // distance (in cells, capped) from land to the sea and from the sea to land
+  const toSea = new Uint8Array(N).fill(9), toLand = new Uint8Array(N).fill(9);
+  for (let n = 0; n < N; n++) { if (owner[n] === -1) toSea[n] = 0; else toLand[n] = 0; }
+  for (const d of [toSea, toLand]) for (let pass = 0; pass < 4; pass++) {
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const n = j * cols + i; let v = d[n];
+      if (i > 0 && d[n - 1] + 1 < v) v = d[n - 1] + 1;
+      if (i < cols - 1 && d[n + 1] + 1 < v) v = d[n + 1] + 1;
+      if (j > 0 && d[n - cols] + 1 < v) v = d[n - cols] + 1;
+      if (j < rows - 1 && d[n + cols] + 1 < v) v = d[n + cols] + 1;
+      d[n] = v;
+    }
+  }
+  // the world's own edge counts as sea for the beaches
+  const base = rgbOf(LAND.base), beach = rgbOf(LAND.beach), dune = rgbOf(LAND.dune), islet = rgbOf(LAND.islet);
+  const border = rgbOf(LAND.border), borderD = rgbOf(LAND.borderD), shallow = rgbOf('#4fb4c8');
+  const lk = looks.map((l) => ({ land: mixRgb(base, rgbOf(l.color), 0.26), shade: l.shade }));
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const n = j * cols + i, o = owner[n], q = n * 4;
+    if (o === -1) {
+      const dl = toLand[n];
+      if (dl <= 3) { D[q] = shallow[0]; D[q + 1] = shallow[1]; D[q + 2] = shallow[2]; D[q + 3] = [0, 150, 90, 45][dl]; }
+      continue;
+    }
+    const L = o >= 0 ? lk[o] : null;
+    let c = L ? L.land : islet;
+    const h = rnd(i, j);
+    // texture: forests and hills in patches (noise), a light meadow dither, rare glowing crystals
+    // (magic) and beacon lights (sci-fi)
+    const f = valueNoise(911, i / 9, j / 9);
+    if (f > 0.7) c = mixRgb(c, [10, 34, 28], h < 0.5 ? 0.5 : 0.35);
+    else if (f < 0.22) c = mixRgb(c, [200, 190, 140], 0.12);
+    if (h < 0.12) c = mixRgb(c, [0, 0, 0], 0.1); else if (h > 0.9) c = mixRgb(c, [255, 255, 255], 0.06);
+    const ds = toSea[n];
+    if (ds === 1) c = beach; else if (ds === 2) c = mixRgb(dune, c, 0.35);
+    if (ds > 3 && h > 0.9965) c = (i + j) % 2 ? [62, 240, 255] : [180, 140, 255];
+    // border: the next cell east / south belongs to another country (a dashed line, map style)
+    if (o >= 0) {
+      const e = i < cols - 1 ? owner[n + 1] : o, s2 = j < rows - 1 ? owner[n + cols] : o;
+      if ((e >= 0 && e !== o) || (s2 >= 0 && s2 !== o)) c = ((i + j) >> 1) % 2 ? border : borderD;
+    }
+    if (L && L.shade) c = mixRgb(c, L.shade, L.shade[3]);
+    D[q] = c[0]; D[q + 1] = c[1]; D[q + 2] = c[2]; D[q + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return cv;
+}
+
+/**
+ * The sea under the whole view (buffer px; world → buffer = x * bs - ix): deep water, a faint
+ * holo graticule (the map's lat/long lines), drifting wave crests and a few twinkling spirit
+ * lights. Everything is a function of world position + time: no per-frame randomness.
+ */
+export function drawSea(c, cam, ch, bs, ix, iy, BW, BH, t) {
+  const prev = ctx; ctx = c;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.fillStyle = SEA.deep; c.fillRect(0, 0, BW, BH);
+  const X = (wx) => Math.floor(wx * bs) - ix, Y = (wy) => Math.floor(wy * bs) - iy;
+  const x0 = cam.x, y0 = cam.y, x1 = cam.x + cam.w, y1 = cam.y + ch;
+  // swells: broad lighter bands
+  const SW = 64;
+  for (let gy = Math.floor(y0 / SW); gy <= Math.floor(y1 / SW); gy++) {
+    if ((gy & 3) !== 1) continue;
+    c.fillStyle = SEA.mid; c.globalAlpha = 0.35;
+    c.fillRect(0, Y(gy * SW + Math.sin(t * 0.5 + gy) * 4), BW, Math.max(1, Math.round(10 * bs)));
+  }
+  c.globalAlpha = 1;
+  // graticule
+  c.fillStyle = SEA.grid;
+  const G = 256;
+  for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) c.fillRect(X(gx * G), 0, 1, BH);
+  for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++) c.fillRect(0, Y(gy * G), BW, 1);
+  // wave crests: one per 40 px cell, drifting east; each fades in and out (its own slow phase, and
+  // to nothing at the ends of its drift) so nothing pops on or off between frames
+  const S = bs < 0.4 ? 80 : 40;
+  const cw = Math.max(1, Math.round(6 * bs)), chh = Math.max(1, Math.round(bs));
+  for (let gy = Math.floor(y0 / S); gy <= Math.floor(y1 / S); gy++) for (let gx = Math.floor(x0 / S) - 1; gx <= Math.floor(x1 / S); gx++) {
+    const h = rnd(gx, gy);
+    const ph = Math.sin(t * (0.5 + h * 0.4) + h * 40);
+    if (ph <= 0) continue;
+    const fr = ((h * 997 + t * 5) % S) / S;
+    const a = ph * Math.sin(Math.PI * fr);
+    if (a < 0.04) continue;
+    const wx = gx * S + fr * S, wy = gy * S + Math.floor(rnd(gy, gx) * S);
+    c.globalAlpha = a;
+    c.fillStyle = h < 0.15 ? SEA.foam : SEA.crest;
+    c.fillRect(X(wx), Y(wy), cw, chh);
+  }
+  c.globalAlpha = 1;
+  // spirit lights (magic) / buoys (sci-fi): rare, slow twinkle
+  const P = 160;
+  for (let gy = Math.floor(y0 / P); gy <= Math.floor(y1 / P); gy++) for (let gx = Math.floor(x0 / P); gx <= Math.floor(x1 / P); gx++) {
+    const h = rnd(gx + 7, gy + 3);
+    if (h > 0.22) continue;
+    const a = 0.5 + 0.5 * Math.sin(t * 1.3 + h * 60);
+    c.globalAlpha = 0.25 + 0.6 * a;
+    c.fillStyle = h < 0.11 ? CPAL.cyan : CPAL.magenta;
+    const s = Math.max(1, Math.round(2 * bs));
+    c.fillRect(X(gx * P + h * 700 % P), Y(gy * P + (h * 1300) % P), s, s);
+  }
+  c.globalAlpha = 1;
+  ctx = prev;
 }

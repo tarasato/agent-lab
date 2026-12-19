@@ -1,4 +1,4 @@
-import { createState, applyEvent, latestSession, displayNames } from '/lib/state.mjs';
+import { createState, applyEvent, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
@@ -10,7 +10,7 @@ import * as CA from './city-art.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
-import { flagFor } from '/lib/world.mjs';
+import { flagFor, stickyFocus } from '/lib/world.mjs';
 
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
@@ -26,6 +26,7 @@ const sysHist = createHistory();
 let btopOn = false;
 const SYS_STALE_MS = 5000;
 const now = () => Date.now() + clockOffset;
+let autoSid = null; // autoFocus(): the country shown when nobody picked one
 const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
 
 // ------------------------------------------------------------ canvas: one blended world
@@ -37,7 +38,7 @@ const world = createWorld({
   getState: () => state,
   getSession: (sid) => state.sessions[sid] || null,
   getNames: (sid) => namesFor(sid),
-  defaultSid: () => latestSession(state),
+  defaultSid: () => autoFocus(),
   effectiveStation: (ag) => effectiveStation(ag),
   sysInfo: () => rackInfo(),
   showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
@@ -220,8 +221,12 @@ let restoreFocus = null; // a dev reload remembers the focused country until it 
 function focusId() {
   const f = world.focusSid || restoreFocus;
   if (f && state.sessions[f]) return f;
-  return latestSession(state);
+  return autoFocus();
 }
+// Nobody picked a country: the newest session, kept while it stays busy (lib/world.mjs stickyFocus).
+// The plain newest one swapped on every event when two sessions were busy: the herald board, the
+// side panel and the camera's top margin (the board's height) swapped with it, the world flickered.
+function autoFocus() { autoSid = stickyFocus(state, autoSid, now()); return autoSid; }
 function effectiveStation(agent) {
   if (agent.status === 'idle') return 'coffee';
   if (agent.status === 'waiting') return 'waiting';

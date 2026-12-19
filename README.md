@@ -1,12 +1,12 @@
 # Agent Lab
 
-A real-time pixel-art **world** that shows what **Claude Code**, its **sub-agents** and every running **session** are doing right now. Each session is a country: a floating island with a blended sci-fi + magic city on it. There is one look (no theme switch).
+A real-time pixel-art **world** that shows what **Claude Code**, its **sub-agents** and every running **session** are doing right now. Each session is a country on one world map: its own landmass in an animated sea, with a walled, blended sci-fi + magic city on it. There is one look (no theme switch).
 
 Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate the world view; run `npm run demo:world` to see it live.
 
 ## What you see
 
-- **Countries.** One country (floating island) per Claude Code session, up to 12, shelf-packed into one world with sea between the coasts (aiming at 16:9). A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over an island, to fly there.
+- **Countries.** One country per Claude Code session, up to 12, shelf-packed into one world map (aiming at 16:9): each city stands on its own landmass with an irregular coastline (value noise seeded by the country key, so a session keeps its coast), beaches and shallow water; neighbours whose land meets share a dashed border, the rest is an animated sea with a few wild islets. A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over a country, to fly there.
 - **The Archmage** = the main agent of a session: lab coat in the phase colour and a pointed hat. Thinks at the citadel in the middle of the city and walks to the district that matches the current activity.
 - **Sub-agents** are summoned through the guild-hall portal, get their scroll (task), work in the district for what they are doing (or at a holo-desk in their house) and report back before they vanish. Visors / goggles, coat = phase colour.
 - **Repo districts.** The home repo (the head's working folder) is the city core. Every other repo the crew touches (Read / Edit / Write / Glob / Grep paths, `cd` in Bash, the hook `cwd`) gets a district south of the core, signed `folder · branch` (max 6 per country, 8 remembered). An agent working in one walks there with its station icon over its head. Plain repos, submodules and worktrees are recognised; a detached HEAD shows its short sha.
@@ -107,7 +107,7 @@ Agents that are already finished when the world first sees them never appear. **
 ### Big teams, many sessions
 
 - **Scale:** up to 12 countries × 120 agents each. Building the whole world for 12 swarm-sized sessions takes a few milliseconds (a test keeps it under 50 ms).
-- **Drawing:** each country's static city (island, roads, lots, buildings, houses) is drawn once into its own offscreen canvas, at most 2048 px a side (a bigger city is drawn scaled down), and rebuilt only when that country's layout or repo list changes. Each frame draws only the countries, buildings and agents inside the camera view.
+- **Drawing:** each country's static city (wall, roads, lots, buildings) is drawn once into its own offscreen canvas (transparent around the city), at most 2048 px a side (a bigger city is drawn scaled down), and rebuilt only when that country's layout or repo list changes. The world map (land, beaches, borders; 1 px per terrain cell, at most 260k cells) is built once per world layout and repainted only when a country falls asleep / wakes up or its sky moves a step; the sea is drawn procedurally from world position + time. Each frame draws only the countries, buildings and agents inside the camera view.
 - **Off screen:** countries outside the view update their crowd 4 times a second instead of every frame; sleeping countries do no path-finding at all. Path-finding (A*) runs per country on its own small grid with reused buffers, never across the world.
 - **Messengers** are capped at 12 in flight (older ones are skipped).
 - **Labels:** each country picks its own label detail (`labelPolicy`): name tags get shorter, or disappear when zoomed out, except for agents that wait for approval or just failed.
