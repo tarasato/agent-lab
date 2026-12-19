@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, COAST_MIN, COAST_MAX } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, DC_W, DC_H } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -255,7 +255,7 @@ test('terrain: every city stands on its own land, coasts are organic and determi
     // the world's edge is open sea
     for (let i = 0; i < t.cols; i++) assert.notEqual(t.owner[i] >= 0, true, 'top row is sea');
     assert.ok(t.owner.some((o) => o === SEA_CELL));
-    assert.ok([...t.owner].every((o) => o === SEA_CELL || o === ISLET_CELL || (o >= 0 && o < n)));
+    assert.ok([...t.owner].every((o) => o === SEA_CELL || o === ISLET_CELL || o === DC_CELL || (o >= 0 && o < n)));
   }
   // same key → same coastline wherever it is; another key → another one
   assert.equal(coastReach(7, 100, 200), coastReach(7, 100, 200));
@@ -269,4 +269,46 @@ test('terrain: a big world uses coarser cells (bounded work)', () => {
   const w = buildWorld(countries(stateWith(24, { agents: 30 }), T0));
   const t = buildTerrain(w);
   assert.ok(t.cols * t.rows <= 260000 * 1.05, `${t.cols}x${t.rows}`);
+});
+
+test('datacenter: one shared island, packed with the countries (1..12), never overlapping, on the map and the minimap terrain', () => {
+  assert.equal(buildWorld([]).dc, null, 'an empty world has no Datacenter');
+  for (let n = 1; n <= 12; n++) {
+    const w = buildWorld(countries(stateWith(n, { agents: 2 }), T0));
+    const dc = w.dc;
+    assert.ok(dc && dc.w === DC_W && dc.h === DC_H, `${n}: a Datacenter`);
+    assert.ok(dc.x >= SEA && dc.y >= SEA && dc.x + dc.w <= w.w - SEA + 1 && dc.y + dc.h <= w.h - SEA + 1, `${n}: inside the world with sea around`);
+    for (const c of w.countries) {
+      const apart = dc.x + dc.w + SEA <= c.x + 1 || c.x + c.w + SEA <= dc.x + 1 || dc.y + dc.h + SEA <= c.y + 1 || c.y + c.h + SEA <= dc.y + 1;
+      assert.ok(apart, `${n}: the Datacenter keeps the sea from ${c.sid}`);
+    }
+    // deterministic
+    assert.deepEqual(buildWorld(countries(stateWith(n, { agents: 2 }), T0)).dc, dc);
+    // its land is on the terrain, inside its lot, and nobody else's land is in its lot
+    const t = buildTerrain(w);
+    let mine = 0;
+    for (let j = 0; j < t.rows; j++) for (let i = 0; i < t.cols; i++) {
+      const o = t.owner[j * t.cols + i], x = (i + 0.5) * t.cell, y = (j + 0.5) * t.cell;
+      const inLot = x >= dc.x && x <= dc.x + dc.w && y >= dc.y && y <= dc.y + dc.h;
+      if (o === DC_CELL) { mine++; assert.ok(inLot, `${n}: DC land stays in its lot`); }
+      else if (inLot) assert.ok(o === SEA_CELL, `${n}: only sea around the DC island`);
+    }
+    assert.ok(mine > 50, `${n}: the island has land (${mine} cells)`);
+    // one ley-line per country, from its uplink mast to a port on the DC ring
+    const links = dcLinks(w);
+    assert.equal(links.length, n);
+    for (const l of links) {
+      const c = w.bySid[l.sid];
+      const up = c.city.landmarks.find((m) => m.id === 'uplink');
+      assert.equal(l.from.x, c.x + up.base.x, 'starts at the uplink mast');
+      assert.ok(Math.abs(Math.hypot(l.to.x - dc.core.x, (l.to.y - dc.core.y) / 0.6) - 170) < 1, "ends on the ring");
+      assert.ok(l.ctrl.y < Math.min(l.from.y, l.to.y), 'arcs over the sea');
+    }
+  }
+  assert.equal(dcSlot(1), 1); assert.equal(dcSlot(12), 6);
+  // near the middle of the map: closer to the centre than the average country
+  const w6 = buildWorld(countries(stateWith(6, { agents: 2 }), T0));
+  const dist = (x, y) => Math.hypot(x - w6.w / 2, y - w6.h / 2);
+  const avg = w6.countries.reduce((a, c) => a + dist(c.x + c.w / 2, c.y + c.h / 2), 0) / 6;
+  assert.ok(dist(w6.dc.core.x, w6.dc.core.y) < avg, "the Datacenter sits among the countries");
 });

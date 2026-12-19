@@ -152,12 +152,12 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag';
+type HitKind = 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
-interface Banner extends Rect { sid: string }
-interface BannerLayout { K: LiveCountry; box: Rect; full: string; name: string; max: number; fw: number; bfs: number; txt?: string; status: Seg[]; sfs: number; rowH: number }
+interface Banner extends Rect { sid: string; fold: Rect }
+interface BannerLayout { K: LiveCountry; box: Rect; full: string; name: string; max: number; fw: number; bfs: number; txt?: string; status: Seg[]; sfs: number; rowH: number; lines: Seg[][] | null; lf: number; lh: number }
 interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean; long: boolean; timer: ReturnType<typeof setTimeout> | null }
 interface Pinch { a0: Point; b0: Point; cam0: Cam }
 type Seg = [string, string];
@@ -179,7 +179,7 @@ export const MSG_FADE_MS = 600;
 export const MSG_MAX = 12;        // messengers in flight (older ones are skipped)
 export const MSG_FRESH_MS = 10 * 1000; // links older than this when first seen get no messenger
 export const MSG_LIFT = 40;       // the flight arcs this far above the line between the harbours
-const LM_LEGEND: Record<string, string> = { rack: 'rack', board: 'board', obelisk: 'obelisk', flag: 'flagpole' };
+const LM_LEGEND: Record<string, string> = { uplink: 'uplink', datacenter: 'datacenter', board: 'board', obelisk: 'obelisk', flag: 'flagpole' };
 const AMENITY_LEGEND: Record<string, string> = { market: 'market', temple: 'temple', garden: 'garden', power: 'power' };
 export const COMPASS_PX = 44;     // CSS px per holo-compass button (a fingertip target)
 export const COMPASS_ACTS = ['btop', 'guide', 'panel'];
@@ -217,6 +217,7 @@ export function createWorld(env: CityEnv) {
   let world: WorldT = W.buildWorld<W.Country>([]);
   let worldSig: string | null = null;
   let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
+  let links: W.DcLink[] = [];          // every country's ley-line to the shared Datacenter
   let terrainLayer: ReturnType<typeof CA.buildTerrainLayer> | null = null, terrainSig = '';
   const countries = new Map<string, Country>();  // sid → country (its own city, actors, spots, layers, ambience)
   let listAt = -1e9, stateSig = '';
@@ -235,7 +236,16 @@ export function createWorld(env: CityEnv) {
   let hudBox: Rect | null = null;            // where the herald board was drawn (click = fold / unfold)
   let banners: Banner[] = [];             // country name + flag banners on screen (tap = fly there)
   let mini: { cv: HTMLCanvasElement; w: number; h: number; sig: string } | null = null;
-  let hudSmall = (() => { try { return localStorage.getItem('agentlab.cityHud') === 'small'; } catch { return false; } })();
+  // every country has its own herald board; folded / unfolded per country (by country key), remembered
+  const boardFold: Record<string, 'open' | 'fold'> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boards') || '{}') || {}; } catch { return {}; } })();
+  const foldKey = (K: Country) => (K.wc && K.wc.key) || K.sid;
+  /** Folded = the compact banner. Default: open on a desktop, folded on a phone (tap to open). */
+  const isFolded = (K: Country) => { const v = boardFold[foldKey(K)]; return v ? v === 'fold' : view.width / dpr() < 480; };
+  function toggleFold(sid: string | null | undefined) {
+    const K = sid ? countries.get(sid) : null; if (!K) return;
+    boardFold[foldKey(K)] = isFolded(K) ? 'open' : 'fold';
+    try { localStorage.setItem('agentlab.boards', JSON.stringify(boardFold)); } catch { /* private mode */ }
+  }
 
   // ---------------------------------------------------------- DOM: toolbar + info card
   const bar = document.createElement('div');
@@ -305,6 +315,7 @@ export function createWorld(env: CityEnv) {
         adoptCity(K, c.city, C.cityMembers(c.quarters));
       }
       world.countries.forEach((c, i) => { const K = countries.get(c.sid); if (K) K.coast = coastOf(c, i); });
+      links = W.dcLinks(world);
     } else {
       list.forEach((c) => {
         const wc = world.bySid[c.sid]; const K = countries.get(c.sid);
@@ -608,7 +619,9 @@ export function createWorld(env: CityEnv) {
   /** Fraction of the view height under the herald board / toolbar (kept clear of the action). */
   function uiTop() {
     if (!active || !view.height) return 0;
-    let bottom = Math.max(hudBox ? hudBox.y + hudBox.h : 0, compassBottom());
+    // the focused country's herald board sits under the compass when its island fills the view:
+    // keep its height clear (by size, not by where it was drawn: no feedback with the camera)
+    let bottom = Math.max(hudBox ? compassBottom() + 6 * dpr() + hudBox.h : 0, compassBottom());
     if (!bar.hidden) {
       const vr = view.getBoundingClientRect(), br = bar.getBoundingClientRect();
       if (vr.height) bottom = Math.max(bottom, (br.bottom - vr.top) * (view.height / vr.height));
@@ -620,6 +633,7 @@ export function createWorld(env: CityEnv) {
   function landRect() {
     const pts: Point[] = [];
     for (const K of countries.values()) if (K.wc && K.city) pts.push(...islandPts(K as LiveCountry));
+    if (world.dc && pts.length) { const L = world.dc.land; pts.push({ x: L.x, y: L.y - 18 }, { x: L.x + L.w, y: L.y + L.h + 12 }); }
     return C.boundsOf(pts, 8) || { x: 0, y: 0, w: world.w, h: world.h };
   }
   /** An island's corners in world px: the name banner above it, the rocky underside below it. */
@@ -731,13 +745,21 @@ export function createWorld(env: CityEnv) {
       }
       for (const a of K.actors.values()) if (a.mode !== 'gone') out.push({ kind: 'agent', id: a.key, x: K.wc!.x + a.x - 7, y: K.wc!.y + a.y - 28, w: 14, h: 30 });
     }
+    // the shared Datacenter island: tap = the Datacenter view
+    const dc = world.dc;
+    if (dc && cam && C.inView(cam, dc, 40, aspect())) out.push({ kind: 'control', id: 'datacenter', act: 'btop', x: dc.land.x, y: dc.land.y, w: dc.land.w, h: dc.land.h });
     return out;
   }
   function pick(p: Point, touch: boolean): Hit | null {
     const ca = compassAt(p);
     if (ca) return { kind: 'control', id: 'compass', act: ca, ui: true };
     if (!cam) return null;
-    for (const bn of banners) if (p.x >= bn.x && p.y >= bn.y && p.x <= bn.x + bn.w && p.y <= bn.y + bn.h) return { kind: 'flag', id: bn.sid, sid: bn.sid };
+    for (const bn of banners) {
+      // the fold chevron: at least a fingertip on touch
+      const f = bn.fold, sl = touch ? Math.max(0, (TOUCH_PX * dpr() * 2 - f.w) / 2) : 0;
+      if (p.x >= f.x - sl && p.y >= f.y - sl && p.x <= f.x + f.w + sl && p.y <= f.y + f.h + sl) return { kind: 'fold', id: bn.sid, sid: bn.sid };
+      if (p.x >= bn.x && p.y >= bn.y && p.x <= bn.x + bn.w && p.y <= bn.y + bn.h) return { kind: 'flag', id: bn.sid, sid: bn.sid };
+    }
     const w = C.screenToWorld(cam, p.x, p.y, view.width);
     const k = view.width / cam.w;
     const e = C.hitTest(entities(), w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
@@ -767,6 +789,7 @@ export function createWorld(env: CityEnv) {
   /** A tap / click on the canvas: controls act, an agent opens its card and its thought log, the rest selects. */
   function tapAt(p: Point, touch: boolean) {
     const hit = pick(p, touch);
+    if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
     if (hit && hit.kind === 'control') { onAct(hit.act!, hit.sid || null); return; }
     select(hit);
     const t = hit && hit.kind === 'agent' ? selectedAgent(hit) : null;
@@ -787,7 +810,6 @@ export function createWorld(env: CityEnv) {
     if (p.x < m.x || p.y < m.y || p.x > m.x + m.w || p.y > m.y + m.h) return null;
     return { x: ((p.x - m.x) / m.w) * world.w, y: ((p.y - m.y) / m.h) * world.h };
   }
-  const onHudAt = (p: Point) => hudBox && p.x >= hudBox.x && p.y >= hudBox.y && p.x <= hudBox.x + hudBox.w && p.y <= hudBox.y + hudBox.h;
 
   view.addEventListener('pointerdown', (e) => {
     if (!active) return;
@@ -831,10 +853,9 @@ export function createWorld(env: CityEnv) {
       return;
     }
     if (e.pointerType === 'mouse') {
-      const onHud = onHudAt(p);
-      const h = miniHit(p) || onHud ? null : pick(p, false);
+      const h = miniHit(p) ? null : pick(p, false);
       hovered = h;
-      view.style.cursor = miniHit(p) ? 'crosshair' : h || onHud ? 'pointer' : 'grab';
+      view.style.cursor = miniHit(p) ? 'crosshair' : h ? 'pointer' : 'grab';
       hoverTip(h, e);
     }
   });
@@ -847,10 +868,7 @@ export function createWorld(env: CityEnv) {
     if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
     else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
       const m = miniHit(p);
-      if (onHudAt(p)) {
-        hudSmall = !hudSmall;
-        try { localStorage.setItem('agentlab.cityHud', hudSmall ? 'small' : 'full'); } catch { /* private mode */ }
-      } else if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam!.w, aspect())); renderCard(); }
+      if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam!.w, aspect())); renderCard(); }
       else tapAt(p, drag.touch);
     }
     if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
@@ -893,6 +911,7 @@ export function createWorld(env: CityEnv) {
     }
     if (hit.kind === 'landmark') return legendText(LM_LEGEND[hit.id] || hit.id);
     if (hit.kind === 'repo') { const K = countries.get(hit.sid!); const b = K && K.city!.byId[hit.id] as C.RepoBlock | undefined; return b ? `${T.city.repo}: ${b.label}` : ''; }
+    if (hit.kind === 'fold') { const K = countries.get(hit.sid!); return K ? (isFolded(K) ? T.city.unfold : T.city.fold) : ''; }
     if (hit.kind === 'flag') { const K = countries.get(hit.sid!); return K && K.wc ? `${K.wc.name}${K.sleeping ? ' · ' + T.city.asleep : ''}` : ''; }
     if (hit.kind === 'quarter') { const K = countries.get(hit.sid!); const q = K && K.city!.quarters.find((x) => x.key === hit.id); return q ? q.label : ''; }
     return '';
@@ -956,6 +975,29 @@ export function createWorld(env: CityEnv) {
     return K.staticLayer;
   }
 
+  /** The static layer with the sky tint baked in (source-atop: transparent stays transparent), cached per tint. */
+  function tintedLayer(K: Country, tint: string) {
+    const base = layerOf(K);
+    const T0 = K as Country & { tintLayer?: HTMLCanvasElement | OffscreenCanvas | null; tintKey?: string; tintBase?: unknown };
+    if (!T0.tintLayer || T0.tintKey !== tint || T0.tintBase !== base) {
+      const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(base.width, base.height) : Object.assign(document.createElement('canvas'), { width: base.width, height: base.height });
+      const g = cv.getContext('2d') as CanvasRenderingContext2D;
+      g.drawImage(base as CanvasImageSource, 0, 0);
+      g.globalCompositeOperation = 'source-atop'; g.fillStyle = tint; g.fillRect(0, 0, base.width, base.height);
+      T0.tintLayer = cv; T0.tintKey = tint; T0.tintBase = base;
+    }
+    return T0.tintLayer;
+  }
+  /** Agents working in a country (its ley-line pulses, its port on the Datacenter ring). */
+  function workingOf(K: Country, nowMs: number) {
+    const s = getSession(K.sid);
+    return s && !K.sleeping ? agentCounts(s, nowMs, idleAfter).working : 0;
+  }
+  /** The ports on the Datacenter ring: one per country, where its ley-line lands. */
+  function dcPorts(nowMs: number): CA.DcPort[] {
+    return links.map((l) => { const K = countries.get(l.sid)!; return { angle: l.angle, color: K && K.wc ? K.wc.color : '#ffffff', working: K ? workingOf(K, nowMs) : 0, sleeping: !K || K.sleeping }; });
+  }
+
   /**
    * The world map layer (1 px per terrain cell): rebuilt with the world, and repainted when a
    * country falls asleep / wakes up or its sky moves to another 0.05 step (the tint is blended in).
@@ -1000,7 +1042,8 @@ export function createWorld(env: CityEnv) {
       }
     }
     // landmarks on the plaza
-    for (const m of city.landmarks) if (vis(m, 30)) CA.drawLandmark(m, t, { sys, conn: connState(), alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping });
+    const working = s ? agentCounts(s, nowMs, idleAfter).working : 0;
+    for (const m of city.landmarks) if (vis(m, 30)) CA.drawLandmark(m, t, { sys, conn: connState(), alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping, working, color: K.wc && K.wc.color });
     // cleaning golems (compaction)
     if (!K.sleeping && amb && amb.cleaning.crew) for (let i = 0; i < amb.cleaning.crew; i++) { const p = CA.golemPos(city, i, t); CA.drawGolem(p.x, p.y, t, p.dir); }
     // people (depth-sorted): lab coat in the phase colour, the Archmage in a pointed hat, visors on the crew
@@ -1066,19 +1109,35 @@ export function createWorld(env: CityEnv) {
     // the sea under everything, then the map of countries (land, beaches, borders) over it
     CA.drawSea(bctx, cam!, ch, bs, ix, iy, BW, BH, t);
     bctx.drawImage(terrainOf(), -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
+    const dc = world.dc;
+    if (dc && C.inView(cam!, dc, 40, aspect())) {
+      bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
+      CA.drawDcIsland(dc, t, sysInfo() || {}, connState(), dcPorts(nowMs));
+    }
     for (const K of countries.values()) {
       if (!K.city || !K.wc || !countryInView(K, 24)) continue;
       const ox = K.wc.x * bs - ix, oy = K.wc.y * bs - iy;
       bctx.setTransform(1, 0, 0, 1, 0, 0);
-      bctx.drawImage(layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
-      const tint = K.amb && !K.sleeping ? CA.skyTint(K.amb.sky.night) : null;
-      const L = K.city.land; // the same tint is blended into the country's land (terrainOf)
-      if (tint) { bctx.fillStyle = tint; bctx.fillRect(ox + L.x * bs, oy + L.y * bs, L.w * bs, L.h * bs); }
+      // the sky tint is baked into a copy of the layer (only where the city is drawn: the same tint
+      // is blended into the country's land by terrainOf), so no rectangle shows around the city
+      const tint = K.amb && !K.sleeping ? CA.skyTint(Math.round(K.amb.sky.night * 20) / 20) : null;
+      bctx.drawImage(tint ? tintedLayer(K, tint) : layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
       bctx.setTransform(bs, 0, 0, bs, ox, oy);
       drawCountry(K as LiveCountry, t, nowMs, nowP, { x: cam!.x - K.wc.x, y: cam!.y - K.wc.y, w: cam!.w });
     }
-    // messengers (world px)
+    // every country's ley-line to the Datacenter (over the cities: it is in the sky)
     bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
+    if (dc) {
+      const sys = sysInfo();
+      const cpu = sys && sys.on ? sys.cpu || 0 : 0, down = sys && sys.on ? sys.down || 0 : 0;
+      for (const l of links) {
+        const K = countries.get(l.sid); if (!K || !K.wc) continue;
+        const bb = C.boundsOf([l.from, l.to, { x: l.ctrl.x, y: (l.ctrl.y + Math.min(l.from.y, l.to.y)) / 2 }], 8)!;
+        if (!C.inView(cam!, bb, 20, aspect())) continue;
+        CA.drawLeyLink(l, t, { color: K.wc.color, working: workingOf(K, nowMs), sleeping: K.sleeping, cpu, down, phase: (A.hash(l.sid) % 100) / 100, unit: 1 / bs });
+      }
+    }
+    // messengers (world px)
     for (const m of messengers) {
       const p = messengerAt(m, nowP);
       if (p.alpha <= 0 || !C.inView(cam!, { x: p.x - 12, y: p.y - 30, w: 24, h: 36 }, 0, aspect())) continue;
@@ -1113,7 +1172,7 @@ export function createWorld(env: CityEnv) {
     return s.slice(0, lo) + '…';
   }
   const S = (wx: number, wy: number, k: number): Point => ({ x: (wx - cam!.x) * k, y: (wy - cam!.y) * k });
-  const isHot = (kind: HitKind, sid: string, id: string) => [hovered, selected].some((e) => e && e.kind === kind && e.sid === sid && e.id === id);
+  const isHot = (kind: HitKind, sid: string | undefined, id: string) => [hovered, selected].some((e) => e && e.kind === kind && e.sid === sid && e.id === id);
 
   function overlay(t: number, nowMs: number, k: number) {
     const c = vctx, D = dpr();
@@ -1193,7 +1252,9 @@ export function createWorld(env: CityEnv) {
         c.globalAlpha = 1;
       }
     }
-    const flags = layoutBanners(c, k, D, shown, nowMs);
+    const dcBox = dcLabel(c, k, D);
+    if (dcBox) plaques.push(dcBox);
+    const flags = layoutBanners(c, k, D, shown, nowMs, far);
     const placed = [...plaques, ...flags.map((b) => b.box)];
     for (const K of shown) if (getSession(K.sid)) agentLabels(c, t, nowMs, K, k, fs, D, placed, far);
     // zoomed out, a courier is a few px: a glowing scroll marker keeps it visible
@@ -1210,7 +1271,6 @@ export function createWorld(env: CityEnv) {
       }
     }
     drawBanners(c, D, flags);
-    hud(c, nowMs, D);
     drawCompass(c);
     minimap(c, D);
     if (nowMs < hintUntil) {
@@ -1226,6 +1286,22 @@ export function createWorld(env: CityEnv) {
       c.textAlign = 'center';
     }
     if (!countries.size) { c.font = font(Math.round(13 * D)); c.fillStyle = '#c7cfe8'; c.fillText(T.empty, view.width / 2, view.height * 0.6); }
+  }
+
+  /** The Datacenter's name plate over its island (with the live CPU when the sample is fresh). */
+  function dcLabel(c: CanvasRenderingContext2D, k: number, D: number): Rect | null {
+    const dc = world.dc; if (!dc || !C.inView(cam!, dc, 0, aspect())) return null;
+    const sys = sysInfo();
+    const name = T.city.dc.name + (sys && sys.on ? ` · CPU ${Math.round(sys.cpu || 0)}%` : '');
+    const fs1 = Math.round((countries.size > 1 ? 12 : 11) * D);
+    c.font = font(fs1, 800);
+    const w = c.measureText(name).width + fs1 * 1.4, h = fs1 * 1.6;
+    const p = S(dc.core.x, dc.land.y - 8, k);
+    const hot = isHot("control", undefined, "datacenter");
+    const box = { x: p.x - w / 2, y: p.y - h, w, h };
+    rr(c, box.x, box.y, w, h, h * 0.3, 'rgba(8,11,24,0.88)', hot ? '#ffffff' : CA.CPAL.cyan, D * 1.5);
+    c.textAlign = 'center'; c.fillStyle = '#9ff6ff'; c.fillText(name, p.x, box.y + h / 2);
+    return box;
   }
 
   /** Split a " · "-separated hint into lines no wider than max (a part wider than max is clipped). */
@@ -1306,39 +1382,84 @@ export function createWorld(env: CityEnv) {
   const segsText = (segs: Seg[]) => segs.map(([x]) => x).join('');
 
   /**
-   * Country banners over each island (tap = fly there): the flag and name, and under them that
-   * country's own status (ctx · cost · branch · agents), so each status is clearly attributed to
-   * its country; a tab in the country colour points down at the island. Asleep countries say so.
-   * Laid out before the other labels: a banner that runs into the next one on its row is cut short
-   * (the "asleep" note goes first, then the name), and agent tags / bubbles keep clear of them.
+   * Every country's herald board, over its island (tap = fly there; the chevron folds / unfolds it,
+   * remembered per country): the flag and name, then that country's own status line, repos, agents
+   * and phases, edged in the country colour. Folded (the default on a phone), zoomed far out, or
+   * when it would run into another board, it is the compact banner: the name and one status row
+   * (ctx · cost · branch · agents). Boards keep clear of the compass and of each other.
    */
-  function layoutBanners(c: CanvasRenderingContext2D, k: number, D: number, shown: LiveCountry[], nowMs: number): BannerLayout[] {
+  function layoutBanners(c: CanvasRenderingContext2D, k: number, D: number, shown: LiveCountry[], nowMs: number, far = false): BannerLayout[] {
     const bfs = Math.round((countries.size > 1 ? 12 : 11) * D);
     const sfs = Math.round(bfs * 0.92);
     c.font = font(bfs, 800);
     const fw = bfs * 1.6, rowH = bfs * 1.6, gap = 3 * D;
-    const h = rowH + sfs * 1.45;
     const cb = compassBox();
+    // the zoom toolbar (DOM, top right) in canvas px: boards keep clear of it too
+    let tb: Rect | null = null;
+    if (!bar.hidden) {
+      const vr = view.getBoundingClientRect(), br = bar.getBoundingClientRect();
+      if (vr.width && br.width) { const k0 = view.width / vr.width; tb = { x: (br.left - vr.left) * k0, y: (br.top - vr.top) * k0, w: br.width * k0, h: br.height * k0 }; }
+    }
+    const narrow = view.width / D < 700;
+    const maxBoard = Math.min(400 * D, view.width * (narrow ? 0.92 : 0.4));
+    const compact = (b: BannerLayout) => { b.lines = null; b.box.h = rowH + sfs * 1.45; size(b); };
+    function size(b: BannerLayout) {
+      c.font = font(bfs, 800);
+      b.txt = clip(c, b.full, b.max);
+      const titleW = fw + c.measureText(b.txt).width + bfs * 1.4 + rowH; // + the chevron
+      if (b.lines) {
+        let lf = Math.round((narrow ? 9.5 : 10) * D);
+        c.font = mono(lf);
+        const natural = Math.max(...b.lines.map((segs) => c.measureText(segsText(segs)).width));
+        if (natural + lf > maxBoard) { lf = Math.max(Math.round(7 * D), Math.floor((lf * (maxBoard - lf)) / natural)); c.font = mono(lf); }
+        b.lf = lf; b.lh = lf * 1.35;
+        const w = Math.max(...b.lines.map((segs) => c.measureText(segsText(segs)).width)) + lf * 1.5;
+        b.box.w = Math.min(maxBoard, Math.max(titleW, w));
+        b.box.h = rowH + b.lines.length * b.lh + lf * 0.6;
+      } else {
+        c.font = font(sfs, 700);
+        const sw = Math.min(b.max, c.measureText(segsText(b.status)).width) + bfs + rowH;
+        b.box.w = Math.max(titleW, sw);
+      }
+    }
+    function place(b: BannerLayout) {
+      const L = b.K.city.land;
+      const p = S(b.K.wc.x + L.x, b.K.wc.y + L.y - 8, k);
+      b.box.x = Math.max(2 * D, Math.min(p.x, view.width - b.box.w - 2 * D));
+      b.box.y = Math.max(2 * D, p.y - b.box.h);
+      if (b.box.x < cb.x + cb.w + 4 * D && b.box.y < cb.y + cb.h) b.box.y = cb.y + cb.h + 6 * D; // not under the compass
+      if (tb && b.box.x + b.box.w > tb.x - 4 * D && b.box.x < tb.x + tb.w && b.box.y < tb.y + tb.h) b.box.y = tb.y + tb.h + 6 * D; // nor the toolbar
+      // the focused country's board, when its island reaches the top of the view, sits in the band
+      // the camera keeps clear for it (under the compass), so it never covers that crowd
+      const band = cb.y + cb.h + 6 * D;
+      if (b.K.sid === fsid && b.box.y > band && b.box.y < band + b.box.h) b.box.y = band;
+    }
+    const fsid = hudSid();
     const out = shown.map((K): BannerLayout => {
       const L = K.city.land;
-      const p = S(K.wc.x + L.x, K.wc.y + L.y - 8, k);
       const full = K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : '');
       const max = Math.max(80 * D, L.w * k - fw - bfs * 2);
-      const box = { x: Math.max(2 * D, p.x), y: Math.max(2 * D, p.y - h), w: 0, h };
-      if (hudBox && box.x < hudBox.x + hudBox.w && box.y < hudBox.y + hudBox.h) box.y = Math.max(box.y, hudBox.y + hudBox.h + 4 * D); // not under the herald board
-      if (box.x < cb.x + cb.w && box.y < cb.y + cb.h) box.y = Math.max(box.y, cb.y + cb.h + 4 * D, hudBox ? hudBox.y + hudBox.h + 4 * D : 0); // nor under the compass
-      return { K, box, full, name: K.wc.name, max, fw, bfs, status: statusSegs(K, nowMs), sfs, rowH };
+      const s = getSession(K.sid);
+      const b: BannerLayout = { K, box: { x: 0, y: 0, w: 0, h: rowH + sfs * 1.45 }, full, name: K.wc.name, max, fw, bfs, status: statusSegs(K, nowMs), sfs, rowH, lines: s && (boardFold[foldKey(K)] === 'open' || (!far && !isFolded(K))) ? boardLines(s, nowMs) : null, lf: 0, lh: 0 };
+      size(b); place(b);
+      return b;
     });
-    const textW = (txt: string) => fw + c.measureText(txt).width + bfs * 1.4;
-    for (const b of out) {
-      b.txt = clip(c, b.full, b.max);
-      c.font = font(sfs, 700);
-      const sw = Math.min(b.max, c.measureText(segsText(b.status)).width) + bfs;
-      c.font = font(bfs, 800);
-      b.box.w = Math.max(textW(b.txt), sw);
+    const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    // a full board that runs into another board (or banner) folds to its banner for now, unless it
+    // was unfolded by hand
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      for (let i = 0; i < out.length; i++) {
+        const a = out[i]; if (!a.lines || boardFold[foldKey(a.K)] === 'open') continue; // unfolded by hand: it stays (others make room)
+        if (out.some((b, j) => j !== i && hit(a.box, b.box) && (j < i || !b.lines))) { compact(a); place(a); changed = true; }
+      }
+      if (!changed) break;
     }
+    const banners0 = out.filter((b) => !b.lines);
+    const textW = (txt: string) => fw + c.measureText(txt).width + bfs * 1.4 + rowH;
     // left to right: a banner that would run into a later one on its row gets the room up to it
-    const byX = out.slice().sort((a, b) => a.box.x - b.box.x);
+    const byX = banners0.slice().sort((a, b) => a.box.x - b.box.x);
+    c.font = font(bfs, 800);
     for (let i = 0; i < byX.length; i++) {
       const a = byX[i];
       let room = Infinity;
@@ -1347,33 +1468,33 @@ export function createWorld(env: CityEnv) {
         if (b.box.y < a.box.y + a.box.h && a.box.y < b.box.y + b.box.h && b.box.x >= a.box.x + fw + bfs * 3) room = Math.min(room, b.box.x - gap - a.box.x);
       }
       if (a.box.w <= room) continue;
-      const avail = room - fw - bfs * 1.4;
+      const avail = room - fw - bfs * 1.4 - rowH;
       a.txt = textW(a.name) <= room ? a.name : avail >= bfs * 2 ? clip(c, a.name, avail) : '';
-      a.box.w = Math.max(fw + bfs, Math.min(room, a.box.w));
+      a.box.w = Math.max(fw + bfs + rowH, Math.min(room, a.box.w));
     }
-    // still overlapping (stacked at the same spot, e.g. pushed under the herald board): move down
+    // still overlapping (stacked at the same spot): move down
     const byY = out.slice().sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
     for (let i = 1; i < byY.length; i++) {
       const b = byY[i].box;
-      for (let j = 0; j < i; j++) {
-        const a = byY[j].box;
-        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) b.y = a.y + a.h + gap;
-      }
+      for (let j = 0; j < i; j++) { const a = byY[j].box; if (hit(a, b)) b.y = a.y + a.h + gap; }
     }
+    // the focused country's board: the camera keeps its height clear under the compass
+    const f = out.find((b) => b.K.sid === fsid);
+    hudBox = f ? { ...f.box } : null;
     return out;
   }
   function drawBanners(c: CanvasRenderingContext2D, D: number, list: BannerLayout[]) {
     banners = [];
     c.textAlign = 'left';
-    for (const { K, box, txt, fw, bfs, status, sfs, rowH } of list) {
+    for (const { K, box, txt, fw, bfs, status, sfs, rowH, lines, lf, lh } of list) {
       const { w, h } = box;
       const fh = bfs * 1.1;
       c.font = font(bfs, 800);
       const hot = isHot('flag', K.sid, K.sid) || flySid === K.sid;
-      // a tab in the country colour under the banner, pointing down at its island
+      // a tab in the country colour under the board, pointing down at its island
       c.fillStyle = K.wc.color;
       c.beginPath(); c.moveTo(box.x + bfs * 0.6, box.y + h - 1); c.lineTo(box.x + bfs * 1.6, box.y + h - 1); c.lineTo(box.x + bfs * 0.6, box.y + h + bfs * 0.7); c.closePath(); c.fill();
-      rr(c, box.x, box.y, w, h, rowH * 0.3, 'rgba(8,11,24,0.88)', hot ? '#ffffff' : K.wc.color, D * 1.5);
+      rr(c, box.x, box.y, w, h, rowH * 0.3, lines ? 'rgba(3,10,14,0.86)' : 'rgba(8,11,24,0.88)', hot ? '#ffffff' : K.wc.color, D * 1.5);
       c.fillStyle = A.hexA(K.wc.color, 0.85); c.fillRect(box.x + D, box.y + rowH * 0.3, 3 * D, h - rowH * 0.6); // colour edge = whose status
       const fx0 = box.x + bfs * 0.5, fy0 = box.y + (rowH - fh) / 2;
       const bands = K.wc.flag ? K.wc.flag.bands : [K.wc.color, K.wc.color, K.wc.color];
@@ -1388,17 +1509,29 @@ export function createWorld(env: CityEnv) {
         c.fillStyle = '#ffffff'; c.fillText(txt, fx0 + fw + bfs * 0.5, box.y + rowH / 2);
         c.globalAlpha = 1;
       }
-      // the status row, clipped to the banner
+      // the fold chevron (right end of the title row)
+      const fold = { x: box.x + w - rowH, y: box.y, w: rowH, h: rowH };
+      const fhot = hovered && hovered.kind === 'fold' && hovered.sid === K.sid;
+      c.fillStyle = fhot ? '#ffffff' : A.hexA(K.wc.color, 0.95);
+      const cx = fold.x + fold.w / 2, cy = fold.y + fold.h / 2, a = bfs * 0.32;
+      c.beginPath();
+      if (lines) { c.moveTo(cx - a, cy - a * 0.5); c.lineTo(cx + a, cy - a * 0.5); c.lineTo(cx, cy + a * 0.7); }
+      else { c.moveTo(cx - a * 0.5, cy - a); c.lineTo(cx - a * 0.5, cy + a); c.lineTo(cx + a * 0.7, cy); }
+      c.closePath(); c.fill();
       c.save();
       c.beginPath(); c.rect(box.x + 4 * D, box.y + rowH - D, w - 6 * D, h - rowH); c.clip();
-      c.font = font(sfs, 700);
-      let x = fx0;
-      const y = box.y + rowH + (h - rowH) / 2 - D;
       c.globalAlpha = K.sleeping ? 0.6 : 1;
-      for (const [text, color] of status) { c.fillStyle = color; c.fillText(text, x, y); x += c.measureText(text).width; }
+      if (lines) drawRows(c, lines, fx0, box.y + rowH, lf, lh);
+      else {
+        // the status row, clipped to the banner
+        c.font = font(sfs, 700);
+        let x = fx0;
+        const y = box.y + rowH + (h - rowH) / 2 - D;
+        for (const [text, color] of status) { c.fillStyle = color; c.fillText(text, x, y); x += c.measureText(text).width; }
+      }
       c.globalAlpha = 1;
       c.restore();
-      banners.push({ sid: K.sid, ...box });
+      banners.push({ sid: K.sid, ...box, fold });
     }
     c.textAlign = 'center';
   }
@@ -1486,40 +1619,28 @@ export function createWorld(env: CityEnv) {
     return countries.size ? [...countries.keys()][0] : null;
   }
 
-  // Herald board: the status line, agent count and workflow phases of the focused country (top left)
-  function hud(c: CanvasRenderingContext2D, nowMs: number, D: number) {
-    const sid = hudSid();
-    const s = sid && getSession(sid);
-    if (!s) { hudBox = null; return; }
+  /**
+   * A country's herald board rows (under its title row): the same fields as its Claude Code status
+   * line (folder · branch, model, ctx bar, 5h / 7d limits, cost · time · lines, repos), its agents
+   * working / idle / total and its workflow phases.
+   */
+  function boardLines(s: Session, nowMs: number): Seg[][] {
     const { lines: sl } = statusLines(s, s.agents.main, nowMs);
     const n = agentCounts(s, nowMs, idleAfter);
     const G = '#7dff9a', Dm = '#3f8f57';
     const agentRow: Seg[] = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
-    const narrow = view.width / D < 700, tiny = view.width / D < 480;
-    const K = countries.get(sid);
-    const title: Seg[] = [['▌', K && K.wc ? K.wc.color : '#e0d6ff'], [(K && K.wc ? K.wc.name : '') + (countries.size > 1 ? ` (${countries.size})` : ''), '#e0d6ff']];
-    const lines: Seg[][] = narrow || hudSmall ? [title, agentRow] : [title, ...(sl as Seg[][]), agentRow];
-    const groups = tiny ? [] : groupAgents(s).filter((g) => g.label); // phones: the street plaques carry the phases
-    for (const r of phaseRows(groups, s, narrow ? 2 : 4)) {
+    const lines: Seg[][] = [...(sl as Seg[][]), agentRow];
+    for (const r of phaseRows(groupAgents(s).filter((g) => g.label), s, 4)) {
       const filled = Math.round((r.done / Math.max(1, r.total)) * 5);
       lines.push([[r.label.slice(0, 10).padEnd(10) + ' ', r.color], ['▓'.repeat(filled), r.color], ['░'.repeat(5 - filled), r.color], [` ${r.done}/${r.total}`, '#e8ecff']]);
     }
-    // shrink the font until the widest row fits
-    const maxWpx = Math.min(view.width * (narrow ? 0.62 : 0.36), 400 * D);
-    let lf = Math.round((tiny ? 8.5 : narrow ? 9.5 : 10) * D);
-    c.font = mono(lf);
-    const natural = Math.max(...lines.map((segs) => c.measureText(segs.map(([x]) => x).join('')).width));
-    if (natural + lf > maxWpx) { lf = Math.max(Math.round(7 * D), Math.floor((lf * (maxWpx - lf)) / natural)); c.font = mono(lf); }
-    const lh = lf * 1.35;
-    const w = Math.min(maxWpx, Math.max(...lines.map((segs) => c.measureText(segs.map(([x]) => x).join('')).width)) + lf);
-    const h = lines.length * lh + lf * 0.5;
-    const top = compassBottom() + 6 * D; // under the holo-compass
-    hudBox = { x: 8 * D, y: top, w, h };
-    rr(c, 8 * D, top, w, h, 6 * D, 'rgba(3,12,10,0.78)', K && K.wc ? A.hexA(K.wc.color, 0.75) : 'rgba(125,255,154,0.35)', D * (K && K.wc ? 1.5 : 1));
-    c.save(); c.beginPath(); c.rect(8 * D, top, w, h); c.clip();
-    c.textAlign = 'left';
+    return lines;
+  }
+  /** Draw mono status rows (▓░ runs become cells) from (x, y0), one row per lh. */
+  function drawRows(c: CanvasRenderingContext2D, lines: Seg[][], x0: number, y0: number, lf: number, lh: number) {
+    c.font = mono(lf); c.textAlign = 'left';
     lines.forEach((segs, i) => {
-      let x = 8 * D + lf / 2; const y = top + lf * 0.25 + lh * (i + 0.5);
+      let x = x0; const y = y0 + lh * (i + 0.5);
       for (const [text, color] of segs) {
         c.fillStyle = color;
         if (/^[▓░]+$/.test(text)) {
@@ -1529,7 +1650,6 @@ export function createWorld(env: CityEnv) {
         } else { c.fillText(text, x, y); x += c.measureText(text).width; }
       }
     });
-    c.restore(); c.textAlign = 'center';
   }
 
   // ---------------------------------------------------------- holo-compass (screen space, top left)
@@ -1610,6 +1730,18 @@ export function createWorld(env: CityEnv) {
       g.fillStyle = CA.SEA.deep; g.fillRect(0, 0, cv.width, cv.height);
       g.drawImage(terrainOf(), 0, 0, terrain.cols * terrain.cell * sx, terrain.rows * terrain.cell * sx);
       for (const K of countries.values()) if (K.city && K.wc) g.drawImage(layerOf(K), K.wc.x * sx, K.wc.y * sx, K.city.w * sx, K.city.h * sx);
+      // the Datacenter and its ley-lines
+      if (world.dc) {
+        g.lineWidth = Math.max(1, D * 0.8);
+        for (const l of links) {
+          const K = countries.get(l.sid);
+          g.strokeStyle = K && K.wc ? A.hexA(K.wc.color, K.sleeping ? 0.3 : 0.75) : 'rgba(255,255,255,0.5)';
+          g.beginPath(); g.moveTo(l.from.x * sx, l.from.y * sx); g.quadraticCurveTo(l.ctrl.x * sx, l.ctrl.y * sx, l.to.x * sx, l.to.y * sx); g.stroke();
+        }
+        const c0 = world.dc.core;
+        g.fillStyle = CA.CPAL.cyan; g.fillRect(c0.x * sx - 2.5 * D, c0.y * sx - 2.5 * D, 5 * D, 5 * D);
+        g.fillStyle = '#ffffff'; g.fillRect(c0.x * sx - D, c0.y * sx - D, 2 * D, 2 * D);
+      }
       mini = { cv, w: cv.width, h: cv.height, sig: worldSig + sleepSig };
     }
     c.globalAlpha = 0.9; c.drawImage(mini.cv, m.x, m.y, m.w, m.h); c.globalAlpha = 1;
@@ -1764,6 +1896,7 @@ export function createWorld(env: CityEnv) {
     drawCompass() { vctx.setTransform(1, 0, 0, 1, 0, 0); drawCompass(vctx); },
     /** Canvas px below the holo-compass (the btop view starts there). */
     compassBottom() { return compassBottom() + 3 * dpr(); },
+    compassRight() { const b = compassBox(); return b.x + b.w + 3 * dpr(); },
     overview,
     get focusSid() { return focusSid; },
     /** Select (and follow) an agent from the side panel. */
@@ -1783,7 +1916,7 @@ export function createWorld(env: CityEnv) {
       for (const K of countries.values()) for (const [k, a] of K.actors) actors.set(k, a);
       const first = countries.get(hudSid() as string);
       return {
-        world, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, hudBox, banners,
+        world, links, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, hudBox, banners,
         buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,
         /** Screen px of an actor's feet (world = country offset + local). */
