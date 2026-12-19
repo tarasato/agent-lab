@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Rebuild everything, then run the Rust server of the clone this script lives in.
+# Rebuild everything, then run the Rust server of Agent Lab. Meant to be called from anywhere
+# (e.g. alias alab=/path/to/agent-lab/scripts/alab.sh):
+#   - run inside another agent-lab clone (its root folder) → hands over to that clone's own script
+#   - anywhere else → builds and runs the clone this script lives in
 #   1. npm ci          when node_modules is missing or package-lock.json is newer (typescript only)
 #   2. build:web       type check + compile web/ → public/*.js + lib/*.mjs (a type error stops here)
 #   3. cargo build --release
@@ -8,6 +11,9 @@
 # --clean  (first argument) runs `cargo clean` first for a from-scratch Rust build.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -x "$PWD/scripts/alab.sh" ] && [ -f "$PWD/rust/Cargo.toml" ] && [ "$(pwd -P)" != "$(cd "$ROOT" && pwd -P)" ]; then
+  exec "$PWD/scripts/alab.sh" "$@"
+fi
 cd "$ROOT"
 echo "[alab] $ROOT"
 if [ "${1:-}" = "--clean" ]; then shift; cargo clean --manifest-path rust/Cargo.toml; fi
