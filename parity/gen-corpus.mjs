@@ -33,7 +33,7 @@ import {
 } from '../lib/mapping.mjs';
 import { createState, applyEvent, snapshot } from '../lib/state.mjs';
 import {
-  parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, rate, parsePidStat,
+  parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, parseDiskList, diskKind, diskOfDev, diskMount, diskRates, rate, parsePidStat,
   procName, looksLikeTest, isClaudeProc, classifyProcs, cmdMatches, linkShells, pickProcs, parseGpu,
   parseUevent, parseDpm, pciName, parseFdinfo, gpuProcRows, nvidiaGpus,
 } from '../lib/sysparse.mjs';
@@ -464,6 +464,18 @@ function applySeq(name, events, now = NOW, every = 1) {
   for (const t of [net, '', 'h\nh\neth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n']) add('parseNetDev', [t], parseNetDev(t));
   const disk = '   8       0 sda 133 0 100 1325 0 0 10 0 0 965 1325 0 0 0 0 0 0\n   8       1 sda1 61 0 100 665 0 0 10 0 0 478 665 0 0 0 0 0 0\n 259       0 nvme1n1 57108 16799 1000 18698 148646 49780 2000 559049 0 42059 578449 0 0 0 0 2601 701\n 259       2 nvme1n1p1 66 0 1000 9 0 0 2000 0 0 9 9 0 0 0 0 0 0\n   7       0 loop0 5 0 999 0 0 0 0 0 0 0 0\n';
   for (const t of [disk, '', '8 0 sda 0 0 0 0 0 0 0 0 0 0 0\n']) add('parseDiskstats', [t], parseDiskstats(t));
+  // per physical disk: this machine's shape (three NVMe, a SATA HDD, zram swap, partitions, a whole-disk file system)
+  const disk2 = ' 8 0 sda 224 0 40736 3884 0 0 0 0 0 3258 3884 0 0 0 0 0 0\n 8 1 sda1 81 0 18072 968 0 0 0 0 0 688 968 0 0 0 0 0 0\n 259 0 nvme1n1 325369 43363 38480154 67209 352127 460157 67332448 620891 0 121101 692256 0 0 0 0 17889 4156\n 259 1 nvme2n1 196 0 10872 17 0 0 0 0 0 17 17 0 0 0 0 0 0\n 259 2 nvme2n1p1 88 0 5832 11 0 0 0 0 0 11 11 0 0 0 0 0 0\n 259 3 nvme0n1 485273 72526 46888038 715588 3077607 280659 188018110 25345648 0 677229 26136426 14367 0 184994576 28400 28995 46788\n 259 9 nvme0n1p6 483640 70881 46851848 715006 3076910 280063 187889168 25344362 0 661076 26087769 14367 0 184994576 28400 0 0\n 253 0 zram0 36541 0 295576 239 1599726 0 13791192 41826 0 53581 42065 0 0 0 0 0 0\n 7 0 loop0 5 0 999 0 0 0 0 0 0 0 0\n 254 0 dm-0 9 0 99 0 9 0 99 0 0 0 0\n 179 0 mmcblk0 1 0 8 0 0 0 0 0 0 0 0\n 179 1 mmcblk0p1 1 0 8 0 0 0 0 0 0 0 0\n';
+  for (const t of [disk, disk2, '', 'short line\n', ' 8 0 sda 1 0 2 0 3 0 4 0 0 0 0\n 8 0 sda 9 0 9 0 9 0 9 0 0 0 0\n']) add('parseDiskList', [t], parseDiskList(t));
+  for (const n of ['nvme0n1', 'sda', 'hdb', 'vda', 'xvdc', 'mmcblk0', '', 'zram0']) add('diskKind', [n], diskKind(n));
+  for (const d of ['/dev/nvme0n1p6', 'nvme1n1', '/dev/sda1', 'sdb', '/dev/mmcblk0p2', 'mmcblk0', '/dev/xvda1', '/dev/vdb3', '/dev/mapper/root', '/dev/dm-0', '/dev/zram0', '/dev/loop3', 'nvme0n1p', '', 'sda1x']) add('diskOfDev', [d], diskOfDev(d));
+  const mounts = '/dev/nvme0n1p6 /.snapshots btrfs rw 0 0\n/dev/nvme0n1p6 /home btrfs rw 0 0\n/dev/nvme0n1p6 / btrfs rw 0 0\nproc /proc proc rw 0 0\n/dev/nvme0n1p5 /boot/efi vfat rw 0 0\n/dev/nvme1n1 /mnt/SN750-1TB ext4 rw 0 0\n/dev/sda1 /run/media/me/My\\040Disk ext4 rw 0 0\n/dev/sda1 /run/media/me/b ext4 rw 0 0\n/dev/mapper/x /srv ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/nvme2n1p1 /mnt/b ext4 rw 0 0\n/dev/nvme2n1p2 /mnt/a ext4 rw 0 0\n';
+  for (const k of ['nvme0n1', 'nvme1n1', 'nvme2n1', 'sda', 'sdb', 'mmcblk0', '']) add('diskMount', [mounts, k], diskMount(mounts, k));
+  add('diskMount', ['', 'sda'], diskMount('', 'sda'));
+  const dl = (name, read, write, rio, wio) => ({ name, read, write, rio, wio });
+  const DP = [dl('nvme0n1', 1000, 0, 10, 0), dl('nvme1n1', 5000, 7000, 50, 70), dl('sda', 0, 0, 0, 0)];
+  const DC = [dl('nvme0n1', 3000, 512, 30, 1), dl('nvme1n1', 4000, 9000, 40, 75), dl('sda', 4096, 0, 1, 0), dl('sdb', 999, 999, 9, 9)];
+  for (const args of [[DP, DC, 1000], [DP, DC, 2000], [DP, DC, 0], [DP, DC, 333], [[], DC, 1000], [null, DC, 1000], [DP, [], 1000]]) add('diskRates', args, diskRates(...args));
   for (const args of [[1000, 3000, 2000], [3000, 1000, 1000], [0, 5, 1000], [1, 5, 0], [1, 2.5, 3], [1, 1e15, 7]]) add('rate', args, rate(...args));
   for (const t of ['4242 (npm test (x)) S 4200 4242 4200 0 -1 4194304 100 0 0 0 150 50 0 0 20 0 1 0 763940 6414336 568 1844 0', 'garbage', '', '1 (a) S 0', '100 (node-MainThread) S 1 1 1 0 -1 0 0 0 0 0 7 3 0 0 20 0 1 0 10 0 0', 'x (y) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1 0 0']) add('parsePidStat', [t], parsePidStat(t));
   for (const c of ['node-MainThread', 'npm test --token=abc', '  ', 'kworker/u48:9-a', 'claude', 'a'.repeat(30), '', 'Chromium Helper', 'x\ty']) add('procName', [c], procName(c));

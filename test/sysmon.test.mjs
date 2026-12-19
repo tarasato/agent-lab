@@ -404,3 +404,56 @@ test('hook ppid → session\'s Claude Code pid → shells link per session; repe
   assert.deepEqual(d.procs.find((p) => p.pid === 200).link, { sid: 'S', aid: 'main' });
   assert.deepEqual(d.procs.find((p) => p.pid === 800).link, { sid: 'T', aid: 'main' }, 'not the other Claude Code session');
 });
+
+test('/proc/diskstats per physical disk: partitions, zram, loop, dm left out; rates per disk incl. IOPS; mounts per disk', async () => {
+  const { parseDiskList, diskRates, diskOfDev, diskMount, diskKind } = await import('../lib/sysparse.mjs');
+  const text = ` 8 0 sda 224 0 40736 3884 0 0 0 0 0 3258 3884 0 0 0 0 0 0
+ 8 1 sda1 81 0 18072 968 0 0 0 0 0 688 968 0 0 0 0 0 0
+ 259 0 nvme1n1 100 0 2000 0 50 0 4000 0 0 0 0
+ 259 3 nvme0n1 10 0 20 0 30 0 40 0 0 0 0
+ 259 9 nvme0n1p6 10 0 20 0 30 0 40 0 0 0 0
+ 253 0 zram0 36541 0 295576 239 1599726 0 13791192 41826 0 53581 42065 0 0 0 0 0 0
+ 254 0 dm-0 9 0 99 0 9 0 99 0 0 0 0
+ 7 0 loop0 5 0 999 0 0 0 0 0 0 0 0
+`;
+  const a = parseDiskList(text);
+  assert.deepEqual(a.map((d) => d.name), ['nvme0n1', 'nvme1n1', 'sda']);
+  assert.deepEqual(a[1], { name: 'nvme1n1', read: 2000 * 512, write: 4000 * 512, rio: 100, wio: 50 });
+  const b = parseDiskList(text.replace(' 259 0 nvme1n1 100 0 2000 0 50 0 4000', ' 259 0 nvme1n1 300 0 6000 0 50 0 4000').replace('8 0 sda 224 0 40736 3884 0 0 0 0', '8 0 sda 224 0 40736 3884 2 0 16 0'));
+  const r = diskRates(a, b, 2000);
+  assert.deepEqual(r.find((x) => x.name === 'nvme1n1'), { name: 'nvme1n1', read: 1024000, write: 0, rops: 100, wops: 0 });
+  assert.deepEqual(r.find((x) => x.name === 'sda'), { name: 'sda', read: 0, write: 4096, rops: 0, wops: 1 }, 'a first write after 0 counts (rate() would drop it)');
+  assert.deepEqual(diskRates(null, b, 1000).map((x) => x.read), [0, 0, 0], 'no previous sample = 0');
+  assert.deepEqual(diskRates(b, a, 1000).find((x) => x.name === 'nvme1n1').read, 0, 'counter going back = 0');
+  assert.equal(diskOfDev('/dev/nvme0n1p6'), 'nvme0n1'); assert.equal(diskOfDev('/dev/sda1'), 'sda'); assert.equal(diskOfDev('/dev/nvme1n1'), 'nvme1n1');
+  assert.equal(diskOfDev('/dev/mmcblk0p2'), 'mmcblk0'); assert.equal(diskOfDev('/dev/zram0'), null); assert.equal(diskOfDev('/dev/mapper/root'), null);
+  const mounts = '/dev/nvme0n1p6 /home btrfs rw 0 0\n/dev/nvme0n1p6 / btrfs rw 0 0\n/dev/nvme0n1p5 /boot/efi vfat rw 0 0\n/dev/nvme1n1 /mnt/SN750-1TB ext4 rw 0 0\n/dev/sda1 /run/media/me/My\\040Disk ext4 rw 0 0\n';
+  assert.equal(diskMount(mounts, 'nvme0n1'), '/');
+  assert.equal(diskMount(mounts, 'nvme1n1'), '/mnt/SN750-1TB');
+  assert.equal(diskMount(mounts, 'sda'), '/run/media/me/My Disk');
+  assert.equal(diskMount(mounts, 'nvme2n1'), '');
+  assert.deepEqual(['nvme0n1', 'sda', 'mmcblk0', 'vda'].map(diskKind), ['nvme', 'sata', 'mmc', 'virtio']);
+});
+
+test('sampler: one entry per physical disk with model (/sys/block), mount (/proc/mounts), size and rates; totals = their sum', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-disk-'));
+  const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
+  fakeProc(proc, { stat: STAT_A, procs: [] });
+  const ds = (n1, sda) => ` 259 0 nvme1n1 ${n1} 0 ${n1 * 8} 0 1 0 8 0 0 0 0\n 259 1 nvme1n1p1 ${n1} 0 ${n1 * 8} 0 1 0 8 0 0 0 0\n 8 0 sda 0 0 0 0 ${sda} 0 ${sda * 8} 0 0 0 0\n 253 0 zram0 9 0 999 0 9 0 999 0 0 0 0\n`;
+  fs.writeFileSync(path.join(proc, 'diskstats'), ds(10, 0));
+  fs.writeFileSync(path.join(proc, 'mounts'), '/dev/nvme1n1p1 /mnt/work ext4 rw 0 0\n');
+  fs.mkdirSync(path.join(sys, 'block', 'nvme1n1', 'device'), { recursive: true });
+  fs.writeFileSync(path.join(sys, 'block', 'nvme1n1', 'device', 'model'), 'WDS100T3X0C-00SJG0      \n');
+  fs.writeFileSync(path.join(sys, 'block', 'nvme1n1', 'size'), '1953525168\n');
+  const s = createSampler({ procRoot: proc, sysRoot: sys, platform: 'linux' });
+  assert.equal(s.sample(1000), null);
+  fakeProc(proc, { stat: STAT_B, procs: [] });
+  fs.writeFileSync(path.join(proc, 'diskstats'), ds(1010, 2));
+  const d = s.sample(2000);
+  assert.deepEqual(d.disk.disks, [
+    { name: 'nvme1n1', kind: 'nvme', model: 'WDS100T3X0C-00SJG0', mount: '/mnt/work', size: 1953525168 * 512, read: 1000 * 8 * 512, write: 0, rops: 1000, wops: 0 },
+    { name: 'sda', kind: 'sata', model: null, mount: '', size: null, read: 0, write: 2 * 8 * 512, rops: 0, wops: 2 },
+  ]);
+  assert.equal(d.disk.read, 1000 * 8 * 512, 'the partition is not counted twice, zram not at all');
+  assert.equal(d.disk.write, 2 * 8 * 512, 'a disk never written before shows its first write');
+});

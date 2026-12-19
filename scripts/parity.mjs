@@ -52,6 +52,9 @@ const SETTLE_MS = Number(process.env.PARITY_SETTLE_MS) || 80; // real time for S
 
 const STAT_A = 'cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\nbtime 1700000000\n';
 
+/** /proc/diskstats with k MB read from nvme1n1 and k first writes to sda. */
+const DISKSTATS = (k) => ` 259 0 nvme0n1 100 0 800 0 50 0 400 0 0 0 0\n 259 1 nvme0n1p1 10 0 80 0 0 0 0 0 0 0 0\n 259 2 nvme0n1p2 90 0 720 0 50 0 400 0 0 0 0\n 259 3 nvme1n1 ${10 + k * 8} 0 ${80 + k * 2048} 0 5 0 40 0 0 0 0\n 8 0 sda 3 0 24 0 ${k} 0 ${k * 8} 0 0 0 0\n 253 0 zram0 9 0 72 0 9 0 72 0 0 0 0\n 7 0 loop0 5 0 999 0 0 0 0 0 0 0 0\n`;
+
 /** /proc + /sys fixture (shape of test/sysmon.test.mjs): Claude Code 100 with a hook shell 150 and a Bash shell 200. */
 function fakeProc(root) {
   const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
@@ -61,7 +64,15 @@ function fakeProc(root) {
   fs.writeFileSync(path.join(proc, 'loadavg'), '1.00 0.50 0.25 1/100 9\n');
   fs.writeFileSync(path.join(proc, 'uptime'), '1000.00 0.50\n');
   fs.writeFileSync(path.join(proc, 'net', 'dev'), 'h\nh\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n');
-  fs.writeFileSync(path.join(proc, 'diskstats'), '8 0 sda 0 0 10 0 0 0 20 0 0 0 0\n');
+  // disks: an NVMe with partitions (root + a whole-disk mount elsewhere), a SATA disk never
+  // written to, zram swap and a loop device (not disks); models / sizes in /sys/block
+  fs.writeFileSync(path.join(proc, 'diskstats'), DISKSTATS(0));
+  fs.writeFileSync(path.join(proc, 'mounts'), '/dev/nvme0n1p2 /home btrfs rw 0 0\n/dev/nvme0n1p2 / btrfs rw 0 0\n/dev/nvme0n1p1 /boot/efi vfat rw 0 0\n/dev/nvme1n1 /mnt/Big\\040Disk ext4 rw 0 0\nproc /proc proc rw 0 0\n');
+  for (const [n, model, size] of [['nvme0n1', 'PNY CS2241 500GB SSD          ', '976773168'], ['nvme1n1', 'WDS100T3X0C-00SJG0', '1953525168'], ['sda', null, '1953525168']]) {
+    fs.mkdirSync(path.join(sys, 'block', n, 'device'), { recursive: true });
+    if (model) fs.writeFileSync(path.join(sys, 'block', n, 'device', 'model'), model + '\n');
+    fs.writeFileSync(path.join(sys, 'block', n, 'size'), size + '\n');
+  }
   const procs = [
     { pid: 100, ppid: 1, comm: 'claude', start: 10 },
     { pid: 150, ppid: 100, comm: 'sh', start: 9000 },
@@ -579,6 +590,7 @@ const SCENARIOS = [
     steps: (E) => [
       { name: 'idle 1 s', advance: 1000 },
       { name: 'GPU: chromium\'s gfx time grows 1 s (fdinfo, nvtop list)', fs: (c) => { for (const n of ['5', '6']) fs.writeFileSync(path.join(c.proc, '500', 'fdinfo', n), fs.readFileSync(path.join(c.proc, '500', 'fdinfo', n), 'utf8').replace('67098079526 ns', '68098079526 ns')); }, advance: 3000 },
+      { name: 'disks: 3 MB read from nvme1n1, first writes to sda (per-disk rates, IOPS)', fs: (c) => fs.writeFileSync(path.join(c.proc, 'diskstats'), DISKSTATS(3)), advance: 2000 },
       { name: 'idle 15 s (heartbeat + sweep + sync)', advance: 15000 },
       { name: 'GET /api/state again', http: [{ path: '/api/state' }] },
     ],

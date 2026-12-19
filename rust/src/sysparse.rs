@@ -318,6 +318,126 @@ pub fn parse_diskstats(text: &str) -> (f64, f64) {
     (read, write)
 }
 
+/// One whole disk's /proc/diskstats counters (`DiskCounters`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskCounters {
+    pub name: String,
+    pub read: f64,
+    pub write: f64,
+    pub rio: f64,
+    pub wio: f64,
+}
+
+/// `parseDiskList(text)`: one entry per physical disk (whole disks only: a whole disk's line
+/// already counts its partitions; loop / zram / ram / dm are not disks), sorted by name.
+pub fn parse_disk_list(text: &str) -> Vec<DiskCounters> {
+    let mut out: Vec<DiskCounters> = Vec::new();
+    for line in text.split('\n') {
+        let f = js_split_ws(js_trim(line));
+        if f.len() < 10 || !DISK_RE.is_match(f[2]) || out.iter().any(|d| d.name == f[2]) {
+            continue;
+        }
+        out.push(DiskCounters {
+            name: f[2].to_string(),
+            read: num_or0(Some(f[5])) * 512.0,
+            write: num_or0(Some(f[9])) * 512.0,
+            rio: num_or0(Some(f[3])),
+            wio: num_or0(Some(f[7])),
+        });
+    }
+    out.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
+    out
+}
+
+/// `diskKind(name)`: "nvme" (M.2), "mmc", "virtio" or "sata".
+pub fn disk_kind(name: &str) -> &'static str {
+    static VIRT_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^x?vd", ""));
+    if name.starts_with("nvme") {
+        "nvme"
+    } else if name.starts_with("mmcblk") {
+        "mmc"
+    } else if VIRT_RE.is_match(name) {
+        "virtio"
+    } else {
+        "sata"
+    }
+}
+
+/// `diskOfDev(dev)`: a block device → the whole disk it is on (None = not a disk).
+pub fn disk_of_dev(dev: &str) -> Option<String> {
+    static PART_P_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(nvme\d+n\d+|mmcblk\d+)p\d+$", ""));
+    static PART_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^((?:sd|hd|vd|xvd)[a-z]+)\d+$", ""));
+    let n = dev.strip_prefix("/dev/").unwrap_or(dev);
+    if let Some(m) = PART_P_RE.captures(n) {
+        return Some(m[1].to_string());
+    }
+    if let Some(m) = PART_RE.captures(n) {
+        return Some(m[1].to_string());
+    }
+    DISK_RE.is_match(n).then(|| n.to_string())
+}
+
+/// `diskMount(text, disk)`: "/" when the disk holds the root file system, else its shortest mount
+/// point ('' = nothing on it mounted). `\ooo` escapes in /proc/mounts are decoded.
+pub fn disk_mount(text: &str, disk: &str) -> String {
+    static ESC_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\\([0-7]{3})", "g"));
+    let u16len = |s: &str| s.encode_utf16().count();
+    let mut best = String::new();
+    for line in text.split('\n') {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f.len() < 2 || !f[0].starts_with("/dev/") || disk_of_dev(f[0]).as_deref() != Some(disk) {
+            continue;
+        }
+        let mp = ESC_RE
+            .replace_all(f[1], |c: &regex::Captures| {
+                u32::from_str_radix(&c[1], 8).ok().and_then(char::from_u32).map(String::from).unwrap_or_default()
+            })
+            .into_owned();
+        if mp == "/" {
+            return mp;
+        }
+        if best.is_empty()
+            || u16len(&mp) < u16len(&best)
+            || (u16len(&mp) == u16len(&best) && mp.encode_utf16().lt(best.encode_utf16()))
+        {
+            best = mp;
+        }
+    }
+    best
+}
+
+/// One disk's rates between two samples (`DiskRate`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskRate {
+    pub name: String,
+    pub read: f64,
+    pub write: f64,
+    pub rops: f64,
+    pub wops: f64,
+}
+
+/// `diskRates(prev, cur, dtMs)`: per-disk bytes / s and operations / s. A counter of 0 is real
+/// here; a disk missing from `prev`, a counter that went backwards or a bad interval gives 0.
+pub fn disk_rates(prev: &[DiskCounters], cur: &[DiskCounters], dt_ms: f64) -> Vec<DiskRate> {
+    let per = |a: f64, b: f64| if dt_ms > 0.0 && b >= a { js::js_round(((b - a) * 1000.0) / dt_ms) } else { 0.0 };
+    cur.iter()
+        .map(|d| match prev.iter().find(|x| x.name == d.name) {
+            None => DiskRate { name: d.name.clone(), read: 0.0, write: 0.0, rops: 0.0, wops: 0.0 },
+            Some(p) => DiskRate {
+                name: d.name.clone(),
+                read: per(p.read, d.read),
+                write: per(p.write, d.write),
+                rops: per(p.rio, d.rio),
+                wops: per(p.wio, d.wio),
+            },
+        })
+        .collect()
+}
+
+fn disk_counters_value(d: &DiskCounters) -> Value {
+    json!({"name": d.name, "read": jn(d.read), "write": jn(d.write), "rio": jn(d.rio), "wio": jn(d.wio)})
+}
+
 /// `rate(prev, cur, dtMs)` (per second, rounded, never negative).
 pub fn rate(prev: f64, cur: f64, dt_ms: f64) -> f64 {
     let falsy = |x: f64| x == 0.0 || x.is_nan();
@@ -1208,6 +1328,33 @@ pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
         "parseDiskstats" => {
             let (r, w) = parse_diskstats(&text(0));
             json!({"read": jn(r), "write": jn(w)})
+        }
+        "parseDiskList" => Value::Array(parse_disk_list(&text(0)).iter().map(disk_counters_value).collect()),
+        "diskKind" => json!(disk_kind(&text(0))),
+        "diskOfDev" => disk_of_dev(&text(0)).map(Value::String).unwrap_or(Value::Null),
+        "diskMount" => json!(disk_mount(&text(0), &text(1))),
+        "diskRates" => {
+            let list = |v: &Value| -> Vec<DiskCounters> {
+                v.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|d| DiskCounters {
+                                name: s(&d["name"]),
+                                read: numv(&d["read"]),
+                                write: numv(&d["write"]),
+                                rio: numv(&d["rio"]),
+                                wio: numv(&d["wio"]),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            Value::Array(
+                disk_rates(&list(arg(0)), &list(arg(1)), numv(arg(2)))
+                    .iter()
+                    .map(|r| json!({"name": r.name, "read": jn(r.read), "write": jn(r.write), "rops": jn(r.rops), "wops": jn(r.wops)}))
+                    .collect(),
+            )
         }
         "rate" => jn(rate(numv(arg(0)), numv(arg(1)), numv(arg(2)))),
         "parsePidStat" => parse_pid_stat(&text(0))

@@ -9,21 +9,28 @@ export interface Trace { pts: BoardPt[]; kind: 'cpu' | 'mem' | 'net' | 'disk' | 
 export interface BoardLayout {
   BW: number; BH: number; portrait: boolean;
   title: BoardPt; io: BoardRect; nic: BoardRect; pch: BoardRect; vrm: BoardRect; cpu: BoardRect; dimms: BoardRect[]; swap: BoardRect; pcie: BoardRect; m2: BoardRect;
+  /** the drive bay: one drive per physical disk, stacked top to bottom (boardDrives); m2 = its first slot */
+  bay: BoardRect;
   cmos: BoardPt & { r: number }; info: BoardRect; headers: BoardRect[]; traces: Trace[];
   /** the "full view" plate in the top right corner (landscape only: the in-world board shows it) */
   full: BoardRect;
 }
 
-/** Board layout in board units (landscape 1200 wide, portrait 420 wide), grown for the headers. */
-export function boardLayout(portrait: boolean, nHeaders: number): BoardLayout {
+/** Drives drawn at most (more disks than this share the last slot's tooltip). */
+export const MAX_DRIVES = 6;
+const DRIVE_GAP = 6;
+
+/** Board layout in board units (landscape 1200 wide, portrait 420 wide), grown for the headers (and, in portrait, the drives). */
+export function boardLayout(portrait: boolean, nHeaders: number, nDrives = 1): BoardLayout {
   const n = Math.max(1, nHeaders);
+  const nd = Math.max(1, Math.min(MAX_DRIVES, Math.floor(nDrives) || 1));
   if (!portrait) {
     const perRow = Math.min(6, n), rows = Math.ceil(n / perRow);
     const hy = 664, hh = 46, BH = hy + rows * (hh + 12) + 14;
     const io = { x: 20, y: 70, w: 70, h: 250 }, nic = { x: 116, y: 86, w: 96, h: 96 };
     const vrm = { x: 260, y: 58, w: 360, h: 50 }, cpu = { x: 260, y: 130, w: 360, h: 360 };
     const dimms = [0, 1, 2, 3].map((i) => ({ x: 668 + i * 52, y: 76, w: 34, h: 414 })), swap = { x: 890, y: 186, w: 30, h: 304 };
-    const pch = { x: 972, y: 96, w: 176, h: 150 }, m2 = { x: 952, y: 432, w: 222, h: 56 }, cmos = { x: 1000, y: 330, r: 38 }, info = { x: 1050, y: 296, w: 108, h: 100 };
+    const pch = { x: 972, y: 96, w: 176, h: 150 }, bay = { x: 948, y: 410, w: 226, h: 226 }, cmos = { x: 1000, y: 330, r: 38 }, info = { x: 1050, y: 296, w: 108, h: 100 };
     const pcie = { x: 200, y: 520, w: 720, h: 118 };
     const hw = (1160 - 40 - (perRow - 1) * 14) / perRow;
     const headers = Array.from({ length: nHeaders }, (_, i) => ({ x: 40 + (i % perRow) * (hw + 14), y: hy + Math.floor(i / perRow) * (hh + 12), w: hw, h: hh }));
@@ -32,21 +39,23 @@ export function boardLayout(portrait: boolean, nHeaders: number): BoardLayout {
     traces.push({ kind: 'mem', lanes: 2, pts: [{ x: 620, y: 470 }, { x: 905, y: 470 }] });
     traces.push({ kind: 'gpu', lanes: 4, pts: [{ x: 440, y: 490 }, { x: 440, y: 520 }] });
     traces.push({ kind: 'cpu', lanes: 3, pts: [{ x: 600, y: 150 }, { x: 640, y: 112 }, { x: 940, y: 112 }, { x: 972, y: 140 }] });
-    traces.push({ kind: 'disk', lanes: 3, pts: [{ x: 1120, y: 246 }, { x: 1120, y: 276 }, { x: 1166, y: 276 }, { x: 1166, y: 432 }] });
+    traces.push({ kind: 'disk', lanes: 3, pts: [{ x: 1120, y: 246 }, { x: 1120, y: 276 }, { x: 1166, y: 276 }, { x: 1166, y: 410 }] });
     traces.push({ kind: 'net', lanes: 2, pts: [{ x: 1060, y: 96 }, { x: 1060, y: 40 }, { x: 164, y: 40 }, { x: 164, y: 86 }] });
     traces.push({ kind: 'net', lanes: 2, pts: [{ x: 116, y: 134 }, { x: 90, y: 134 }] });
     headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 1148, y: 220 }, { x: 1186, y: 258 }, { x: 1186, y: 648 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: 648 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: h.y }] }));
-    return { BW: 1200, BH, portrait, title: { x: 24, y: 26 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, cmos, info, headers, traces, full: { x: 1004, y: 10, w: 156, h: 30 } };
+    const m2 = driveSlots(bay, 1, 56)[0];
+    return { BW: 1200, BH, portrait, title: { x: 24, y: 26 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, bay, cmos, info, headers, traces, full: { x: 1004, y: 10, w: 156, h: 30 } };
   }
   // portrait (a phone): a narrow board, 420 units wide, so its silkscreen stays readable; one
   // header per row; taller than the screen when there are many countries (it scrolls)
-  const hy = 744, hh = 44, BH = hy + n * (hh + 10) + 16;
+  const grow = (nd - 1) * (50 + DRIVE_GAP);
+  const hy = 744 + grow, hh = 44, BH = hy + n * (hh + 10) + 16;
   const io = { x: 12, y: 40, w: 60, h: 112 }, nic = { x: 88, y: 50, w: 70, h: 70 };
   const pch = { x: 272, y: 40, w: 134, h: 112 };
   const vrm = { x: 14, y: 182, w: 250, h: 40 }, cpu = { x: 14, y: 236, w: 250, h: 262 };
   const dimms = [0, 1, 2, 3].map((i) => ({ x: 282 + i * 28, y: 196, w: 22, h: 302 })), swap = { x: 398, y: 290, w: 12, h: 208 };
   const pcie = { x: 14, y: 540, w: 392, h: 92 };
-  const m2 = { x: 14, y: 664, w: 220, h: 50 }, cmos = { x: 266, y: 690, r: 24 }, info = { x: 298, y: 652, w: 112, h: 80 };
+  const bay = { x: 14, y: 664, w: 220, h: 50 + grow }, m2 = driveSlots(bay, 1, 50)[0], cmos = { x: 266, y: 690, r: 24 }, info = { x: 298, y: 652, w: 112, h: 80 };
   const headers = Array.from({ length: nHeaders }, (_, i) => ({ x: 14, y: hy + i * (hh + 10), w: 392, h: hh }));
   const traces: Trace[] = [];
   for (let k = 0; k < 4; k++) traces.push({ kind: 'mem', lanes: 2, pts: [{ x: 264, y: 270 + k * 60 }, { x: 272, y: 270 + k * 60 }, { x: 282 + k * 28, y: 262 + k * 60 }] });
@@ -56,7 +65,18 @@ export function boardLayout(portrait: boolean, nHeaders: number): BoardLayout {
   traces.push({ kind: 'net', lanes: 2, pts: [{ x: 272, y: 132 }, { x: 123, y: 132 }, { x: 123, y: 120 }] });
   traces.push({ kind: 'net', lanes: 2, pts: [{ x: 88, y: 86 }, { x: 72, y: 86 }] });
   headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 406, y: 100 }, { x: 416, y: 110 }, { x: 416, y: h.y + h.h / 2 }, { x: h.x + h.w, y: h.y + h.h / 2 }] }));
-  return { BW: 420, BH, portrait, title: { x: 14, y: 20 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, cmos, info, headers, traces, full: { x: 0, y: 0, w: 0, h: 0 } };
+  return { BW: 420, BH, portrait, title: { x: 14, y: 20 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, bay, cmos, info, headers, traces, full: { x: 0, y: 0, w: 0, h: 0 } };
+}
+
+function driveSlots(bay: BoardRect, n: number, maxH: number): BoardRect[] {
+  const h = Math.min(maxH, (bay.h - (n - 1) * DRIVE_GAP) / n);
+  return Array.from({ length: n }, (_, i) => ({ x: bay.x, y: bay.y + i * (h + DRIVE_GAP), w: bay.w, h }));
+}
+
+/** One slot per drive (1..MAX_DRIVES) in the board's drive bay, top to bottom. */
+export function boardDrives(L: BoardLayout, nDrives: number): BoardRect[] {
+  const n = Math.max(1, Math.min(MAX_DRIVES, Math.floor(nDrives) || 1));
+  return driveSlots(L.bay, n, L.portrait ? 50 : 56);
 }
 
 /** Point at fraction k (0..1) along a polyline. */

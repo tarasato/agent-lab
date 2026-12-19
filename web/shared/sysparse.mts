@@ -92,6 +92,76 @@ export function parseDiskstats(text: unknown): { read: number; write: number } {
   return { read, write };
 }
 
+/** One whole disk's /proc/diskstats counters: bytes read / written, reads / writes completed. */
+export interface DiskCounters { name: string; read: number; write: number; rio: number; wio: number }
+
+/**
+ * /proc/diskstats → one entry per physical disk, sorted by name. A whole disk's line already
+ * counts every partition on it, so partitions are left out (adding them would count the same
+ * bytes twice), and so are loop / zram / ram / device-mapper devices (not disks).
+ * Fields after the name: [3] reads completed, [5] sectors read, [7] writes completed,
+ * [9] sectors written (a diskstats sector is always 512 bytes, whatever the drive's block size).
+ */
+export function parseDiskList(text: unknown): DiskCounters[] {
+  const out: DiskCounters[] = [];
+  for (const line of String(text || '').split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 10 || !DISK_RE.test(f[2]) || out.some((d) => d.name === f[2])) continue;
+    out.push({ name: f[2], read: (Number(f[5]) || 0) * 512, write: (Number(f[9]) || 0) * 512, rio: Number(f[3]) || 0, wio: Number(f[7]) || 0 });
+  }
+  return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** The kind of slot a disk sits in, by its kernel name: nvme (M.2), sata (sd / hd), mmc, virtio. */
+export function diskKind(name: unknown): 'nvme' | 'sata' | 'mmc' | 'virtio' {
+  const n = String(name || '');
+  return n.startsWith('nvme') ? 'nvme' : n.startsWith('mmcblk') ? 'mmc' : /^x?vd/.test(n) ? 'virtio' : 'sata';
+}
+
+/** A block device (`/dev/nvme0n1p6`, `sda1`, `nvme1n1`) → the whole disk it is on, or null (not a disk). */
+export function diskOfDev(dev: unknown): string | null {
+  const n = String(dev || '').replace(/^\/dev\//, '');
+  let m = /^(nvme\d+n\d+|mmcblk\d+)p\d+$/.exec(n);
+  if (m) return m[1];
+  m = /^((?:sd|hd|vd|xvd)[a-z]+)\d+$/.exec(n);
+  if (m) return m[1];
+  return DISK_RE.test(n) ? n : null;
+}
+
+/**
+ * /proc/mounts → where a disk is mounted (any of its partitions or the whole disk): "/" when it
+ * holds the root file system, else its shortest mount point; '' when nothing on it is mounted.
+ * Mount points are unescaped (\040 = space).
+ */
+export function diskMount(text: unknown, disk: unknown): string {
+  let best = '';
+  for (const line of String(text || '').split('\n')) {
+    const f = line.split(' ');
+    if (f.length < 2 || !f[0].startsWith('/dev/') || diskOfDev(f[0]) !== disk) continue;
+    const mp = f[1].replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
+    if (mp === '/') return '/';
+    if (!best || mp.length < best.length || (mp.length === best.length && mp < best)) best = mp;
+  }
+  return best;
+}
+
+/** One disk's rates between two samples: bytes / s and operations / s (reads, writes). */
+export interface DiskRate { name: string; read: number; write: number; rops: number; wops: number }
+
+/**
+ * Per-disk rates between two parseDiskList samples. A counter of 0 is a real value here (a disk
+ * nothing was written to yet), unlike rate(): only a disk missing from the previous sample, a
+ * counter that went backwards or a bad interval gives 0.
+ */
+export function diskRates(prev: DiskCounters[] | null | undefined, cur: DiskCounters[], dtMs: number): DiskRate[] {
+  const per = (a: number, b: number) => (dtMs > 0 && b >= a ? Math.round(((b - a) * 1000) / dtMs) : 0);
+  return (cur || []).map((d) => {
+    const p = (prev || []).find((x) => x.name === d.name);
+    if (!p) return { name: d.name, read: 0, write: 0, rops: 0, wops: 0 };
+    return { name: d.name, read: per(p.read, d.read), write: per(p.write, d.write), rops: per(p.rio, d.rio), wops: per(p.wio, d.wio) };
+  });
+}
+
 /** Bytes per second between two counters (counter resets give 0). */
 export function rate(prev: number, cur: number, dtMs: number): number {
   if (!prev || !cur || !(dtMs > 0)) return 0;

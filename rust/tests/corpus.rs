@@ -295,7 +295,8 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
             let min = a1["minAgentCpu"].as_f64().unwrap_or(0.5);
             to_value(&sp::pick_procs(&rows, top, max, min))
         }
-        "parseGpu" | "parseUevent" | "parseDpm" | "pciName" | "parseFdinfo" | "gpuProcRows" | "nvidiaGpus" => {
+        "parseGpu" | "parseUevent" | "parseDpm" | "pciName" | "parseFdinfo" | "gpuProcRows" | "nvidiaGpus" | "parseDiskList"
+        | "diskKind" | "diskOfDev" | "diskMount" | "diskRates" => {
             sp::parity_call(f, input).unwrap_or(Value::Null)
         }
         // transcript.mjs

@@ -862,3 +862,34 @@ test('nvtop: the GPU card shows %, VRAM, temperature + a history; tapping it ope
   drawNvtop(ctx, { x: 0, y: 0, w: 600, h: 300 }, none, 1);
   assert.ok(texts.some((t) => t.s.startsWith('no GPU reported')));
 });
+
+test('world: one drive per physical disk on the mainboard — model, mount, rates, its own LEDs and tooltip', async () => {
+  const { createHistory, pushSample, diskLed } = await import('../public/btop.js');
+  const { boardDrives } = await import('../lib/board.mjs');
+  const disk = (name, kind, model, mount, read, write, rops = 0, wops = 0) => ({ name, kind, model, mount, size: 1e12, read, write, rops, wops });
+  const disks = [disk('nvme0n1', 'nvme', 'PNY CS2241 500GB SSD', '/', 0, 3e5, 0, 40), disk('nvme1n1', 'nvme', 'WDS100T3X0C-00SJG0', '/mnt/SN750-1TB', 674e6, 0, 5143, 0), disk('sda', 'sata', 'TOSHIBA MQ01ABF0', '', 0, 0)];
+  const hist = createHistory(); pushSample(hist, { ...SAMPLE, disk: { read: 674e6, write: 3e5, disks } });
+  const h = harness({ board: () => ({ hist, info: { linkOf: () => null, title: 'Datacenter — this machine' } }) });
+  h.sessions = [mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } })];
+  h.tick(16, 30); h.city.flyToBoard(); h.tick(16, 200);
+  texts.length = 0; h.tick(16, 1);
+  for (const s of ['WDS100T3X0C-00SJG0', 'TOSHIBA MQ01ABF0', 'R 643M/s 5.1k', 'W 293K/s 40']) assert.ok(texts.some((t) => t.s === s), `drawn on the drive: ${s}`);
+  assert.ok(texts.some((t) => t.s.startsWith('nvme1n1 · ') && t.s.includes('/mnt/SN750')), 'the drive names its mount');
+  assert.ok(texts.some((t) => t.s.startsWith('sda · ') && t.s.endsWith('not mounted')), 'an unmounted disk says so');
+  const { cam, board } = h.city.debug;
+  const slots = boardDrives(board.L, 3);
+  assert.equal(slots.length, 3);
+  for (let i = 1; i < 3; i++) assert.ok(slots[i].y >= slots[i - 1].y + slots[i - 1].h, 'drives do not overlap');
+  const k = h.view.width / cam.w;
+  const at = (r) => ({ x: (board.x + (r.x + r.w / 2) * board.s - cam.x) * k, y: (board.y + (r.y + r.h / 2) * board.s - cam.y) * k });
+  const tap = (p) => { for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: p.x, clientY: p.y }); };
+  tap(at(slots[1]));
+  assert.equal(h.city.debug.boardHot, 'm2:1');
+  assert.match(h.tips.at(-1).text, /^M\.2 NVMe · WDS100T3X0C-00SJG0 \(nvme1n1\) · 931G · \/mnt\/SN750-1TB · read 643M\/s \(5\.1k IOPS\) · write 0B\/s$/);
+  tap(at(slots[2]));
+  assert.match(h.tips.at(-1).text, /^SATA · TOSHIBA MQ01ABF0 \(sda\) .* not mounted · read 0B\/s · write 0B\/s$/);
+  // LEDs: off when idle, lit more of the time the busier the disk
+  const lit = (bps) => { let n = 0; for (let i = 0; i < 1000; i++) n += diskLed(bps, i / 997) ? 1 : 0; return n; };
+  assert.equal(lit(0), 0); assert.equal(lit(500), 0, 'under 1 KB/s = off');
+  assert.ok(lit(4e3) > 0 && lit(4e3) < lit(5e6) && lit(5e6) < lit(5e8), 'duty follows throughput');
+});

@@ -19,7 +19,7 @@ import * as C from '/lib/city.mjs';
 import * as W from '/lib/world.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
-import { renderBoardAt, boardParts, boardPartTip, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
+import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 const MIN_DWELL = 1100;
 const TALK_MS = 4500;
@@ -928,9 +928,11 @@ export function createWorld(env) {
         // the shared Datacenter island: far away a tap flies onto its mainboard; close up every part answers
         const dc = world.dc;
         if (dc && dcB && cam && C.inView(cam, dc, 40, aspect())) {
-            if (boardDetail())
-                for (const part of boardParts(dcB.L, boardCountries()))
-                    out.push({ kind: 'board', id: part.id === 'header' ? 'header:' + part.sid : part.id, sid: part.sid, ...boardToWorld(dcB, part) });
+            if (boardDetail()) {
+                const bd = env.board ? env.board() : null;
+                for (const part of boardParts(dcB.L, boardCountries(), sysDisks(bd ? bd.hist.last : null).length))
+                    out.push({ kind: 'board', id: boardPartKey(part), sid: part.sid, ...boardToWorld(dcB, part) });
+            }
             else
                 out.push({ kind: 'control', id: 'datacenter', act: 'board', x: dc.land.x, y: dc.land.y, w: dc.land.w, h: dc.land.h });
         }
@@ -1264,8 +1266,8 @@ export function createWorld(env) {
             return legendText(LM_LEGEND[hit.id] || hit.id);
         if (hit.kind === 'board') {
             const bd = env.board ? env.board() : null;
-            const part = hit.id.startsWith('header:') ? 'header' : hit.id;
-            const tip = boardPartTip(part, bd ? bd.hist.last : null, part === 'header' ? boardCountries().find((k) => k.sid === hit.sid) : null);
+            const part = hit.id.split(':')[0];
+            const tip = boardPartTip(part, bd ? bd.hist.last : null, part === 'header' ? boardCountries().find((k) => k.sid === hit.sid) : null, part === 'm2' ? Number(hit.sid) || 0 : 0);
             return part === 'header' ? `${tip} · ${T.city.flyHere}` : part === 'full' ? T.city.dc.fullTip : part === 'gpu' && bd && bd.hist.last && bd.hist.last.gpu.length ? `${tip} · ${T.city.dc.nvtopTip}` : tip;
         }
         if (hit.kind === 'procs')

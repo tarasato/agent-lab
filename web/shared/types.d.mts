@@ -208,6 +208,17 @@ export interface Gpu {
   fan: number | null; fanMax: number | null; fanPct: number | null;
   procs: GpuProc[];
 }
+/** One physical disk in a sample: rates since the last sample (bytes / s, operations / s). */
+export interface SysDisk {
+  name: string; kind: 'nvme' | 'sata' | 'mmc' | 'virtio';
+  /** /sys/block/<name>/device/model (trimmed), null when the kernel gives none */
+  model: string | null;
+  /** "/" or the shortest mount point of the disk or its partitions, '' = not mounted */
+  mount: string;
+  /** capacity in bytes (null = unknown) */
+  size: number | null;
+  read: number; write: number; rops: number; wops: number;
+}
 export interface SysSample {
   t: number;
   platform: string;
@@ -216,7 +227,8 @@ export interface SysSample {
   load: number[] | null;
   mem: { total: number; used: number; avail: number; swapTotal: number; swapUsed: number };
   net: { rx: number; tx: number } | null;
-  disk: { read: number; write: number } | null;
+  /** read / write = all disks together (bytes / s); disks = each physical disk (sampler order: by name) */
+  disk: { read: number; write: number; disks?: SysDisk[] } | null;
   gpu: Gpu[];
   uptime: number | null;
   procs: SysProc[];
