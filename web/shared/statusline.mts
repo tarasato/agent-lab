@@ -85,6 +85,23 @@ function resetLabel(label: string, resetsAt: number): string {
   return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/**
+ * Session modes from the last status line (marked ≈ nowhere: they only change by hand):
+ * ultracode on, the permission mode (null for "default") and the workflow size. Claude Code's JSON
+ * has none of them; scripts/statusline-tee.mjs adds them (`agent_lab`, lib/sessmode.mjs).
+ */
+export function sessionMode(s: Pick<Session, 'sl'> | null | undefined): { ultra: boolean; perm: string | null; wfSize: string | null; effort: string | null } {
+  const sl = lastSl(s);
+  return {
+    ultra: !!(sl && sl.ultra),
+    perm: sl && sl.perm && sl.perm !== 'default' ? sl.perm : null,
+    wfSize: (sl && sl.wfSize) || null,
+    effort: (sl && sl.effort) || null,
+  };
+}
+/** Permission mode colour: auto / acceptEdits amber, bypass red, plan (and others) cyan. */
+export const permColor = (m: string) => (/^bypass/i.test(m) ? CRT.red : m === 'auto' || m === 'acceptEdits' ? CRT.yellow : CRT.cyan);
+
 /** Build the status lines as arrays of [text, colour] segments. */
 export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
   const sl = freshSl(s, nowMs);
@@ -100,6 +117,12 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | und
   const l2: Seg[] = [[model, CRT.fg]];
   if (known && known.effort) l2.push([` (${known.effort})`, CRT.dim]);
   if (known && known.fast) l2.push(SEP, ['fast', CRT.yellow]);
+  const md = sessionMode(s);
+  if (md.ultra) {
+    l2.push(SEP, ['⚡ULTRACODE', CRT.magenta]);
+    if (md.wfSize) l2.push([` (${md.wfSize})`, CRT.dim]);
+  }
+  if (md.perm) l2.push(SEP, [md.perm, permColor(md.perm)]);
   if (sl && sl.agent) l2.push(SEP, [`agent:${sl.agent}`, CRT.fg]);
   if (sl && sl.vim) l2.push(SEP, [sl.vim, CRT.fg]);
   // line 3: ctx bar
@@ -184,14 +207,16 @@ export interface CountryStatus {
   cost: number | null; costEst: boolean;
   branch: string;
   working: number; idle: number; waiting: number; total: number;
+  /** ultracode on / permission mode (null = default or unknown), see sessionMode */
+  ultra: boolean; perm: string | null;
 }
 /**
  * The status a country's banner shows, from that session only: context use, cost, the branch of
- * its home repo, agents working / idle / waiting for approval. Unknown values are null / '' (shown
+ * its home repo, agents working / idle / waiting for approval, ultracode and the permission mode. Unknown values are null / '' (shown
  * as "—"), estimates are flagged (≈) the same way the herald board does.
  */
 export function countryStatus(s: Session | null | undefined, nowMs: number, idleAfterMs = 75 * 1000): CountryStatus {
-  if (!s) return { ctx: null, ctxEst: false, cost: null, costEst: false, branch: '', working: 0, idle: 0, waiting: 0, total: 0 };
+  if (!s) return { ctx: null, ctxEst: false, cost: null, costEst: false, branch: '', working: 0, idle: 0, waiting: 0, total: 0, ultra: false, perm: null };
   const head = (s.agents && s.agents.main) || null;
   const c = ctxInfo(s, head, nowMs);
   const sl = freshSl(s, nowMs), known = lastSl(s);
@@ -201,9 +226,11 @@ export function countryStatus(s: Session | null | undefined, nowMs: number, idle
   for (const a of Object.values<Agent>(s.agents || {})) if (a.status === 'waiting') waiting++;
   const home = s.homeRepo && s.repos && s.repos[s.homeRepo];
   const branch = (s.status && s.status.branch) || (home && home.branch) || '';
+  const md = sessionMode(s);
   return {
     ctx: Number.isFinite(c.pct) ? Math.round(c.pct!) : null, ctxEst: c.est,
     cost: hasCost ? known!.cost! : null, costEst: hasCost && !sl,
     branch, working: n.working - Math.min(n.working, waiting), idle: n.idle, waiting, total: n.total,
+    ultra: md.ultra, perm: md.perm,
   };
 }

@@ -33,8 +33,8 @@ Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate 
 | Idle / turn done | Potion café terrace |
 
 - **Workflow-aware:** every workflow run gets its own **quarter** east of the core; its phases (Build / Review / Fix / Verify …) are the **streets**, each with a `PHASE · done/total` plaque. Every sub-agent has a house (lit = working, dark with a green check = done). Bursts of same-type sub-agents form a *squad* quarter; everyone else lives in the *Commons*.
-- **A herald board per country.** Every country has its own herald board over its island, edged in its colour, with a tab pointing at the island: the same fields as that session's Claude Code status line (`folder · branch` / model / ctx bar / 5h · 7d limits / cost · time · lines, plus a row per repo: `folder · branch`, home first), its agents working / idle / total and its workflow phases. The chevron at its top right folds it to the compact banner (flag, name and one status row: agents working ⚒ / idle ☕ / waiting ✋, context, cost, branch) and back, remembered per country; on a phone the boards start folded. Zoomed far out, or when two boards would run into each other, they show as banners. Tap a board to fly to its country. Drag an unfolded board (mouse or finger; a few px of slop keep a tap a tap, and the drag never pans the map) to move it out of the way: it keeps that offset from its island, remembered per country like the fold; double-click / double-tap its title to put it back. There is no global board any more.
-- **The city mirrors the status line** (`lib/ambience.mjs`, per country): context use → fog and dim lanterns, usage limits → obelisk runes amber / red, cost → coins in the treasury vault, effort → holo rings around the tower, session length → sky tint, compaction → cleaning golems, a busy crew → ley-line pulses along the roads.
+- **A herald board per country.** Every country has its own herald board over its island, edged in its colour, with a tab pointing at the island: the same fields as that session's Claude Code status line (`folder · branch` / model (effort) · fast · ⚡ULTRACODE · permission mode / ctx bar / 5h · 7d limits / cost · time · lines, plus a row per repo: `folder · branch`, home first), its agents working / idle / total and its workflow phases. The chevron at its top right folds it to the compact banner (flag, name and one status row: agents working ⚒ / idle ☕ / waiting ✋, context, cost, branch) and back, remembered per country; on a phone the boards start folded. Zoomed far out, or when two boards would run into each other, they show as banners. Tap a board to fly to its country. Drag an unfolded board (mouse or finger; a few px of slop keep a tap a tap, and the drag never pans the map) to move it out of the way: it keeps that offset from its island, remembered per country like the fold; double-click / double-tap its title to put it back. There is no global board any more.
+- **The city mirrors the status line** (`lib/ambience.mjs`, per country): context use → fog and dim lanterns, usage limits → obelisk runes amber / red, cost → coins in the treasury vault, effort → holo rings around the tower, ultracode → an arcane beacon over the citadel, session length → sky tint, compaction → cleaning golems, a busy crew → ley-line pulses along the roads.
 - The **Guide** (the notice board on every plaza) explains every district, landmark, amenity and ambience sign with a mini pixel icon, plus what the page can and cannot show (Privacy). It is generated from the same tables the renderer uses, so it never drifts. It can be read in English or Thai (the language button in its header; remembered).
 - **Every popup closes from itself:** the Datacenter full view, the process panel, the Guide, every info card and the thought log have a round ✕ (32 px with a mouse, 44 px on touch); Escape still works.
 
@@ -57,6 +57,16 @@ By default Agent Lab derives what it can: folder, branch and model (from the tra
 ```
 
 The server keeps only the fields it shows and reduces paths to the last folder name.
+
+**Ultracode, permission mode, workflow size.** Claude Code's status line JSON has no field for these, so `statusline-tee.mjs` reads them from the session's own files (`lib/sessmode.mjs`, read-only, a few ms) and adds them to the JSON it posts as `agent_lab` (your own command still gets the original input):
+
+| Shown | Read from |
+|---|---|
+| ultracode on | the `/effort` notice in the main transcript: a user record whose content starts `<local-command-stdout>Ultracode on (this session only)…` (the last on / off notice wins; only the bytes added since the last update are scanned, the position is cached in `~/.cache/agent-lab/sessmode.json`) |
+| permission mode | `"permissionMode"` of the newest transcript record (`auto`, `plan`, `acceptEdits`, `bypassPermissions`; `default` is not shown) |
+| workflow size | `workflowSizeGuideline` in `~/.claude.json` (`/config` → Dynamic workflow size) |
+
+The herald board shows `model (effort) · fast · ⚡ULTRACODE (size) · mode`, the folded banner `⚡ULTRA · mode`, and while ultracode is on a magenta beam rises from the citadel crystal with a turning rune ring around the tower (guide: *Ultracode beacon*). Running workflows and their agents are already on the map (guild quarters, phase rows).
 
 ### The Datacenter: this machine as a giant motherboard
 
@@ -220,6 +230,7 @@ lib/mapping.mjs             events → stations / animations, tool-input summari
 lib/redact.mjs              secret redaction
 lib/state.mjs               reducer shared by the server and the browser (sessions, countries, repos, links)
 lib/transcript.mjs          transcript JSONL reader (tail mode)
+lib/sessmode.mjs            ultracode / permission mode / workflow size from the session's files (statusline-tee, Node only)
 lib/statusline.mjs          herald board content (one board per country) (status line, repo rows, agent count, phases) and each country's own status (countryStatus)
 lib/world.mjs               countries (order, colours, flags, sleeping), radial packing around the Datacenter, harbours, the Datacenter island + every country's ley-line to its header
 lib/board.mjs               the mainboard layout (board units) and where it lies on the Datacenter island (shared by the world and the full view)

@@ -140,10 +140,14 @@ test('countryStatus: a country banner shows that session\'s own ctx, cost, branc
     agents: { main: { id: 'main', kind: 'head', status: 'working', lastAt: now, startedAt: 0 }, a: { id: 'a', status: 'waiting', lastAt: now, startedAt: 1 }, b: { id: 'b', status: 'idle', lastAt: now, startedAt: 2 }, c: { id: 'c', status: 'done', lastAt: now, startedAt: 3 } },
   };
   const st = countryStatus(s, now);
-  assert.deepEqual(st, { ctx: 42, ctxEst: false, cost: 1.234, costEst: false, branch: 'feat/x', working: 1, idle: 1, waiting: 1, total: 3 });
+  assert.deepEqual(st, { ctx: 42, ctxEst: false, cost: 1.234, costEst: false, branch: 'feat/x', working: 1, idle: 1, waiting: 1, total: 3, ultra: false, perm: null });
+  const ultra = countryStatus({ ...s, sl: { ...s.sl, ultra: true, perm: 'auto' } }, now);
+  assert.deepEqual([ultra.ultra, ultra.perm], [true, 'auto'], 'ultracode + permission mode reach the banner');
+  assert.equal(countryStatus({ ...s, sl: { ...s.sl, perm: 'default' } }, now).perm, null, 'default mode is not shown');
   const stale = countryStatus({ ...s, sl: { ...s.sl, at: now - 10 * 60 * 1000 } }, now);
   assert.equal(stale.costEst, true, 'an old status line value is marked ≈');
   assert.equal(countryStatus(null, now).total, 0);
+  assert.equal(countryStatus(null, now).ultra, false);
 });
 
 test('cityFootprint: the town is paved only around its lots and roads, with an organic edge (no rectangle)', async () => {

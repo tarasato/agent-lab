@@ -594,3 +594,24 @@ fn hook_events_never_carry_paths() {
     );
     assert!(h.get("_paths").is_none() && h.get("paths").is_none());
 }
+
+#[test]
+fn statusline_agent_lab_modes() {
+    // `agent_lab` is added by scripts/statusline-tee.mjs (ultracode / permission mode / workflow size)
+    let f = statusline_fields(
+        &json!({ "model": { "display_name": "Opus 5.5" }, "agent_lab": { "ultracode": true, "permission_mode": "auto", "workflow_size": "unrestricted" } }),
+    );
+    assert_eq!(stringify(&f), r#"{"model":"Opus 5.5","ultra":true,"perm":"auto","wfSize":"unrestricted"}"#);
+    assert_eq!(stringify(&statusline_fields(&f)), stringify(&f), "idempotent");
+    assert_eq!(
+        stringify(&statusline_fields(
+            &json!({ "agent_lab": { "ultracode": "yes", "permission_mode": "a b", "workflow_size": "ünï" } })
+        )),
+        "{}"
+    );
+    assert_eq!(stringify(&statusline_fields(&json!({ "agent_lab": { "permission_mode": 5 }, "perm": "plan" }))), "{}");
+    assert_eq!(
+        stringify(&statusline_fields(&json!({ "agent_lab": { "permission_mode": null }, "perm": "plan" }))),
+        r#"{"perm":"plan"}"#
+    );
+}

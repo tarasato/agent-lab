@@ -649,6 +649,7 @@ const SCENARIOS = [
     id: 4, name: 'status line posts',
     steps: () => [
       { name: 'full statusline JSON', http: [{ path: '/statusline', ...json({ session_id: 'sess-1', cwd: '/home/u/work/secret-client/app', model: { display_name: 'Opus 5.5' }, effort: { level: 'high' }, context_window: { used_percentage: 37.4, total_input_tokens: 70000, total_output_tokens: 4800, context_window_size: 200000 }, rate_limits: { five_hour: { used_percentage: 42, resets_at: 2000000000 } }, cost: { total_cost_usd: 1.234, total_duration_ms: 3900000, total_lines_added: 120, total_lines_removed: 30 } }) }] },
+      { name: 'statusline JSON with agent_lab (statusline-tee): ultracode, permission mode, workflow size', http: [{ path: '/statusline', ...json({ session_id: 'sess-1', model: { display_name: 'Opus 5.5' }, effort: { level: 'medium' }, agent_lab: { ultracode: true, permission_mode: 'auto', workflow_size: 'unrestricted' } }) }, { path: '/statusline', ...json({ session_id: 'sess-2', agent_lab: { ultracode: 'yes', permission_mode: 'a b' } }) }] },
       { name: 'no session id / not an object / bad JSON', http: [{ path: '/statusline', ...json({ session_id: 5 }) }, { path: '/statusline', ...json([1, 2]) }, { path: '/statusline', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{nope' }], advance: 1000 },
     ],
   },

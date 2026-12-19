@@ -230,6 +230,13 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     { model: { display_name: '' }, effort: { level: 5 }, fast_mode: true, agent: { name: 'reviewer' }, vim: { mode: 'INSERT' }, context_window: { total_input_tokens: 5 }, rate_limits: { five_hour: { used_percentage: '1' }, seven_day: null } },
     { context_window: { total_output_tokens: 7, used_percentage: 99.99 }, ctxUsed: 3, cost: { total_cost_usd: 0 }, cwd: '/' },
     { workspace: { current_dir: '' }, cwd: 'x/y', folder: 'z', model: 'sk-' + R('A', 30), effort: 'high'.repeat(10) },
+    // agent_lab (added by statusline-tee): ultracode / permission mode / workflow size
+    { ...SL_JSON, agent_lab: { ultracode: true, permission_mode: 'auto', workflow_size: 'unrestricted' } },
+    { agent_lab: { ultracode: 'true', permission_mode: 'bypassPermissions', workflow_size: 'x'.repeat(24) } },
+    { agent_lab: { ultracode: false, permission_mode: 'a b', workflow_size: 'x'.repeat(25) }, ultra: true, perm: 'plan', wfSize: 'small' },
+    { agent_lab: { permission_mode: 5, workflow_size: null }, perm: 'plan', wfSize: 'big-1' },
+    { agent_lab: [true], ultra: 1, perm: 'ünï', wfSize: '' },
+    { agent_lab: 'x', ultra: true, perm: 'acceptEdits', wfSize: 'a_b-c' },
   ];
   for (const d of sls) add('statuslineFields', [d], statuslineFields(d));
 

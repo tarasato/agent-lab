@@ -428,6 +428,7 @@ function drawEnvIcon(id: string, cnv: HTMLCanvasElement) {
     case 'env-limits': CA.drawLandmark({ id: 'obelisk', w: 14, h: 40, base: { x: 20, y: 31 } }, t, { alarm: 'crit' }); break;
     case 'env-cost': CA.drawVault({ x: 0, y: 4, w: 38, h: 40 }, t, { coins: 8, fill: 0.6 }); break;
     case 'env-reactor': A.propReactor(11, 30, t, { level: 0.2 }, null); A.propReactor(29, 30, t, { level: 1 }, null); break;
+    case 'env-ultra': CA.drawUltraBeacon(20, 30, 40, t, 28); sc.fillStyle = '#7ff6ff'; sc.fillRect(18, 28, 4, 4); break;
     case 'env-sky': A.drawWindow(t, 0, 6, { night: 0 }); A.drawWindow(t, 20, 6, { night: 1 }); break;
     case 'env-clean': CA.drawGolem(12, 28, t, 1); CA.drawGolem(30, 24, t + 0.5, -1); break;
     case 'env-hum': {

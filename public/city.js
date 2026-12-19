@@ -9,7 +9,7 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, phaseRows, countryStatus } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, phaseRows, countryStatus, permColor } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -1452,7 +1452,7 @@ export function createWorld(env) {
             CA.drawLeyPulses(city, t, amb && amb.hum);
             for (const b of city.buildings)
                 if (vis(b, 60))
-                    CA.drawBuildingFx(b, t, { n: info.n[b.id] || 0, res: K.results[b.id === 'colosseum' ? 'centrifuge' : b.id === 'teleport' ? 'tube' : ''] || null, now: nowMs, mail: b.id === 'gate' ? info.mail : null, summon: info.summon, recycle: info.recycle, reactor: amb && amb.reactor ? amb.reactor.level : null }, K.fx);
+                    CA.drawBuildingFx(b, t, { n: info.n[b.id] || 0, res: K.results[b.id === 'colosseum' ? 'centrifuge' : b.id === 'teleport' ? 'tube' : ''] || null, now: nowMs, mail: b.id === 'gate' ? info.mail : null, summon: info.summon, recycle: info.recycle, reactor: amb && amb.reactor ? amb.reactor.level : null, ultra: !!(amb && amb.reactor && amb.reactor.ultra) }, K.fx);
             for (const b of city.repoBlocks)
                 if (vis(b, 20))
                     CA.drawRepoFx(b, t, info.n[b.id] || 0);
@@ -2022,6 +2022,10 @@ export function createWorld(env) {
         const out = [[`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
         if (st.waiting)
             out.push([' ', dim], [`✋${st.waiting}`, '#ffc247']);
+        if (st.ultra)
+            out.push(sep, ['⚡ULTRA', '#ff4fd8']);
+        if (st.perm)
+            out.push(sep, [st.perm, permColor(st.perm)]);
         if (st.ctx != null)
             out.push(sep, [`${T.city.status.ctx} ${st.ctxEst ? '≈' : ''}${st.ctx}%`, pc]);
         if (st.cost != null)
