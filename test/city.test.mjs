@@ -260,7 +260,7 @@ test('hitTest: agents win over the building behind them; the one in front wins; 
   const two = [{ kind: 'agent', id: 'L', ...personBox(0, 40) }, { kind: 'agent', id: 'R', ...personBox(40, 40) }];
   assert.equal(hitTest(two, 12, 30, { touchPx: 30 }).id, 'L', 'the nearer of two slopped agents');
   assert.equal(hitTest(two, 28, 30, { touchPx: 30 }).id, 'R');
-  assert.equal(hitTest([{ kind: 'control', id: 'rack', x: 0, y: 0, w: 18, h: 46 }, { kind: 'building', id: 'b', x: -50, y: -50, w: 200, h: 200 }], 5, 5).kind, 'control', 'controls win over buildings');
+  assert.equal(hitTest([{ kind: 'control', id: 'uplink', x: 0, y: 0, w: 18, h: 46 }, { kind: 'building', id: 'b', x: -50, y: -50, w: 200, h: 200 }], 5, 5).kind, 'control', 'controls win over buildings');
   assert.deepEqual(boundsOf([{ x: 1, y: 2 }, { x: 5, y: -1 }], 1), { x: 0, y: -2, w: 6, h: 5 });
   assert.equal(boundsOf([]), null);
 });
@@ -313,7 +313,7 @@ test('buildCity with repos: one labelled district per non-home repo (max 6) sout
     }
   }
   // landmarks: on the plaza at the south coast, the flag pole at the harbour
-  assert.deepEqual(city.landmarks.map((m) => m.id), ['rack', 'board', 'obelisk', 'flag']);
+  assert.deepEqual(city.landmarks.map((m) => m.id), ['uplink', 'board', 'obelisk', 'flag']);
   for (const m of city.landmarks) assert.ok(m.base.y <= city.plaza.y + city.plaza.h && m.base.y >= city.plaza.y, m.id);
   assert.equal(city.landmarks.find((m) => m.id === 'flag').base.x, city.harbour.x);
   assert.ok(cellFree(city, { x: city.harbour.x, y: city.plaza.y + 4 }), 'the plaza is walkable');

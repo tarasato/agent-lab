@@ -151,7 +151,7 @@ test('no page header: every remaining shortcut has a control (sr-only button + a
   assert.match(city, /'control'/, 'landmarks are hit-test entities of kind control');
   assert.match(city, /onAct\(hit\.act/, 'a tap on a control calls env.onAct');
   for (const [key, act] of Object.entries(shortcut)) assert.match(app, new RegExp(`act === '${act}'`), `${key.toUpperCase()} → ${act} also reachable from the canvas`);
-  // the connection: the banner + the rack beacon; mode / subtitle: the notice board
+  // the connection: the banner + the uplink beacon; mode / subtitle: the notice board
   assert.match(app, /connState:/);
   assert.match(app, /boardInfo:/);
 });

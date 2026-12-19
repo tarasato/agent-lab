@@ -117,7 +117,7 @@ test('river: water is not walkable except on bridges and the plaza; it reaches t
   assert.ok(free(city, { x: rv.mouthS.x, y: city.plaza.y + 8 }), 'the plaza bridges the river');
 });
 
-test('amenities: market, temple, garden on the rows; the power plant on the plaza; fields and a landing pad outside the walls', () => {
+test('amenities: market, temple, garden on the rows; the power plant on the plaza; farms and a landing pad outside the town', () => {
   const city = buildCity([], { seed: 'amen' });
   assert.deepEqual(city.amenities.map((a) => a.id).sort(), ['garden', 'market', 'power', 'temple']);
   for (const a of city.amenities) {
@@ -129,7 +129,7 @@ test('amenities: market, temple, garden on the rows; the power plant on the plaz
   assert.ok(pw.y + pw.h <= city.plaza.y + city.plaza.h && pw.y + pw.h >= city.plaza.y);
   for (const m of city.landmarks) assert.ok(!overlap(pw, m), `power plant clear of ${m.id}`);
   assert.ok(city.fields.length >= 6);
-  for (const f of [...city.fields, city.pad]) assert.ok(!overlap(f, city.land), 'outside the walls');
+  for (const f of [...city.fields, city.pad]) assert.ok(!overlap(f, city.land), 'outside the town');
 });
 
 test('countryStatus: a country banner shows that session\'s own ctx, cost, branch and agents', () => {
@@ -144,4 +144,24 @@ test('countryStatus: a country banner shows that session\'s own ctx, cost, branc
   const stale = countryStatus({ ...s, sl: { ...s.sl, at: now - 10 * 60 * 1000 } }, now);
   assert.equal(stale.costEst, true, 'an old status line value is marked ≈');
   assert.equal(countryStatus(null, now).total, 0);
+});
+
+test('cityFootprint: the town is paved only around its lots and roads, with an organic edge (no rectangle)', async () => {
+  const { buildCity: bc, cityFootprint, cityQuarters: cq } = await import('../lib/city.mjs');
+  const quarters = cq({ agents: Object.fromEntries(Array.from({ length: 14 }, (_, i) => ['w' + i, { id: 'w' + i, kind: 'researcher', startedAt: i, status: 'working', phase: 'Build', batch: 'wf' }])) });
+  const city = bc(quarters, { seed: 'organic' });
+  const fp = cityFootprint(city);
+  assert.deepEqual(cityFootprint(city).mask, fp.mask, 'deterministic');
+  const at = (x, y) => fp.mask[Math.floor(y / fp.cell) * fp.cols + Math.floor(x / fp.cell)];
+  // every district and the plaza stand on paving
+  for (const b of city.buildings) assert.ok(at(b.x + b.w / 2, b.y + b.h / 2), `${b.id} is paved`);
+  assert.ok(at(city.harbour.x, city.plaza.y + city.plaza.h / 2), 'the plaza is paved');
+  // the corners of the land are open meadow, and the edge wanders (rows start at different x)
+  const L = city.land;
+  for (const [x, y] of [[L.x + 2, L.y + 2], [L.x + L.w - 3, L.y + 2], [L.x + 2, L.y + L.h - 3], [L.x + L.w - 3, L.y + L.h - 3]]) assert.notEqual(at(x, y), 1, `land corner ${x},${y} is not solid paving (rounded)`);
+  for (const [x, y] of [[2, 2], [city.w - 3, 2], [2, city.h - 3], [city.w - 3, city.h - 3]]) assert.equal(at(x, y), 0, `the city's corner ${x},${y} is open land`);
+  const starts = new Set();
+  for (let j = 0; j < fp.rows; j++) { for (let i = 0; i < fp.cols; i++) if (fp.mask[j * fp.cols + i]) { starts.add(i); break; } }
+  assert.ok(starts.size >= 6, `an organic west edge (${starts.size} distinct row starts)`);
+  assert.ok([...fp.mask].some((v) => v === 2), 'a ragged edge band');
 });

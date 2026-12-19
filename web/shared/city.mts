@@ -101,7 +101,7 @@ export const PLAZA_H = 64;                // civic plaza on the south coast: the
 export const RIVER_W = 10;
 /** Landmarks on the plaza: what tapping them does (btop view, the guide, the side panel, fly here). */
 export const LANDMARKS: { id: string; act: string; dx: number | null; w: number; h: number }[] = [
-  { id: 'rack', act: 'btop', dx: 32, w: 104, h: 58 },      // the datacenter: this machine, metric by metric
+  { id: 'uplink', act: 'btop', dx: 44, w: 64, h: 62 },     // the uplink mast: this country's ley-line to the shared Datacenter
   { id: 'board', act: 'guide', dx: 150, w: 40, h: 34 },
   { id: 'obelisk', act: 'panel', dx: 214, w: 14, h: 40 },
   { id: 'flag', act: 'fly', dx: null, w: 26, h: 48 }, // at the harbour (middle of the south coast)
@@ -461,19 +461,30 @@ export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '' }: {
     const base = plaza.y + PLAZA_H - 10;
     amenities.push({ id: 'power', x: px, y: base - pw.h, w: pw.w, h: pw.h, body: { x: px, y: base - 8, w: pw.w, h: 8 }, door: { x: px + pw.w / 2, y: base + 4 } });
   }
-  // fields outside the walls and the landing pad north of the wall (the margin band is always land)
+  // the landing pad north of the town and the farms (the margin band is always land)
   const padX = Math.round(MARGIN + EDGE + ((S >>> 5) % 1000) / 1000 * (CORE_W - 2 * EDGE - 56));
   const pad = { x: padX, y: 3, w: 56, h: MARGIN - 13 };
+  // farms in a few seeded clusters on the meadow (not a fence of plots around the town): two
+  // patches north of the town, one on each flank
   const fields: Rect[] = [];
-  for (let fx = 4; fx < w - 40; fx += 44 + ((citySeed(S + 'f' + fx) & 15))) {
-    const fw = 30 + (citySeed(S + 'fw' + fx) & 15);
-    if (fx + fw > pad.x - 6 && fx < pad.x + pad.w + 6) continue;
-    fields.push({ x: fx, y: 3, w: Math.min(fw, w - 4 - fx), h: MARGIN - 13 });
+  const fit = (f: Rect) => f.x >= 1 && f.x + f.w <= w - 1 && f.y >= 1 && f.y + f.h <= h - 1 && !(f.x + f.w > pad.x - 6 && f.x < pad.x + pad.w + 6 && f.y < pad.y + pad.h + 4);
+  for (const [lo, hi, k] of [[0.06, 0.42, 'a'], [0.55, 0.9, 'b']] as [number, number, string][]) {
+    let fx = Math.round(w * (lo + (hi - lo) * ((citySeed(S + 'fc' + k) % 1000) / 1000)));
+    for (let i = 0; i < 4; i++) {
+      const fw = 28 + (citySeed(S + 'fw' + k + i) & 15);
+      const f = { x: fx, y: 1 + (citySeed(S + 'fy' + k + i) % 5), w: fw, h: MARGIN - 13 - (citySeed(S + 'fh' + k + i) % 4) };
+      if (fit(f)) fields.push(f);
+      fx += fw + 4;
+    }
   }
-  for (let fy = MARGIN + 8; fy < h - 40; fy += 40 + (citySeed(S + 'g' + fy) & 15)) {
-    const fh = 24 + (citySeed(S + 'gh' + fy) & 15);
-    fields.push({ x: 3, y: fy, w: MARGIN - 13, h: Math.min(fh, h - 4 - fy) });
-    fields.push({ x: w - MARGIN + 10, y: fy, w: MARGIN - 13, h: Math.min(fh, h - 4 - fy) });
+  for (const [side, k] of [[0, 'w'], [1, 'e']] as [number, string][]) {
+    let fy = Math.round(MARGIN + 40 + (h - 2 * MARGIN - 160) * ((citySeed(S + 'gc' + k) % 1000) / 1000));
+    for (let i = 0; i < 3; i++) {
+      const fh = 24 + (citySeed(S + 'gh' + k + i) & 15), fw = MARGIN - 13 - (citySeed(S + 'gv' + k + i) % 4);
+      const f = { x: side ? w - MARGIN + 6 + (citySeed(S + 'gx' + k + i) % 6) : 1 + (citySeed(S + 'gx' + k + i) % 6), y: fy, w: fw, h: fh };
+      if (fit(f)) fields.push(f);
+      fy += fh + 4;
+    }
   }
   const city = {
     w, h, land, core, seed: S, buildings, repoBlocks, repoById, byId, quarters: qs, houses, parks, plaza, landmarks, amenities, lots, fields, pad,
@@ -1022,6 +1033,76 @@ export const STATIC_MAX = 2048;
  * Canvas size for a country's static layer: the city size, uniformly scaled down so neither side
  * exceeds `max` (never scaled up). `s` is the drawing scale (layer px per world px).
  */
+// ------------------------------------------------------------ the city's footprint (no rectangle)
+
+/** How far a quarter lane runs (from the quarter's west edge): to the last house of its row, plus a turn. */
+export function laneLength(q: Rect, st: Pick<CityStreet, 'houses' | 'y'>, row: number): number {
+  let mx = q.x + 40;
+  for (const h of st.houses) if (Math.round((h.y - st.y) / (HOUSE_BAND + LANE)) === row) mx = Math.max(mx, h.x + h.w);
+  return Math.min(q.w, mx - q.x + 14);
+}
+
+/** cityFootprint() result: mask[j * cols + i] = 0 open land, 1 built-up, 2 the ragged edge of the built-up area. */
+export interface Footprint { cell: number; cols: number; rows: number; mask: Uint8Array }
+export const FOOT_CELL = 4;
+function footNoise(seed: number, x: number, y: number): number {
+  const L = (ix: number, iy: number) => { let h = (Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ seed) >>> 0; h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = L(ix, iy), b = L(ix + 1, iy), c = L(ix, iy + 1), d = L(ix + 1, iy + 1);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+/**
+ * Where the city is built up (paved): around every lot, district, quarter, the plaza and along every
+ * road, each grown by a seeded, noisy margin, so the city's outline is organic (no wall, no
+ * rectangle); everything else is the country's own land (meadow, forest) showing through. Pure +
+ * deterministic (same plan = same outline): the static layer paints it, tests check it.
+ */
+export function cityFootprint(city: Pick<City, 'w' | 'h' | 'seed' | 'buildings' | 'repoBlocks' | 'amenities' | 'quarters' | 'plaza' | 'roads' | 'landmarks'>, cell = FOOT_CELL): Footprint {
+  const cols = Math.ceil(city.w / cell), rows = Math.ceil(city.h / cell);
+  const mask = new Uint8Array(cols * rows);
+  const seed = (city.seed || 0) ^ 0x51f0;
+  const grow = (x: number, y: number) => 4 + 14 * footNoise(seed, x / 36, y / 36);
+  const rects: Rect[] = [...(city.buildings || []), ...(city.repoBlocks || []), ...(city.amenities || []), ...(city.landmarks || [])];
+  // quarters: their houses and lanes (as long as the row of houses), not the whole column
+  for (const q of city.quarters || []) {
+    rects.push({ x: q.x, y: q.y, w: Math.min(q.w, 140), h: QUARTER_HEAD });
+    for (const st of q.streets) { for (const h of st.houses) rects.push(h); st.lanes.forEach((ly, r) => rects.push({ x: q.x, y: ly, w: laneLength(q, st, r), h: LANE })); }
+  }
+  if (city.plaza) rects.push({ x: city.plaza.x + 20, y: city.plaza.y + 6, w: city.plaza.w - 40, h: city.plaza.h - 12 }); // its paving has round ends
+  for (const r of rects) {
+    const i0 = Math.max(0, Math.floor((r.x - 20) / cell)), i1 = Math.min(cols - 1, Math.floor((r.x + r.w + 20) / cell));
+    const j0 = Math.max(0, Math.floor((r.y - 20) / cell)), j1 = Math.min(rows - 1, Math.floor((r.y + r.h + 20) / cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = (i + 0.5) * cell, y = (j + 0.5) * cell;
+      const dx = x < r.x ? r.x - x : x > r.x + r.w ? x - r.x - r.w : 0, dy = y < r.y ? r.y - y : y > r.y + r.h ? y - r.y - r.h : 0;
+      // rounded corners: the margin is measured as a distance, so corners come out round
+      if (Math.hypot(dx, dy) <= grow(x, y)) mask[j * cols + i] = 1;
+    }
+  }
+  for (const rd of city.roads || []) {
+    for (let k = 0; k + 1 < rd.pts.length; k++) {
+      const a = rd.pts[k], b = rd.pts[k + 1], len = Math.hypot(b.x - a.x, b.y - a.y);
+      for (let d = 0; d <= len; d += cell) {
+        const x = a.x + ((b.x - a.x) * d) / Math.max(1, len), y = a.y + ((b.y - a.y) * d) / Math.max(1, len);
+        const rad = rd.w / 2 + 2 + 6 * footNoise(seed ^ 0x77, x / 30, y / 30);
+        const n = Math.ceil(rad / cell);
+        const ci = Math.floor(x / cell), cj = Math.floor(y / cell);
+        for (let j = cj - n; j <= cj + n; j++) for (let i = ci - n; i <= ci + n; i++) {
+          if (i < 0 || j < 0 || i >= cols || j >= rows) continue;
+          if (Math.hypot((i + 0.5) * cell - x, (j + 0.5) * cell - y) <= rad) mask[j * cols + i] = 1;
+        }
+      }
+    }
+  }
+  // the ragged edge: built-up cells next to open land
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const n = j * cols + i; if (!mask[n]) continue;
+    if ((i > 0 && !mask[n - 1]) || (i < cols - 1 && !mask[n + 1]) || (j > 0 && !mask[n - cols]) || (j < rows - 1 && !mask[n + cols])) mask[n] = 2;
+  }
+  return { cell, cols, rows, mask };
+}
+
 export function staticSize(w: number, h: number, max = STATIC_MAX): { w: number; h: number; s: number } {
   const s = Math.min(1, max / Math.max(1, w, h));
   return { w: Math.max(1, Math.min(max, Math.round(w * s))), h: Math.max(1, Math.min(max, Math.round(h * s))), s };

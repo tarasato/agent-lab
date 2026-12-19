@@ -369,7 +369,7 @@ test('world: a sleeping country rests (no paths, idle at home) and says Zzz', ()
   assert.ok(K.actors.get('z1/a1').path.length > 0 || K.actors.get('z1/a1').destKey.startsWith('library'), 'walks to work');
 });
 
-test('world: tapping a landmark control calls env.onAct (rack = btop, board = guide, obelisk = panel); the flag pole still flies', () => {
+test('world: tapping a landmark control calls env.onAct (uplink = btop, board = guide, obelisk = panel); the flag pole still flies', () => {
   const h = harness();
   h.session = mkSession('s1', [agent('a1', 1)]);
   h.tick(16, 60);
@@ -384,8 +384,8 @@ test('world: tapping a landmark control calls env.onAct (rack = btop, board = gu
     ev('pointerdown'); ev('pointerup');
   };
   const lm = (id) => K.city.landmarks.find((m) => m.id === id);
-  tapAt(lm('rack'));
-  assert.deepEqual(h.acts, ['btop'], 'rack tower → btop');
+  tapAt(lm('uplink'));
+  assert.deepEqual(h.acts, ['btop'], 'uplink mast → btop (the Datacenter view)');
   assert.equal(h.city.debug.selected, null, 'a control acts, it does not select');
   assert.ok(h.card.hidden, 'and opens no card');
   tapAt(lm('board'), 'touch'); tapAt(lm('obelisk'));
@@ -416,7 +416,7 @@ test('world: the holo-compass (top left, 44 px buttons) fires the same acts from
   // mouse hover: pointer cursor + tooltip; leaving hides it. Long-press (touch) = the same tooltip
   h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 30, clientY: 30 });
   assert.equal(h.view.style.cursor, 'pointer');
-  assert.match(h.tips.at(-1).text, /btop/i);
+  assert.match(h.tips.at(-1).text, /Datacenter/);
   const hides = h.hides;
   h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 600, clientY: 600 });
   assert.equal(h.hides, hides + 1, 'tooltip hidden off the control');
@@ -605,4 +605,98 @@ test('world: the touch hint wraps instead of being cut, so "hold for a tooltip" 
     assert.ok(drawn.includes('hold for a tooltip'), drawn);
     assert.ok(!/buil…/.test(drawn), 'not clipped');
   } finally { globalThis.matchMedia = mm; }
+});
+
+test('world: every country has its own herald board (its status line + agents); the chevron folds it, remembered per country', () => {
+  const saved = {};
+  const ls = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; } };
+  try {
+    const h = harness();
+    h.sessions = [
+      mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+      mkSession('s2', [agent('b1', 1), agent('b2', 2)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+    ];
+    h.tick(16, 30);
+    h.city.onKey({ key: '0' });
+    h.tick(16, 60);
+    texts.length = 0;
+    h.tick(16, 1);
+    const agentsRows = () => texts.filter((t) => t.s === I18N.en.monitor.agents + ' ').length;
+    assert.equal(agentsRows(), 2, 'two full boards, one per country (each with its agents row)');
+    const bn = h.city.debug.banners;
+    assert.equal(bn.length, 2);
+    for (const b of bn) assert.ok(b.fold && b.fold.w > 0 && b.fold.x + b.fold.w <= b.x + b.w + 1, `${b.sid} has a fold chevron`);
+    // the boards keep clear of each other
+    const [a, b] = bn;
+    assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'boards do not overlap');
+    // fold Brimstone: its board becomes the compact banner, Aurora keeps its full board
+    const f = bn.find((x) => x.sid === 's2').fold;
+    const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: f.x + f.w / 2, clientY: f.y + f.h / 2 });
+    ev('pointerdown'); ev('pointerup');
+    assert.equal(h.city.debug.flySid, null, 'the chevron folds; it does not fly');
+    assert.deepEqual(JSON.parse(saved['agentlab.boards']), { k2: 'fold' }, 'remembered by country key');
+    texts.length = 0;
+    h.tick(16, 1);
+    assert.equal(agentsRows(), 1, 'only Aurora shows its full board now');
+    // a new world (page reload) keeps the fold
+    const h2 = harness();
+    h2.sessions = Object.values(h.state.sessions);
+    h2.tick(16, 30); h2.city.onKey({ key: '0' }); h2.tick(16, 60);
+    texts.length = 0; h2.tick(16, 1);
+    assert.equal(agentsRows(), 1);
+  } finally { globalThis.localStorage = ls; }
+});
+
+test('world: the shared Datacenter island has a ley-line to every country and opens the Datacenter view', () => {
+  const h = harness();
+  h.sessions = [
+    mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+    mkSession('s2', [agent('b1', 1)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+    mkSession('s3', [agent('c1', 1)], { startedAt: 3, country: { name: 'Cinder', key: 'k3' } }),
+  ];
+  h.tick(16, 30);
+  h.city.onKey({ key: '0' });
+  h.tick(16, 60);
+  const { world, links, cam } = h.city.debug;
+  assert.ok(world.dc, 'one Datacenter');
+  assert.deepEqual(links.map((l) => l.sid).sort(), ['s1', 's2', 's3'], 'a ley-line per country');
+  texts.length = 0; h.tick(16, 1);
+  assert.ok(texts.some((t) => t.s.startsWith('Datacenter')), 'its name plate');
+  const k = h.view.width / cam.w;
+  const x = (world.dc.core.x - cam.x) * k, y = (world.dc.core.y - cam.y) * k;
+  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
+  ev('pointerdown'); ev('pointerup');
+  assert.deepEqual(h.acts, ['btop'], 'tap the island = the Datacenter view');
+});
+
+test('mainboard (Datacenter view): one header per country, the PCH toggles the lists, a tall board scrolls on a phone', async () => {
+  const { drawBtop, createHistory, pushSample } = await import('../public/btop.js');
+  globalThis.performance ||= { now: () => 0 };
+  const hist = createHistory();
+  pushSample(hist, { t: 1, platform: 'linux', cpu: { total: 40, cores: [10, 90, 40, 20] }, cores: 4, load: [1, 1, 1], mem: { total: 8e9, used: 4e9, avail: 4e9, swapTotal: 2e9, swapUsed: 1e8 }, net: { rx: 2e5, tx: 1e4 }, disk: { read: 1e6, write: 1e5 }, gpu: [], uptime: 3600, procs: [{ pid: 1, name: 'node', cpu: 50, role: 'agent', test: true, link: { sid: 's1', aid: 'a1' } }], nproc: 100 });
+  const countries = Array.from({ length: 8 }, (_, i) => ({ sid: 's' + i, name: 'Country ' + i, color: '#ff7a45', working: i % 3, idle: 1, waiting: 0, sleeping: i === 7 }));
+  const ctx = fakeCtx();
+  const info = { dpr: 1, linkOf: () => ({ name: 'Ada', color: '#fff' }), countries, t: 1 };
+  texts.length = 0;
+  const wide = drawBtop(ctx, { x: 0, y: 0, w: 1600, h: 900 }, hist, info);
+  assert.equal(wide.hits.filter((x) => x.id === 'header').length, 8, 'a header per country');
+  assert.ok(wide.hits.some((x) => x.id === 'pch'), 'the PCH is tappable');
+  assert.equal(wide.side, true, 'a wide screen shows the lists beside the board');
+  assert.equal(wide.maxScroll, 0, 'the landscape board fits');
+  for (const n of ['Country 0', 'Country 7', 'asleep', '2 working · 1 idle']) assert.ok(texts.some((t) => t.s === n), n);
+  assert.ok(texts.some((t) => t.s === '40%'), 'total CPU on the socket');
+  assert.ok(texts.some((t) => t.s.startsWith('DDR · 50%')), 'RAM use on the DIMMs');
+  assert.ok(texts.some((t) => t.s.startsWith('PCIe x16 · no GPU')), 'no GPU: the empty slot');
+  // a phone: the tall board fills the width and scrolls; the lists only when asked, over the board
+  const phone = drawBtop(ctx, { x: 0, y: 0, w: 390, h: 500 }, hist, { ...info, dpr: 1 });
+  assert.equal(phone.lists, false);
+  assert.ok(phone.maxScroll > 0, 'the tall board scrolls');
+  const scrolled = drawBtop(ctx, { x: 0, y: 0, w: 390, h: 500 }, hist, { ...info, scroll: phone.maxScroll });
+  assert.ok(scrolled.hits.filter((x) => x.id === 'header').length > phone.hits.filter((x) => x.id === 'header').length, 'scrolling brings the headers into view');
+  const withLists = drawBtop(ctx, { x: 0, y: 0, w: 390, h: 500 }, hist, { ...info, lists: true, scroll: phone.maxScroll });
+  assert.equal(withLists.lists, true);
+  const ov = withLists.hits.find((x) => x.id === 'lists');
+  assert.ok(ov, 'the lists overlay is tappable (hides it)');
+  for (const x of withLists.hits) if (x !== ov) assert.ok(x.y + x.h <= ov.y || x.y >= ov.y + ov.h, `${x.id} is not under the overlay`);
 });

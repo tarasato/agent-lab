@@ -2,8 +2,8 @@
 // a walled, blended sci-fi + magic city on its own landmass. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
-import { valueNoise } from '/lib/world.mjs';
-import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint } from '/lib/city.mjs';
+import { valueNoise, DC_RING } from '/lib/world.mjs';
+import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
 import type { City, Building, Rect, Point, Cam, House, Amenity, Road } from '/lib/city.mjs';
@@ -72,33 +72,25 @@ export function buildCityStatic(city: City, max = STATIC_MAX) {
   // fields outside the walls (the margin band is always land) and the landing pad north of the wall
   for (const f of city.fields || []) drawField(f, S);
   if (city.pad) drawPadBase(city.pad);
-  // open ground: dark flagstones with moss and garden patches (the roads are drawn over it)
-  r(L.x - 2, L.y - 2, L.w + 4, L.h + 4, CPAL.ground);
-  for (let y = L.y; y < L.y + L.h; y += 4) for (let x = L.x + ((y / 4) % 2) * 3; x < L.x + L.w; x += 6) {
+  // the built-up area: dark flagstones with moss patches, only where the city is (cityFootprint:
+  // around lots, districts, the plaza and along the roads, with a ragged organic edge); no wall and
+  // no rectangle: the country's own land shows through everywhere else
+  const fp = cityFootprint(city);
+  const fc = fp.cell;
+  for (let j = 0; j < fp.rows; j++) for (let i = 0; i < fp.cols; i++) {
+    const m = fp.mask[j * fp.cols + i]; if (!m) continue;
+    const x = i * fc, y = j * fc, k = rnd(x, y);
+    if (m === 2) { // the edge frays into the meadow: a scatter of stones and moss
+      if (k < 0.45) r(x, y, fc, fc, k < 0.2 ? CPAL.groundD : CPAL.ground);
+      else if (k < 0.6) r(x + 1, y + 1, 2, 2, CPAL.groundL);
+      continue;
+    }
     const n = valueNoise(S ^ 0x6a55, x / 60, y / 60);
-    const k = rnd(x, y);
-    if (n > 0.62 && k < 0.7) r(x, y, 4, 3, k < 0.35 ? CPAL.moss : CPAL.mossL);
-    else if (k < 0.3) r(x, y, 4, 2, k < 0.15 ? CPAL.groundD : CPAL.groundL);
+    r(x, y, fc, fc, n > 0.62 && k < 0.7 ? (k < 0.35 ? CPAL.moss : CPAL.mossL) : k < 0.15 ? CPAL.groundD : k < 0.3 ? CPAL.groundL : CPAL.ground);
   }
-  // the city wall: a stone rampart with corner towers and crystal lamps, open at the harbour gate
-  // on the south side and at the water gates where the river passes
-  const wallC = '#4a4f78', wallD = '#2c3052', gate = city.harbour ? city.harbour.x : -1e9;
+  const gate = city.harbour ? city.harbour.x : -1e9;
   const rv = city.river;
-  const waterS = rv ? rv.mouthS.x : -1e9, waterW = rv ? rv.pts[Math.min(rv.pts.length - 1, Math.ceil(L.x / 8))].y : -1e9;
-  for (let x = L.x - 5; x < L.x + L.w + 5; x += 1) {
-    const merlon = ((x - L.x) >> 2) % 2 === 0;
-    r(x, L.y - 6, 1, merlon ? 4 : 3, wallC); r(x, L.y - 2, 1, 1, wallD);
-    if (Math.abs(x - gate) > 16 && Math.abs(x - waterS) > 9) { r(x, L.y + L.h + 2, 1, merlon ? 4 : 3, wallC); r(x, L.y + L.h + 5, 1, 1, wallD); }
-  }
-  for (let y = L.y - 5; y < L.y + L.h + 5; y += 1) {
-    const merlon = ((y - L.y) >> 2) % 2 === 0;
-    if (Math.abs(y - waterW) > 9) r(L.x - 6, y, merlon ? 4 : 3, 1, wallC);
-    r(L.x + L.w + 2 + (merlon ? 0 : 1), y, merlon ? 4 : 3, 1, wallC);
-  }
-  for (const [tx, ty] of [[L.x - 8, L.y - 8], [L.x + L.w, L.y - 8], [L.x - 8, L.y + L.h], [L.x + L.w, L.y + L.h]]) {
-    r(tx, ty, 8, 8, wallC); r(tx + 1, ty + 1, 6, 6, '#5a6090'); r(tx + 3, ty + 3, 2, 2, (tx + ty) % 3 ? CPAL.cyan : CPAL.violet);
-  }
-  for (let x = L.x + 40; x < L.x + L.w - 20; x += 96) { px(x, L.y - 7, CPAL.cyan); if (Math.abs(x - gate) > 16 && Math.abs(x - waterS) > 12) px(x, L.y + L.h + 6, CPAL.cyan); }
+  void gate;
   // lots: each with its own outline (front yard clipped to it)
   const lotOf = new Map((city.lots || []).map((l) => [l.id, l.pts]));
   const lotFill = (id: string, b: Rect, yardTop: number) => {
@@ -150,10 +142,12 @@ export function buildCityStatic(city: City, max = STATIC_MAX) {
   for (const a of city.amenities || []) if (a.id === 'power') drawAmenity(a); // stands on the plaza
   // quarters: ground and street stripes (houses are drawn per frame: residents come and go)
   for (const q of city.quarters) {
-    r(q.x, q.y, q.w, q.h, '#1b1f38');
-    r(q.x, q.y, q.w, 1, hexA(CPAL.violet, 0.4));
+    // no slab: the quarter's streets lie on the city's own paving
     for (const s of q.streets) {
-      for (const ly of s.lanes) { r(q.x, ly, q.w, 16, CPAL.road); r(q.x, ly + 7, q.w, 1, hexA(s.color, 0.28)); }
+      s.lanes.forEach((ly, ri) => {
+        const lw = laneLength(q, s, ri); // a lane runs as far as its row of houses, with a round end
+        r(q.x, ly, lw - 8, 16, CPAL.road); ellipse(q.x + lw - 8, ly + 8, 8, 8, CPAL.road); r(q.x, ly + 7, lw - 4, 1, hexA(s.color, 0.28));
+      });
       r(q.x, s.y, 3, s.rows * 48, hexA(s.color, 0.7)); // phase colour along the street start
     }
   }
@@ -175,8 +169,13 @@ function strokePoly(pts: Point[], w: number, c: Color) {
 
 /** A park: dark lawn, glowing trees and crystal lamps. */
 function drawPark(pk: Rect) {
-  r(pk.x + 4, pk.y + 4, pk.w - 8, pk.h - 8, '#132238');
-  for (let i = 0; i < (pk.w * pk.h) / 40; i++) px(pk.x + 4 + Math.floor(rnd(i, pk.x) * (pk.w - 8)), pk.y + 4 + Math.floor(rnd(i, pk.y + 1) * (pk.h - 8)), rnd(i, 5) < 0.5 ? '#1b3350' : '#0f1b2e');
+  // a grove on the country's own meadow: darker grass in noisy patches (no slab, no straight edge)
+  const cx = pk.x + pk.w / 2, cy = pk.y + pk.h / 2;
+  for (let y = pk.y + 2; y < pk.y + pk.h - 2; y += 4) for (let x = pk.x + 2; x < pk.x + pk.w - 2; x += 4) {
+    const ex = Math.abs(x - cx) / (pk.w / 2), ey = Math.abs(y - cy) / (pk.h / 2);
+    const n = valueNoise(911 + pk.x, x / 24, y / 24) - Math.max(ex, ey) * 0.55;
+    if (n > 0.12) r(x, y, 4, 4, n > 0.3 ? 'rgba(10,40,30,0.55)' : 'rgba(10,40,30,0.3)');
+  }
   for (let ty = pk.y + 26; ty < pk.y + pk.h - 4; ty += 30) for (let tx = pk.x + 14; tx < pk.x + pk.w - 10; tx += 30) {
     const jx = tx + Math.floor(rnd(tx, ty) * 10) - 5, jy = ty + Math.floor(rnd(ty, tx) * 8) - 4;
     if (rnd(jx, jy) < 0.25) { r(jx - 1, jy - 10, 3, 10, '#55608a'); r(jx - 2, jy - 14, 5, 4, rnd(jx, 1) < 0.5 ? CPAL.cyan : CPAL.violet); continue; }
@@ -912,9 +911,19 @@ export function drawRepoFx(b: RepoBlockArt, t: number, n: number) {
 /** Civic plaza on the south coast: flagstones and a harbour dock where messengers land. */
 function drawPlaza(city: City) {
   const p = city.plaza; if (!p) return;
-  r(p.x, p.y, p.w, p.h, '#232a48');
+  // the plaza's paving: a long, rounded square whose edges wander (no straight slab)
+  const pts: Point[] = [];
+  const S = city.seed || 0, rad = p.h / 2;
+  const wob = (x: number, k: number) => 3 + 6 * valueNoise(S ^ k, x / 40, 0.5);
+  for (let x = p.x + rad; x <= p.x + p.w - rad; x += 12) pts.push({ x, y: p.y + wob(x, 0x31) });
+  for (let a = -Math.PI / 2; a <= Math.PI / 2; a += Math.PI / 8) pts.push({ x: p.x + p.w - rad + Math.cos(a) * (rad - 3), y: p.y + rad + Math.sin(a) * (rad - 3) });
+  for (let x = p.x + p.w - rad; x >= p.x + rad; x -= 12) pts.push({ x, y: p.y + p.h - wob(x, 0x47) });
+  for (let a = Math.PI / 2; a <= Math.PI * 1.5; a += Math.PI / 8) pts.push({ x: p.x + rad + Math.cos(a) * (rad - 3), y: p.y + rad + Math.sin(a) * (rad - 3) });
+  ctx.save();
+  polyPath(pts); ctx.fillStyle = '#232a48'; ctx.fill(); ctx.clip();
   for (let y = p.y + 2; y < p.y + p.h - 2; y += 8) for (let x = p.x + ((y / 8) % 2) * 6; x < p.x + p.w; x += 12) r(x, y, 10, 6, rnd(x, y) < 0.5 ? '#2a3254' : '#262d4c');
-  r(p.x, p.y, p.w, 1, hexA(CPAL.violet, 0.35));
+  ctx.restore();
+  polyPath(pts); ctx.strokeStyle = hexA(CPAL.violet, 0.35); ctx.lineWidth = 1; ctx.stroke();
   // the river runs under the plaza: a wide stone bridge with parapets and crystal lamps
   const rv = city.river;
   if (rv) {
@@ -929,8 +938,8 @@ function drawPlaza(city: City) {
 }
 
 /**
- * Landmarks (one set per country): the arcane server-rack tower (btop; LEDs follow the machine's
- * CPU), the notice board (Guide), the control obelisk (side panel; beacon = usage limits) and the
+ * Landmarks (one set per country): the uplink mast (its ley-line to the shared Datacenter; tap =
+ * the Datacenter view; its beacon = the live connection), the notice board (Guide), the control obelisk (side panel; beacon = usage limits) and the
  * flag pole (country flag). info: { sys: {on, cpu, hist}, conn: 'ok'|'warn'|'bad', alarm: 'none'|'warn'|'crit', flag, sleeping }.
  */
 /** A landmark (or a guide stand-in: only id, size and base are read). */
@@ -952,12 +961,15 @@ export interface LandmarkInfo {
   alarm?: string;
   flag?: Flag | null;
   sleeping?: boolean;
+  /** the uplink mast: agents working in this country (pulses up the ley-line) and the country colour */
+  working?: number;
+  color?: Color;
 }
 export function drawLandmark(m: LandmarkArt, t: number, info: LandmarkInfo = {}) {
   const { x: cx, y: by } = m.base;
   r(cx - m.w / 2 - 1, by - 1, m.w + 2, 3, 'rgba(0,0,0,0.35)');
-  if (m.id === 'rack') {
-    drawDatacenter(cx, by, t, info.sys || {}, info.conn || 'ok');
+  if (m.id === 'uplink') {
+    drawUplink(cx, by, t, info);
   } else if (m.id === 'board') {
     const x = cx - 20, y = by - 34;
     r(x + 3, y + 16, 2, 18, CPAL.woodD); r(x + 35, y + 16, 2, 18, CPAL.woodD);
@@ -985,8 +997,132 @@ export function drawLandmark(m: LandmarkArt, t: number, info: LandmarkInfo = {})
 }
 
 /**
- * The datacenter on the plaza (tap = the btop view): every metric of this machine is its own
- * building part, big enough to read from the street. Left to right: the CPU hall (one rack column
+ * A country's uplink mast on the plaza: a lattice mast with a dish turned to the sky and a crystal
+ * relay on top where the country's ley-line to the shared Datacenter starts. The relay hut's runes
+ * light up with the agents working in this country; the beacon is the live connection (slow cyan
+ * blink = connected, amber = server restarted and rebuilding, fast red blink = lost).
+ */
+export function drawUplink(cx: number, by: number, t: number, info: LandmarkInfo) {
+  const sleeping = !!info.sleeping, conn = info.conn || 'ok';
+  const col = info.color || CPAL.cyan;
+  const work = Math.min(6, info.working || 0);
+  // relay hut (left) with a rune strip: one lit rune per working agent
+  const hx = cx - 30, hy = by - 22;
+  wall(hx, hy, 26, 22, '#262c4c');
+  roof(hx - 2, hy - 5, 30, 5, '#3a2f66');
+  for (let i = 0; i < 6; i++) {
+    const lit = !sleeping && i < work && (Math.floor(t * 4 + i) % 5) !== 0;
+    r(hx + 3 + i * 4, hy + 6, 3, 3, lit ? col : '#1a2036');
+  }
+  r(hx + 9, hy + 13, 8, 9, '#10142c'); r(hx + 10, hy + 14, 6, 1, hexA(col, 0.6));
+  // cable vault: where the line goes into the ground
+  r(hx + 26, by - 5, 8, 5, '#2a3050'); r(hx + 27, by - 4, 6, 1, sleeping ? '#1a2036' : hexA(col, 0.8));
+  // lattice mast
+  const mx = cx + 14, top = by - 58;
+  r(mx - 1, top + 8, 3, 50, '#8a92c0');
+  for (let k = 10; k < 58; k += 6) { r(mx - 4 + Math.floor(k / 12), top + k, 9 - 2 * Math.floor(k / 12) + 2, 1, '#5a6090'); }
+  r(mx - 6, by - 2, 15, 2, '#3a4270');
+  // dish (turned to the sky, toward the Datacenter)
+  ellipse(mx - 7, top + 20, 7, 4, '#c9cfe0'); ellipse(mx - 6, top + 20, 4, 2, '#8a92c0'); px(mx - 6, top + 19, CPAL.violet);
+  // crystal relay on top: the ley-line starts here
+  for (let i = 0; i < 7; i++) r(mx + 0.5 - Math.min(i, 6 - i) * 0.8, top + i, 1 + Math.min(i, 6 - i) * 1.6, 1, sleeping ? '#3a4270' : col);
+  if (!sleeping) glow(mx + 1, top + 3, 7 + 2 * work + Math.sin(t * 3) * 1.5, col, 0.25 + 0.06 * work);
+  // the connection beacon
+  const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
+  const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
+  r(hx + 2, hy - 9, 3, 4, '#3a4270');
+  px(hx + 3, hy - 10, blink ? bc : '#1a3a4a');
+  if (blink) glow(hx + 3, hy - 10, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
+}
+
+/** What drawDcIsland shows of each country: its port on the ring (angle), colour, working agents, asleep. */
+export interface DcPort { angle: number; color: Color; working: number; sleeping: boolean }
+
+/**
+ * The shared Datacenter on its own island (world px; `dc` = DcSite): a circuit-board plateau
+ * with this machine's datacenter building in the middle, drawn twice the size of the old plaza
+ * one (CPU hall per core, RAM tank, disk drums, network mast, GPU crystal), a mana spire behind it
+ * glowing with total CPU, and a ring of ports, one per country, each in the country colour, lit
+ * while that country has agents working. Only numbers the btop sample has; nothing invented.
+ */
+export function drawDcIsland(dc: { x: number; y: number; w: number; h: number; land: Rect; core: Point }, t: number, sys: SysView, conn: string, ports: DcPort[]) {
+  const on = !!sys.on, cpu = on ? Math.max(0, Math.min(100, sys.cpu || 0)) / 100 : 0;
+  const { core } = dc;
+  const R = DC_RING, RY = 0.6;
+  // the ring road (where the ley-lines land) around the hall, with rune studs
+  ctx.strokeStyle = 'rgba(62,240,255,0.3)'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.ellipse(core.x, core.y, R, R * RY, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(155,123,255,0.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.ellipse(core.x, core.y, R - 6, (R - 6) * RY, 0, 0, Math.PI * 2); ctx.stroke();
+  for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2 + t * 0.05; px(core.x + Math.cos(a) * R, core.y + Math.sin(a) * R * RY, i % 3 ? '#3a4270' : CPAL.violet); }
+  // the mana spire behind the hall: an obelisk of light, brighter with CPU
+  const sx = core.x + 196, sy = core.y + 56; // east of the hall, inside the ring
+  for (let i = 0; i < 120; i++) { const w = Math.max(4, 20 - Math.floor(i / 8)); r(sx - w / 2, sy - i, w, 1, i % 10 ? '#2b3158' : '#4d5893'); }
+  ctx.globalAlpha = (0.25 + 0.6 * cpu) * (0.75 + 0.25 * Math.sin(t * 3)); r(sx - 2, sy - 170, 4, 40, CPAL.cyan); ctx.globalAlpha = 1;
+  for (let i = 0; i < 13; i++) r(sx - Math.min(i, 12 - i), sy - 132 + i, 1 + 2 * Math.min(i, 12 - i), 1, cpu > 0.02 ? CPAL.cyan : '#3a4270');
+  glow(sx, sy - 126, 20 + 40 * cpu, CPAL.cyan, 0.2 + 0.4 * cpu);
+  // orbiting rune motes: as many as cores busy over half (sci-fi + magic)
+  const busyCores = on && sys.cores ? sys.cores.filter((v) => v > 50).length : 0;
+  const nm = Math.min(16, busyCores);
+  for (let i = 0; i < nm; i++) {
+    const a = t * 1.2 + (i / Math.max(1, nm)) * Math.PI * 2;
+    r(sx + Math.cos(a) * 26 - 1, sy - 100 + Math.sin(a) * 8 - 1, 2, 2, i % 2 ? CPAL.magenta : CPAL.cyan);
+  }
+  // the datacenter hall itself, three times the old plaza size
+  ctx.save();
+  ctx.translate(core.x - 20, core.y + 70); ctx.scale(3, 3);
+  r(-56, -1, 112, 3, 'rgba(0,0,0,0.35)');
+  drawDatacenter(0, 0, t, sys, conn);
+  ctx.restore();
+  // the ports: one per country on the ring, in its colour
+  for (const p of ports) {
+    const x = core.x + Math.cos(p.angle) * R, y = core.y + Math.sin(p.angle) * R * RY;
+    r(x - 7, y - 5, 14, 10, '#1a2036'); r(x - 5, y - 3, 10, 6, p.sleeping ? '#2a3050' : hexA(p.color, 0.75));
+    if (!p.sleeping && p.working > 0) { glow(x, y, 12 + 3 * Math.min(6, p.working), p.color, 0.35 + 0.2 * Math.sin(t * 4 + p.angle)); r(x - 1, y - 1, 2, 2, '#ffffff'); }
+  }
+}
+
+/**
+ * A country's ley-line to the Datacenter (world px): a faint arc in the country colour with pulses
+ * running up it, one per agent working there (none while idle, the line dims while asleep), faster
+ * with this machine's CPU; a white pulse runs back down while the network receives.
+ */
+export function drawLeyLink(l: { from: Point; ctrl: Point; to: Point }, t: number, info: { color: Color; working: number; sleeping: boolean; cpu: number; down: number; phase: number; unit?: number }) {
+  const u0 = Math.max(1, info.unit || 1); // world px per screen px when zoomed out: the line stays visible
+  const at = (k: number) => { const u = 1 - k; return { x: u * u * l.from.x + 2 * u * k * l.ctrl.x + k * k * l.to.x, y: u * u * l.from.y + 2 * u * k * l.ctrl.y + k * k * l.to.y }; };
+  // a soft glow under a dashed core: the ley-line
+  ctx.strokeStyle = info.color;
+  ctx.globalAlpha = info.sleeping ? 0.08 : 0.18; ctx.lineWidth = 5 * u0;
+  ctx.beginPath(); ctx.moveTo(l.from.x, l.from.y); ctx.quadraticCurveTo(l.ctrl.x, l.ctrl.y, l.to.x, l.to.y); ctx.stroke();
+  ctx.globalAlpha = info.sleeping ? 0.3 : 0.75; ctx.lineWidth = 1.5 * u0;
+  ctx.setLineDash([6 * u0, 4 * u0]); ctx.lineDashOffset = info.sleeping ? 0 : -t * 12 * u0;
+  ctx.beginPath(); ctx.moveTo(l.from.x, l.from.y); ctx.quadraticCurveTo(l.ctrl.x, l.ctrl.y, l.to.x, l.to.y); ctx.stroke();
+  ctx.setLineDash([]); ctx.lineDashOffset = 0;
+  ctx.globalAlpha = 1;
+  if (info.sleeping) return;
+  const n = Math.min(6, info.working);
+  const speed = 0.12 + 0.35 * Math.max(0, Math.min(1, info.cpu / 100));
+  for (let i = 0; i < n; i++) {
+    const k = (t * speed + i / Math.max(1, n) + info.phase) % 1;
+    for (let tr = 3; tr >= 0; tr--) { // a short comet: fading tail, white head
+      const p = at(Math.max(0, k - tr * 0.012));
+      const sz = (3.5 - tr * 0.7) * u0;
+      ctx.globalAlpha = 1 - tr * 0.22;
+      r(p.x - sz / 2, p.y - sz / 2, sz, sz, tr ? info.color : '#ffffff');
+    }
+    ctx.globalAlpha = 1;
+    const p = at(k); glow(p.x, p.y, 7 * u0, info.color, 0.45);
+  }
+  if (info.down > 0.05) {
+    const k = 1 - ((t * (0.15 + 0.3 * info.down) + info.phase * 1.7) % 1);
+    const p = at(k), sz = 2.5 * u0;
+    ctx.globalAlpha = 0.5 + 0.5 * info.down; r(p.x - sz / 2, p.y - sz / 2, sz, sz, '#9fe8ff'); ctx.globalAlpha = 1;
+  }
+}
+
+/**
+ * The datacenter building (on the Datacenter island, tap = the Datacenter view): every metric of this machine is its own
+ * building part, drawn three times the plaza scale on the island. Left to right: the CPU hall (one rack column
  * per core, LEDs climbing with that core's load; more than 12 cores share columns), the RAM tank
  * (liquid level = memory used, a small swap tank beside it), the disk drums (spin with disk I/O),
  * the network mast (up / down pulses with traffic) and, when the machine has one, the GPU crystal
@@ -1166,12 +1302,20 @@ export function drawFlag(x: number, y: number, w: number, h: number, flag: Flag 
 
 /** Fog over the land (context fills up) and dim lanterns. */
 export function drawFog(land: Rect, t: number, haze: number, lampDim: number) {
-  if (lampDim > 0) { r(land.x, land.y, land.w, land.h, `rgba(2,3,10,${(lampDim * 0.9).toFixed(3)})`); }
+  // soft-edged (radial / faded bands): no rectangle over the city
+  const cx = land.x + land.w / 2, cy = land.y + land.h / 2;
+  if (lampDim > 0) {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(land.w, land.h) * 0.62);
+    g.addColorStop(0, `rgba(2,3,10,${(lampDim * 0.9).toFixed(3)})`); g.addColorStop(0.75, `rgba(2,3,10,${(lampDim * 0.6).toFixed(3)})`); g.addColorStop(1, 'rgba(2,3,10,0)');
+    ctx.fillStyle = g; ctx.fillRect(land.x - 40, land.y - 40, land.w + 80, land.h + 80);
+  }
   if (haze > 0) {
+    const g = ctx.createLinearGradient(land.x, 0, land.x + land.w, 0);
+    g.addColorStop(0, 'rgba(170,184,210,0)'); g.addColorStop(0.2, 'rgba(170,184,210,0.55)'); g.addColorStop(0.8, 'rgba(170,184,210,0.55)'); g.addColorStop(1, 'rgba(170,184,210,0)');
     for (let i = 0; i < 6; i++) {
       const y = land.y + ((i + 0.5) * land.h) / 6 + Math.sin(t * 0.4 + i) * 6;
       ctx.globalAlpha = Math.min(0.5, haze * 1.6);
-      r(land.x, y - 10, land.w, 20, 'rgba(170,184,210,0.55)');
+      ctx.fillStyle = g; ctx.fillRect(land.x, Math.round(y - 10), land.w, 20);
     }
     ctx.globalAlpha = 1;
   }
@@ -1309,6 +1453,7 @@ export function buildTerrainLayer(terrain: Terrain, looks: { color: Color; shade
   const base = rgbOf(LAND.base), beach = rgbOf(LAND.beach), dune = rgbOf(LAND.dune), islet = rgbOf(LAND.islet);
   const border = rgbOf(LAND.border), borderD = rgbOf(LAND.borderD), shallow = rgbOf('#4fb4c8');
   const lk = looks.map((l) => ({ land: mixRgb(base, rgbOf(l.color), 0.26), shade: l.shade }));
+  const pcb = rgbOf('#0f3a30'), pcbEdge = rgbOf('#1a5040'), trace = rgbOf('#245a44'), pad = rgbOf('#a88a44');
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
     const n = j * cols + i, o = owner[n], q = n * 4;
     if (o === -1) {
@@ -1317,6 +1462,16 @@ export function buildTerrainLayer(terrain: Terrain, looks: { color: Color; shade
       continue;
     }
     const L = o >= 0 ? lk[o] : null;
+    if (o === -3) { // the Datacenter island: a circuit-board plateau (copper traces, solder pads)
+      const ds0 = toSea[n];
+      let c3 = ds0 === 1 ? beach : ds0 === 2 ? pcbEdge : pcb;
+      if (ds0 > 2) {
+        if (i % 8 === 0 || j % 8 === 0) c3 = trace;
+        if (i % 8 === 0 && j % 8 === 0 && rnd(i, j) < 0.5) c3 = pad;
+      }
+      D[q] = c3[0]; D[q + 1] = c3[1]; D[q + 2] = c3[2]; D[q + 3] = 255;
+      continue;
+    }
     let c = L ? L.land : islet;
     const h = rnd(i, j);
     // texture: forests and hills in patches (noise), a light meadow dither, rare glowing crystals

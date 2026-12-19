@@ -6,7 +6,7 @@ import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W
 import { I18N } from './i18n.js';
 import type { Strings } from './i18n.js';
 import type { Agent, AssetVersions, Hello, LabEvent, LabState, LinkEnd, Snapshot, SysSample } from '/lib/types.mjs';
-import type { LinkWho } from './btop.js';
+import type { LinkWho, BoardHit, BoardCountry } from './btop.js';
 import type { ThoughtUpdate } from './thoughts.js';
 import type { CityView } from '/lib/live.mjs';
 import { createHistory, pushSample, drawBtop } from './btop.js';
@@ -15,7 +15,8 @@ import * as CA from './city-art.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
-import { flagFor, stickyFocus } from '/lib/world.mjs';
+import { flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
+import { countryStatus } from '/lib/statusline.mjs';
 
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
@@ -69,26 +70,59 @@ function landmarkAct(act: string) {
 // (the lifting finger is then not a tap).
 let btopPress: { act: string; x: number; y: number; long: boolean; timer: ReturnType<typeof setTimeout> | undefined } | null = null, btopHover = '';
 const compassTip = (act: string) => (act && T.city.actTips && T.city.actTips[act as keyof Strings['city']['actTips']]) || '';
+/** The mainboard part under a pointer event (canvas px), or null. */
+function boardHitAt(e: { clientX: number; clientY: number }): BoardHit | null {
+  const r = view.getBoundingClientRect(); if (!r.width) return null;
+  const x = (e.clientX - r.left) * (view.width / r.width), y = (e.clientY - r.top) * (view.height / r.height);
+  // the headers and the PCH win over the lists panel they may sit under
+  const hits = boardHits.slice().sort((a, b) => (a.id === 'lists' ? 1 : 0) - (b.id === 'lists' ? 1 : 0));
+  return hits.find((h) => x >= h.x && y >= h.y && x <= h.x + h.w && y <= h.y + h.h) || null;
+}
+const boardKey = (h: BoardHit | null) => (h ? `board:${h.id}:${h.sid || ''}` : null);
+/** A tap on the mainboard: the PCH (or the lists) shows / hides the lists, a country header flies there. */
+function boardAct(key: string) {
+  const [, id, sid] = key.split(':');
+  if (id === 'pch' || id === 'lists') {
+    btopLists = !boardLists;
+    try { localStorage.setItem('agentlab.btopLists', btopLists ? '1' : '0'); } catch { /* private mode */ }
+  } else if (id === 'header' && sid && state.sessions[sid]) { setBtop(false); world.flyTo(sid); }
+  btopKey = '';
+}
+// the tall (phone) board scrolls: drag it or use the wheel
+let boardScroll = 0, boardMaxScroll = 0, boardDrag: { y: number; s0: number; id: number } | null = null;
+view.addEventListener('wheel', (e) => {
+  if (!btopOn) return;
+  e.preventDefault();
+  boardScroll = Math.max(0, Math.min(boardMaxScroll, boardScroll + e.deltaY * (e.deltaMode === 1 ? 33 : 1) * (window.devicePixelRatio || 1)));
+  btopKey = '';
+}, { passive: false });
 view.addEventListener('pointerdown', (e) => {
-  const act = btopOn ? world.compassAtEvent(e) : null;
+  if (btopOn) { boardDrag = { y: e.clientY, s0: boardScroll, id: e.pointerId }; try { view.setPointerCapture(e.pointerId); } catch { /* synthetic */ } }
+  const act = btopOn ? world.compassAtEvent(e) || boardKey(boardHitAt(e)) : null;
   btopPress = act ? { act, x: e.clientX, y: e.clientY, long: false, timer: undefined } : null;
   if (btopPress && e.pointerType !== 'mouse') {
     const pr = btopPress;
-    pr.timer = setTimeout(() => { if (btopPress === pr) { pr.long = true; showTip(compassTip(pr.act), pr.x, pr.y); } }, LONG_PRESS_MS);
+    pr.timer = setTimeout(() => { if (btopPress === pr && !pr.act.startsWith('board:')) { pr.long = true; showTip(compassTip(pr.act), pr.x, pr.y); } }, LONG_PRESS_MS);
   }
 });
 view.addEventListener('pointerup', (e) => {
+  if (boardDrag && boardDrag.id === e.pointerId) boardDrag = null;
   const pr = btopPress; btopPress = null;
   if (!pr) return;
   clearTimeout(pr.timer);
-  if (btopOn && !pr.long && world.compassAtEvent(e) === pr.act) landmarkAct(pr.act);
+  if (btopOn && !pr.long && pr.act.startsWith('board:')) { if (boardKey(boardHitAt(e)) === pr.act) boardAct(pr.act); }
+  else if (btopOn && !pr.long && world.compassAtEvent(e) === pr.act) landmarkAct(pr.act);
 });
-view.addEventListener('pointercancel', () => { if (btopPress) clearTimeout(btopPress.timer); btopPress = null; });
+view.addEventListener('pointercancel', () => { boardDrag = null; if (btopPress) clearTimeout(btopPress.timer); btopPress = null; });
 view.addEventListener('pointermove', (e) => {
   if (btopPress && longPress({ x: btopPress.x, y: btopPress.y, t: 0 }, { x: e.clientX, y: e.clientY, t: 0 }, { slop: TAP_SLOP }) === 'cancel') { clearTimeout(btopPress.timer); btopPress = null; }
+  if (btopOn && boardDrag && boardDrag.id === e.pointerId && Math.abs(e.clientY - boardDrag.y) > TAP_SLOP) {
+    const r = view.getBoundingClientRect(), k = r.height ? view.height / r.height : 1;
+    boardScroll = Math.max(0, Math.min(boardMaxScroll, boardDrag.s0 - (e.clientY - boardDrag.y) * k)); btopKey = '';
+  }
   if (!btopOn || e.pointerType !== 'mouse') return;
   const act = world.compassAtEvent(e) || '';
-  view.style.cursor = act ? 'pointer' : '';
+  view.style.cursor = act || boardHitAt(e) ? 'pointer' : '';
   if (act !== btopHover) { btopHover = act; if (act) showTip(compassTip(act), e.clientX, e.clientY); else hideTip(); }
 });
 view.addEventListener('pointerleave', () => { if (btopOn && btopHover) { btopHover = ''; hideTip(); } });
@@ -265,20 +299,38 @@ function frame(ts: number) {
   requestAnimationFrame(frame);
 }
 
-// The monitor only changes with a new sample (about once a second): redraw it then, on a
-// resize / focus change, and once a second for names and phases; the canvas keeps the picture.
+// The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.
 let btopKey = '', btopAt = -1e9;
+let btopLists: boolean | null = (() => { try { const v = localStorage.getItem('agentlab.btopLists'); return v === null ? null : v === '1'; } catch { return null; } })();
+let boardHits: BoardHit[] = [], boardLists = false;
+/** Every country as the mainboard shows it (one expansion header each), in world order. */
+function boardCountries(): BoardCountry[] {
+  const nowMs = now();
+  return worldCountries(state, nowMs).map((c) => {
+    const st = countryStatus(state.sessions[c.sid], nowMs, IDLE_AFTER);
+    return { sid: c.sid, name: c.name, color: c.color, working: c.sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping: c.sleeping };
+  });
+}
+let boardList: BoardCountry[] = [], boardListAt = -1e9;
 function drawBtopView() {
   const dpr = window.devicePixelRatio || 1;
   const key = `${sysHist.at}|${view.width}x${view.height}|${dpr}|${focusId()}|${frameGroups.length}`;
   const nowP = performance.now();
-  if (key === btopKey && nowP - btopAt < 1000) return;
+  if (key === btopKey && nowP - btopAt < 33) return;
   btopKey = key; btopAt = nowP;
+  if (nowP - boardListAt > 500) { boardList = boardCountries(); boardListAt = nowP; }
   vctx.clearRect(0, 0, view.width, view.height);
-  // the holo-compass sits top left: btop starts below it, so its first panel title stays visible
+  // the holo-compass sits top left: the board starts below it
   const top = Math.min(Math.round(view.height * 0.3), world.compassBottom() + Math.round(4 * dpr));
-  vctx.fillStyle = '#04060c'; vctx.fillRect(0, 0, view.width, top); // btop's own background
-  drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr });
+  vctx.fillStyle = '#04060c'; vctx.fillRect(0, 0, view.width, top);
+  // the title strip beside the compass (the ✕ is at the top right)
+  vctx.font = `800 ${Math.round(13 * dpr)}px Consolas, "DejaVu Sans Mono", monospace`; vctx.textBaseline = 'middle'; vctx.textAlign = 'left';
+  vctx.fillStyle = '#3ef0ff';
+  const tx = world.compassRight() + 12 * dpr, room = view.width - tx - 60 * dpr;
+  const title = vctx.measureText(T.city.dc.title).width <= room ? T.city.dc.title : T.city.dc.name;
+  if (vctx.measureText(title).width <= room) vctx.fillText(title, tx, top / 2);
+  const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll });
+  boardHits = res.hits; boardLists = res.lists; boardMaxScroll = res.maxScroll; boardScroll = Math.min(boardScroll, boardMaxScroll);
   world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
 
@@ -337,6 +389,8 @@ function setBtop(on: boolean) {
   const x = $('btop-close');
   x.hidden = !on; x.setAttribute('aria-label', T.city.dc.close); x.title = T.city.dc.close;
   world.setActive(!on); // the world toolbar / card / gestures step aside for btop
+  if (on) view.style.touchAction = 'none'; // the board takes the drag (it scrolls on a phone)
+  boardScroll = 0;
   $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
   if (phoneMQ.matches) resize(); // portrait phone: btop takes the full height above the sheet
   try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
@@ -855,4 +909,4 @@ try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch 
 resize();
 connect();
 requestAnimationFrame(frame);
-(window as unknown as { __agentLab: object }).__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid: string, aid: string) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid: string) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; } };
+(window as unknown as { __agentLab: object }).__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid: string, aid: string) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid: string) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll }; } };

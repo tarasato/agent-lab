@@ -22,7 +22,15 @@ export interface Country {
   homeRepo: string;
 }
 /** What buildWorld() needs of a city: its size and (optionally) its land. */
-export interface CityShape { w: number; h: number; land?: Rect }
+export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id: string; base: Point; h?: number }[] }
+/**
+ * The one shared Datacenter: its own island in the sea, packed with the countries (the middle of
+ * the list, so it lands near the centre of the map). `land` = where its coast may reach (world px),
+ * `core` = the spire every country's ley-line ends at.
+ */
+export interface DcSite { x: number; y: number; w: number; h: number; land: Rect; core: Point }
+/** A country's ley-line to the Datacenter (dcLinks): uplink mast → lifted arc → a port on the DC ring. */
+export interface DcLink { sid: string; from: Point; ctrl: Point; to: Point; angle: number }
 /** A country placed on the world map (buildWorld). */
 export type WorldCountry<C = Country, K extends CityShape = City> = C & { city: K; x: number; y: number; w: number; h: number; harbour: Point };
 /** buildWorld() result. */
@@ -31,14 +39,19 @@ export interface World<C = Country, K extends CityShape = City> {
   h: number;
   countries: WorldCountry<C, K>[];
   bySid: Record<string, WorldCountry<C, K>>;
+  /** The shared Datacenter island (null in an empty world). */
+  dc: DcSite | null;
   signature: string;
 }
-/** buildTerrain() result: owner[j * cols + i] = country index, SEA_CELL or ISLET_CELL. */
+/** buildTerrain() result: owner[j * cols + i] = country index, SEA_CELL, ISLET_CELL or DC_CELL. */
 export interface Terrain { cell: number; cols: number; rows: number; owner: Int16Array }
 
 export const SLEEP_MS = 10 * 60 * 1000;   // no activity this long (and nobody working) = asleep
 export const SEA = 144;                     // between two cities (and around the world): their land + the sea
 export const WORLD_ASPECT = 16 / 9;
+export const DC_W = 640, DC_H = 448;        // the Datacenter island's lot (its coast stays inside)
+export const DC_INSET = 64;                 // lot edge → the island's inner land
+export const DC_RING = 170;                 // radius of the port ring around the DC spire (world px)
 export const COUNTRY_COLORS = [...PHASE_COLORS, '#ff7a45', '#3d8bff', '#e8e2c8']; // + coral, azure, parchment
 export const FLAG_PATTERNS: FlagPattern[] = ['h', 'v', 'd']; // 3 bands: horizontal, vertical, diagonal
 export const RUNES = ['ᚠ', 'ᚢ', 'ᚦ', 'ᚨ', 'ᚱ', 'ᚲ', 'ᚷ', 'ᚹ', 'ᚺ', 'ᚾ', 'ᛁ', 'ᛃ', 'ᛇ', 'ᛈ', 'ᛉ', 'ᛊ', 'ᛏ', 'ᛒ', 'ᛖ', 'ᛗ', 'ᛚ', 'ᛜ', 'ᛞ', 'ᛟ'];
@@ -157,7 +170,28 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
-  const packed = shelfPack(cs.map((c) => ({ w: c.city.w, h: c.city.h })), { sea, aspect });
+  // the Datacenter is one more lot, in the middle of the list (near the centre of the map)
+  const sizes = cs.map((c) => ({ w: c.city.w, h: c.city.h }));
+  let at = -1;
+  let packed = shelfPack(sizes, { sea, aspect });
+  if (cs.length) {
+    // every slot in the order is tried: the one that puts the Datacenter nearest the middle of a
+    // well-shaped map wins (ties: the earlier slot), so it sits among the countries, not at an edge
+    let best = Infinity;
+    for (let i = 0; i <= cs.length; i++) {
+      const sz = sizes.slice(); sz.splice(i, 0, { w: DC_W, h: DC_H });
+      const pk = shelfPack(sz, { sea, aspect });
+      const p = pk.pos[i];
+      const off = Math.hypot((p.x + DC_W / 2 - pk.w / 2) / pk.w, (p.y + DC_H / 2 - pk.h / 2) / pk.h);
+      const score = Math.abs(Math.log(pk.w / pk.h / aspect)) + off + (i === dcSlot(cs.length) ? 0 : 1e-6);
+      if (score < best - 1e-9) { best = score; at = i; packed = pk; }
+    }
+  }
+  let dc: DcSite | null = null;
+  if (at >= 0) {
+    const p = packed.pos.splice(at, 1)[0];
+    dc = { x: p.x, y: p.y, w: DC_W, h: DC_H, land: { x: p.x + DC_INSET, y: p.y + DC_INSET, w: DC_W - 2 * DC_INSET, h: DC_H - 2 * DC_INSET }, core: { x: p.x + DC_W / 2, y: p.y + DC_H / 2 } };
+  }
   const bySid: Record<string, WorldCountry<C, K>> = {};
   cs.forEach((c, i) => {
     c.x = packed.pos[i].x; c.y = packed.pos[i].y; c.w = c.city.w; c.h = c.city.h;
@@ -165,7 +199,35 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
     c.harbour = { x: c.x + land.x + land.w / 2, y: c.y + land.y + land.h };
     bySid[c.sid] = c;
   });
-  return { w: packed.w, h: packed.h, countries: cs, bySid, signature: worldSignature(list) };
+  return { w: packed.w, h: packed.h, countries: cs, bySid, dc, signature: worldSignature(list) };
+}
+
+/** Where the Datacenter goes in the packing order of n countries: the middle (after the first half). */
+export const dcSlot = (n: number): number => Math.ceil(n / 2);
+
+/**
+ * Every country's ley-line to the Datacenter: from the top of its uplink mast (the harbour when the
+ * city has no uplink) in a lifted arc to a port on the ring around the DC spire, the port facing
+ * the country. Pure: the browser draws it, tests check it.
+ */
+export function dcLinks(world: { dc: DcSite | null; countries: { sid: string; x: number; y: number; harbour?: Point; city: CityShape }[] }): DcLink[] {
+  const dc = world.dc;
+  if (!dc) return [];
+  return world.countries.map((c) => {
+    const up = c.city.landmarks && c.city.landmarks.find((m) => m.id === 'uplink');
+    const from = up ? { x: c.x + up.base.x, y: c.y + up.base.y - (up.h || 40) + 4 } : (c.harbour || { x: c.x + c.city.w / 2, y: c.y + c.city.h });
+    const angle = Math.atan2(from.y - dc.core.y, from.x - dc.core.x);
+    const to = { x: dc.core.x + Math.cos(angle) * DC_RING, y: dc.core.y + Math.sin(angle) * DC_RING * 0.6 };
+    const dist = Math.hypot(to.x - from.x, to.y - from.y);
+    const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - Math.min(260, 40 + dist * 0.22) };
+    return { sid: c.sid, from, ctrl, to, angle };
+  });
+}
+
+/** Point at t (0..1) on a quadratic bezier a → ctrl → b. */
+export function bezierAt(a: Point, ctrl: Point, b: Point, t: number): Point {
+  const u = 1 - t;
+  return { x: u * u * a.x + 2 * u * t * ctrl.x + t * t * b.x, y: u * u * a.y + 2 * u * t * ctrl.y + t * t * b.y };
 }
 
 /** Local (country) → world coordinates. */
@@ -198,7 +260,7 @@ export function stickyFocus(state: Pick<LabState, 'sessions'> | null | undefined
 export const TERRAIN_CELL = 4;            // world px per terrain cell (the finest)
 export const TERRAIN_CELLS_MAX = 260000;  // a bigger world uses coarser cells
 export const COAST_MIN = 36, COAST_MAX = 128;
-export const SEA_CELL = -1, ISLET_CELL = -2;
+export const SEA_CELL = -1, ISLET_CELL = -2, DC_CELL = -3;
 
 function lattice(seed: number, ix: number, iy: number): number {
   let h = (Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ seed) >>> 0;
@@ -226,7 +288,7 @@ export function coastReach(seed: number, x: number, y: number): number {
  * Returns {cell, cols, rows, owner}.
  */
 export function buildTerrain(
-  world: { w: number; h: number; countries?: { x: number; y: number; w: number; h: number; key?: string; sid: string; city?: CityShape }[] },
+  world: { w: number; h: number; dc?: DcSite | null; countries?: { x: number; y: number; w: number; h: number; key?: string; sid: string; city?: CityShape }[] },
   { cellMin = TERRAIN_CELL, maxCells = TERRAIN_CELLS_MAX }: { cellMin?: number; maxCells?: number } = {},
 ): Terrain {
   const W0 = Math.max(1, world.w), H0 = Math.max(1, world.h);
@@ -255,6 +317,24 @@ export function buildTerrain(
       }
     }
   });
+  // the Datacenter island: its own small coast around its inner land, always inside its lot
+  const dc = world.dc;
+  if (dc) {
+    const L = dc.land, seed = hash('coast:datacenter');
+    const i0 = Math.max(0, Math.floor(dc.x / cell)), i1 = Math.min(cols - 1, Math.floor((dc.x + dc.w) / cell));
+    const j0 = Math.max(0, Math.floor(dc.y / cell)), j1 = Math.min(rows - 1, Math.floor((dc.y + dc.h) / cell));
+    for (let j = j0; j <= j1; j++) {
+      const y = (j + 0.5) * cell;
+      const dy = y < L.y ? L.y - y : y > L.y + L.h ? y - L.y - L.h : 0;
+      for (let i = i0; i <= i1; i++) {
+        const x = (i + 0.5) * cell;
+        const dx = x < L.x ? L.x - x : x > L.x + L.w ? x - L.x - L.w : 0;
+        const d = dx || dy ? Math.hypot(dx, dy) : 0;
+        const reach = 18 + (DC_INSET - 26) * Math.min(1, Math.max(0, (fbm(seed, x / 60, y / 60) - 0.2) / 0.6));
+        if (d <= reach) owner[j * cols + i] = DC_CELL;
+      }
+    }
+  }
   // wild islets in the open sea (well clear of every coast)
   const iseed = hash('islets:' + (world.countries || []).length);
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
@@ -262,8 +342,8 @@ export function buildTerrain(
     if (owner[n] !== SEA_CELL) continue;
     const x = (i + 0.5) * cell, y = (j + 0.5) * cell;
     if (fbm(iseed, x / 70, y / 70) < 0.82) continue;
-    let clear = true;
-    for (const c of world.countries || []) {
+    let clear = !(dc && x > dc.x - 24 && x < dc.x + dc.w + 24 && y > dc.y - 24 && y < dc.y + dc.h + 24);
+    if (clear) for (const c of world.countries || []) {
       if (x > c.x - 24 && x < c.x + c.w + 24 && y > c.y - 24 && y < c.y + c.h + 24) { clear = false; break; }
     }
     if (clear) owner[n] = ISLET_CELL;
