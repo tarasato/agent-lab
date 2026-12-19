@@ -6,6 +6,7 @@
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
 import { btopPlan } from '/lib/touch.mjs';
+import { boardLayout, along } from '/lib/board.mjs';
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
 /** Rolling history of samples for the graphs. */
 export function createHistory() {
@@ -40,72 +41,11 @@ function mix(a, b, k) {
     return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
 }
 const HEAT = Array.from({ length: 101 }, (_, v) => (v < 50 ? mix('#4fd16a', '#ffd23f', v / 50) : mix('#ffd23f', '#ff4d5e', (v - 50) / 50)));
-const PCB = '#0b2a26', PCB_D = '#082019', PCB_L = '#11362f', SILK = '#d8f3e8', SILK_D = '#7fb8a4', COPPER = '#b8863b', GOLD = '#e0b85a';
+const ALL = { st: true, dy: true, lite: false, show: () => true };
+const PCB = '#0b2a26', PCB_L = '#11362f', SILK = '#d8f3e8', SILK_D = '#7fb8a4', COPPER = '#b8863b', GOLD = '#e0b85a';
 const MAGIC = '#9b7bff', CYAN = '#3ef0ff';
 /** bytes / s → 0..1 busy level on a log scale (1 KB/s … 100 MB/s). */
 const busy = (bps) => Math.max(0, Math.min(1, Math.log10(Math.max(1, bps) / 1024) / 5));
-/** Board layout in board units (landscape 1200 wide, portrait 640 wide), grown for the headers. */
-function boardLayout(portrait, nHeaders) {
-    const n = Math.max(1, nHeaders);
-    if (!portrait) {
-        const perRow = Math.min(6, n), rows = Math.ceil(n / perRow);
-        const hy = 664, hh = 46, BH = hy + rows * (hh + 12) + 14;
-        const io = { x: 20, y: 70, w: 70, h: 250 }, nic = { x: 116, y: 86, w: 96, h: 96 };
-        const vrm = { x: 260, y: 58, w: 360, h: 50 }, cpu = { x: 260, y: 130, w: 360, h: 360 };
-        const dimms = [0, 1, 2, 3].map((i) => ({ x: 668 + i * 52, y: 76, w: 34, h: 414 })), swap = { x: 890, y: 186, w: 30, h: 304 };
-        const pch = { x: 972, y: 96, w: 176, h: 150 }, m2 = { x: 952, y: 432, w: 222, h: 56 }, cmos = { x: 1000, y: 330, r: 38 }, info = { x: 1050, y: 296, w: 108, h: 100 };
-        const pcie = { x: 200, y: 520, w: 720, h: 118 };
-        const hw = (1160 - 40 - (perRow - 1) * 14) / perRow;
-        const headers = Array.from({ length: nHeaders }, (_, i) => ({ x: 40 + (i % perRow) * (hw + 14), y: hy + Math.floor(i / perRow) * (hh + 12), w: hw, h: hh }));
-        const traces = [];
-        for (let k = 0; k < 4; k++)
-            traces.push({ kind: 'mem', lanes: 3, pts: [{ x: 620, y: 170 + k * 80 }, { x: 640, y: 170 + k * 80 }, { x: 650 + k * 4, y: 150 + k * 80 }, { x: 668 + k * 52, y: 150 + k * 80 }] });
-        traces.push({ kind: 'mem', lanes: 2, pts: [{ x: 620, y: 470 }, { x: 905, y: 470 }] });
-        traces.push({ kind: 'gpu', lanes: 4, pts: [{ x: 440, y: 490 }, { x: 440, y: 520 }] });
-        traces.push({ kind: 'cpu', lanes: 3, pts: [{ x: 600, y: 150 }, { x: 640, y: 112 }, { x: 940, y: 112 }, { x: 972, y: 140 }] });
-        traces.push({ kind: 'disk', lanes: 3, pts: [{ x: 1120, y: 246 }, { x: 1120, y: 276 }, { x: 1166, y: 276 }, { x: 1166, y: 432 }] });
-        traces.push({ kind: 'net', lanes: 2, pts: [{ x: 1060, y: 96 }, { x: 1060, y: 40 }, { x: 164, y: 40 }, { x: 164, y: 86 }] });
-        traces.push({ kind: 'net', lanes: 2, pts: [{ x: 116, y: 134 }, { x: 90, y: 134 }] });
-        headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 1148, y: 220 }, { x: 1186, y: 258 }, { x: 1186, y: 648 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: 648 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: h.y }] }));
-        return { BW: 1200, BH, portrait, title: { x: 24, y: 26 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, cmos, info, headers, traces };
-    }
-    // portrait (a phone): a narrow board, 420 units wide, so its silkscreen stays readable; one
-    // header per row; taller than the screen when there are many countries (it scrolls)
-    const hy = 744, hh = 44, BH = hy + n * (hh + 10) + 16;
-    const io = { x: 12, y: 40, w: 60, h: 112 }, nic = { x: 88, y: 50, w: 70, h: 70 };
-    const pch = { x: 272, y: 40, w: 134, h: 112 };
-    const vrm = { x: 14, y: 182, w: 250, h: 40 }, cpu = { x: 14, y: 236, w: 250, h: 262 };
-    const dimms = [0, 1, 2, 3].map((i) => ({ x: 282 + i * 28, y: 196, w: 22, h: 302 })), swap = { x: 398, y: 290, w: 12, h: 208 };
-    const pcie = { x: 14, y: 540, w: 392, h: 92 };
-    const m2 = { x: 14, y: 664, w: 220, h: 50 }, cmos = { x: 266, y: 690, r: 24 }, info = { x: 298, y: 652, w: 112, h: 80 };
-    const headers = Array.from({ length: nHeaders }, (_, i) => ({ x: 14, y: hy + i * (hh + 10), w: 392, h: hh }));
-    const traces = [];
-    for (let k = 0; k < 4; k++)
-        traces.push({ kind: 'mem', lanes: 2, pts: [{ x: 264, y: 270 + k * 60 }, { x: 272, y: 270 + k * 60 }, { x: 282 + k * 28, y: 262 + k * 60 }] });
-    traces.push({ kind: 'gpu', lanes: 4, pts: [{ x: 140, y: 498 }, { x: 140, y: 540 }] });
-    traces.push({ kind: 'cpu', lanes: 2, pts: [{ x: 250, y: 236 }, { x: 268, y: 162 }, { x: 330, y: 162 }, { x: 330, y: 152 }] });
-    traces.push({ kind: 'disk', lanes: 2, pts: [{ x: 406, y: 120 }, { x: 414, y: 128 }, { x: 414, y: 648 }, { x: 124, y: 648 }, { x: 124, y: 664 }] });
-    traces.push({ kind: 'net', lanes: 2, pts: [{ x: 272, y: 132 }, { x: 123, y: 132 }, { x: 123, y: 120 }] });
-    traces.push({ kind: 'net', lanes: 2, pts: [{ x: 88, y: 86 }, { x: 72, y: 86 }] });
-    headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 406, y: 100 }, { x: 416, y: 110 }, { x: 416, y: h.y + h.h / 2 }, { x: h.x + h.w, y: h.y + h.h / 2 }] }));
-    return { BW: 420, BH, portrait, title: { x: 14, y: 20 }, io, nic, pch, vrm, cpu, dimms, swap, pcie, m2, cmos, info, headers, traces };
-}
-/** Point at fraction k (0..1) along a polyline. */
-function along(pts, k) {
-    let total = 0;
-    for (let i = 1; i < pts.length; i++)
-        total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    let d = Math.max(0, Math.min(1, k)) * total;
-    for (let i = 1; i < pts.length; i++) {
-        const L = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-        if (d <= L || i === pts.length - 1) {
-            const f = L ? Math.min(1, d / L) : 0;
-            return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f };
-        }
-        d -= L;
-    }
-    return pts[pts.length - 1];
-}
 /**
  * Draw the Datacenter view (B) into screen box {x, y, w, h}: this machine as a giant motherboard
  * seen from above, blended sci-fi + magic. CPU socket (one die per core, lit by its load), VRM
@@ -114,7 +54,8 @@ function along(pts, k) {
  * PCH (tap = the agents + process lists), and one expansion header per country (session) in its
  * colour: a pin per working agent. Copper traces pulse with the real numbers. Wide screens show
  * the lists beside the board; narrow ones reflow it to a tall board and open the lists on the PCH.
- * Only the numbers of the btop sample and the lab state (never command lines).
+ * Only the numbers of the btop sample and the lab state (never command lines). The same board is
+ * drawn on the Datacenter island of the world (renderBoardAt).
  */
 export function drawBtop(c, box, h, info) {
     const dpr = info.dpr || 1, t = info.t ?? performance.now() / 1000;
@@ -123,7 +64,6 @@ export function drawBtop(c, box, h, info) {
     c.fillStyle = BG;
     c.fillRect(box.x, box.y, box.w, box.h);
     const d = h.last;
-    const agentRows = d ? agentSummary(d, info) : [];
     const countries = info.countries || [];
     // lists beside the board on a wide screen (unless hidden), over it on a narrow one (when asked)
     const wideCss = box.w / dpr >= 1000 && box.w > box.h * 1.25;
@@ -151,7 +91,7 @@ export function drawBtop(c, box, h, info) {
     c.clip();
     c.translate(ox, oy);
     c.scale(s, s);
-    drawBoard(c, L, d, h, countries, t, font, info);
+    drawBoard(c, L, d, countries, t, font, info, ALL);
     c.restore();
     if (maxScroll > 0) { // a scroll thumb on the right edge
         const th = Math.max(20 * dpr, (bb.h * bb.h) / (L.BH * s + 2 * pad));
@@ -169,32 +109,9 @@ export function drawBtop(c, box, h, info) {
         const lb = side ? { x: box.x + box.w - listW, y: box.y, w: listW, h: box.h }
             : portrait ? { x: box.x, y: box.y + Math.round(box.h * 0.38), w: box.w, h: box.h - Math.round(box.h * 0.38) }
                 : { x: box.x + Math.round(box.w * 0.45), y: box.y, w: box.w - Math.round(box.w * 0.45), h: box.h };
-        c.fillStyle = BG;
-        c.fillRect(lb.x, lb.y, lb.w, lb.h);
-        c.fillStyle = hexA(MAGIC, 0.6);
-        c.fillRect(lb.x, lb.y, Math.max(1, dpr), lb.h);
-        const plan = btopPlan(lb.w, lb.h, dpr, agentRows.length > 0);
-        const fs = Math.max(Math.round(9 * dpr), Math.min(plan.fs, Math.round(13 * dpr)));
-        const mono = (w = 500) => `${w} ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Menlo", monospace`;
-        c.font = mono();
-        c.textBaseline = 'middle';
-        c.textAlign = 'left';
-        const cw = c.measureText('0').width, lh = Math.round(fs * 1.3);
-        const pen = { c, fs, cw, lh, mono, dpr };
-        const p2 = Math.round(fs * 0.8);
-        const X = lb.x + p2, Y = lb.y + p2 + (side ? 0 : lh), W = lb.w - 2 * p2, H = lb.h - 2 * p2 - (side ? 0 : lh);
-        if (!side) {
-            c.fillStyle = DIM;
-            c.fillText(cut(info.listsHint || 'tap the PCH to hide', Math.floor(W / cw)), X, lb.y + p2 + lh * 0.4);
+        drawBoardLists(c, lb, h, info, side ? null : (info.listsHint || 'tap the PCH to hide'));
+        if (!side)
             hits.push({ id: 'lists', ...lb });
-        }
-        if (agentRows.length) {
-            const ah = Math.min(Math.round(H * 0.42), lh * (agentRows.length + 2));
-            drawAgents(pen, X, Y + lh * 0.6, W, ah - lh * 0.6, agentRows);
-            drawProcs(pen, X, Y + ah + lh * 0.6, W, H - ah - lh * 0.6, d, info);
-        }
-        else
-            drawProcs(pen, X, Y + lh * 0.6, W, H - lh * 0.6, d, info);
     }
     c.restore();
     // parts under the lists overlay are not tappable (a tap there hides the lists)
@@ -202,7 +119,144 @@ export function drawBtop(c, box, h, info) {
     const shown = ov ? hits.filter((x) => x.id === 'lists' || x.x + x.w <= ov.x || x.y + x.h <= ov.y || x.x >= ov.x + ov.w || x.y >= ov.y + ov.h) : hits;
     return { hits: shown, lists: listsOn, side, maxScroll };
 }
-function drawBoard(c, L, d, hist, countries, t, font, info) {
+/**
+ * The agents + process lists (btop style) in screen box lb: the full-screen view puts them beside
+ * or over the board, the world opens them in a small panel when the PCH is tapped. `hint` = a dim
+ * first line (how to hide them), or null.
+ */
+export function drawBoardLists(c, lb, h, info, hint) {
+    const d = h.last;
+    if (!d)
+        return;
+    const dpr = info.dpr || 1;
+    const agentRows = agentSummary(d, info);
+    c.save();
+    c.fillStyle = BG;
+    c.fillRect(lb.x, lb.y, lb.w, lb.h);
+    c.fillStyle = hexA(MAGIC, 0.6);
+    c.fillRect(lb.x, lb.y, Math.max(1, dpr), lb.h);
+    const plan = btopPlan(lb.w, lb.h, dpr, agentRows.length > 0);
+    const fs = Math.max(Math.round(9 * dpr), Math.min(plan.fs, Math.round(13 * dpr)));
+    const mono = (w = 500) => `${w} ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Menlo", monospace`;
+    c.font = mono();
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    const cw = c.measureText('0').width, lh = Math.round(fs * 1.3);
+    const pen = { c, fs, cw, lh, mono, dpr };
+    const p2 = Math.round(fs * 0.8);
+    const top = hint == null ? 0 : lh;
+    const X = lb.x + p2, Y = lb.y + p2 + top, W = lb.w - 2 * p2, H = lb.h - 2 * p2 - top;
+    if (hint != null) {
+        c.fillStyle = DIM;
+        c.fillText(cut(hint, Math.floor(W / cw)), X, lb.y + p2 + lh * 0.4);
+    }
+    if (agentRows.length) {
+        const ah = Math.min(Math.round(H * 0.42), lh * (agentRows.length + 2));
+        drawAgents(pen, X, Y + lh * 0.6, W, ah - lh * 0.6, agentRows);
+        drawProcs(pen, X, Y + ah + lh * 0.6, W, H - ah - lh * 0.6, d, info);
+    }
+    else
+        drawProcs(pen, X, Y + lh * 0.6, W, H - lh * 0.6, d, info);
+    c.restore();
+}
+export const createBoardCache = () => ({ cv: null, key: '', builds: 0 });
+const CACHE_MAX_PX = 2400; // the cached static layer is at most this wide; closer than that it is drawn directly
+/**
+ * The landscape mainboard drawn anywhere at board unit (u, v) → canvas (x + u * s, y + v * s): the
+ * Datacenter island of the world draws it crisp in display px. The static layer comes from a cached
+ * bitmap (rebuilt when the layout, the countries' colours / names or the zoom step change) and only
+ * the dynamic parts are drawn every frame. Text smaller than minPx is left out (level of detail:
+ * zoomed out the board is its parts and lights, zoomed in every number is there). `opts.full`
+ * labels the "full view" plate (top right); `opts.hot` outlines a part (boardParts id).
+ */
+export function renderBoardAt(c, at, L, h, info, opts = {}) {
+    const t = info.t ?? performance.now() / 1000, dpr = info.dpr || 1;
+    const countries = info.countries || [];
+    const minPx = opts.minPx ?? 6 * dpr;
+    const font = (u, w = 700) => `${w} ${u}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    const lite = !!opts.lite;
+    const cache = opts.cache;
+    c.save();
+    if (cache && L.BW * at.s <= CACHE_MAX_PX) {
+        // the zoom step: a power of two at or above the drawn scale (never blurry), capped by the width
+        const sc = Math.min(CACHE_MAX_PX / L.BW, Math.pow(2, Math.ceil(Math.log2(Math.max(1 / 16, at.s)))));
+        const key = `${L.BW}x${L.BH}|${sc}|${info.title || ''}|${opts.full || ''}|` + countries.map((k) => k.color + (k.sleeping ? 'z' : '')).join(',');
+        if (!cache.cv || cache.key !== key) {
+            const w = Math.ceil(L.BW * sc), hh = Math.ceil(L.BH * sc);
+            const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, hh) : Object.assign(document.createElement('canvas'), { width: w, height: hh });
+            const g = cv.getContext('2d');
+            g.scale(sc, sc);
+            drawBoard(g, L, h.last, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * sc >= minPx }, opts.full);
+            cache.cv = cv;
+            cache.key = key;
+            cache.builds++;
+        }
+        c.drawImage(cache.cv, at.x, at.y, L.BW * at.s, L.BH * at.s);
+        c.translate(at.x, at.y);
+        c.scale(at.s, at.s);
+    }
+    else {
+        c.translate(at.x, at.y);
+        c.scale(at.s, at.s);
+        drawBoard(c, L, h.last, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * at.s >= minPx }, opts.full);
+    }
+    drawBoard(c, L, h.last, countries, t, font, info, { st: false, dy: true, lite, show: (u) => u * at.s >= minPx }, opts.full);
+    if (opts.hot) {
+        const part = boardParts(L, countries).find((p) => (p.id === 'header' ? 'header:' + p.sid : p.id) === opts.hot);
+        if (part) {
+            c.strokeStyle = '#ffffff';
+            c.lineWidth = Math.max(2, 2 * dpr / at.s);
+            c.strokeRect(part.x - 4, part.y - 4, part.w + 8, part.h + 8);
+        }
+    }
+    c.restore();
+}
+/** The board's tappable parts, the topmost first (headers, the PCH and the full-view plate before the rest). */
+export function boardParts(L, countries) {
+    const out = [];
+    if (L.full.w)
+        out.push({ id: 'full', ...L.full });
+    L.headers.forEach((r, i) => { if (countries[i])
+        out.push({ id: 'header', sid: countries[i].sid, ...r }); });
+    const d0 = L.dimms[0], dl = L.dimms[L.dimms.length - 1];
+    out.push({ id: 'pch', ...L.pch }, { id: 'vrm', ...L.vrm }, { id: 'cpu', ...L.cpu }, { id: 'ram', x: d0.x - 4, y: d0.y - 6, w: dl.x + dl.w + 4 - (d0.x - 4), h: d0.h + 12 }, { id: 'swap', ...L.swap }, { id: 'gpu', ...L.pcie }, { id: 'm2', ...L.m2 }, { id: 'nic', x: L.io.x, y: L.io.y, w: L.nic.x + L.nic.w - L.io.x, h: L.io.h }, { id: 'sys', x: L.cmos.x - L.cmos.r, y: Math.min(L.cmos.y - L.cmos.r, L.info.y), w: L.info.x + L.info.w - (L.cmos.x - L.cmos.r), h: Math.max(L.cmos.r * 2, L.info.h) });
+    return out;
+}
+/** What a part of the board stands for, with its live numbers (tooltip / long-press). Only the sample's numbers. */
+export function boardPartTip(id, d, k) {
+    if (id === 'header')
+        return k ? `${k.name} — ${k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`}` : '';
+    if (id === 'full')
+        return 'Datacenter full view (B)';
+    if (!d)
+        return 'waiting for the first sample…';
+    const mem = d.mem || {};
+    if (id === 'cpu')
+        return `CPU · ${(d.cpu && d.cpu.cores && d.cpu.cores.length) || d.cores || '?'} cores · ${((d.cpu && d.cpu.total) || 0).toFixed(0)}%${d.load ? ` · load ${d.load.map((x) => x.toFixed(2)).join(' ')}` : ''}`;
+    if (id === 'vrm')
+        return `VRM · power phases lit with total CPU (${((d.cpu && d.cpu.total) || 0).toFixed(0)}%)`;
+    if (id === 'ram')
+        return mem.total ? `RAM · ${fmtBytes(mem.used || 0)} / ${fmtBytes(mem.total)} (${(((mem.used || 0) / mem.total) * 100).toFixed(0)}%)` : 'RAM · n/a';
+    if (id === 'swap')
+        return mem.swapTotal ? `Swap · ${fmtBytes(mem.swapUsed || 0)} / ${fmtBytes(mem.swapTotal)}` : 'Swap · none';
+    if (id === 'gpu') {
+        const g = d.gpu && d.gpu[0];
+        return g ? `GPU · ${g.name || 'GPU'} · ${g.busy == null ? '—' : g.busy.toFixed(0) + '%'}${g.vramTotal ? ` · VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : ''}` : 'PCIe x16 · no GPU reported';
+    }
+    if (id === 'm2')
+        return d.disk ? `M.2 NVMe · read ${fmtBytes(d.disk.read)}/s · write ${fmtBytes(d.disk.write)}/s` : 'M.2 NVMe · disk n/a';
+    if (id === 'nic')
+        return d.net ? `NIC · ▲ ${fmtBytes(d.net.tx)}/s · ▼ ${fmtBytes(d.net.rx)}/s` : 'NIC · net n/a';
+    if (id === 'sys')
+        return [fmtUp(d.uptime), d.nproc ? `${d.nproc} processes` : ''].filter(Boolean).join(' · ') || 'CMOS';
+    if (id === 'pch') {
+        const crew = (d.procs || []).filter((p) => p.link).length;
+        return `PCH · ${crew} crew processes · tap for the process list`;
+    }
+    return '';
+}
+function drawBoard(c, L, d, countries, t, font, info, P, fullLabel) {
+    const ST = P.st, DY = P.dy, lite = P.lite;
     const on = !!d;
     const cpu = on ? Math.max(0, Math.min(100, (d.cpu && d.cpu.total) || 0)) : 0;
     const cores = on ? (d.cpu && d.cpu.cores) || [] : [];
@@ -212,55 +266,75 @@ function drawBoard(c, L, d, hist, countries, t, font, info) {
     const rx = net ? busy(net.rx) : 0, tx = net ? busy(net.tx) : 0, rd = disk ? busy(disk.read) : 0, wr = disk ? busy(disk.write) : 0;
     const gpu = on && d.gpu && d.gpu[0] ? d.gpu[0] : null;
     const R = (x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x, y, w, h); };
-    const text = (s0, x, y, u, col, align = 'left', w = 700) => { c.font = font(u, w); c.fillStyle = col; c.textAlign = align; c.textBaseline = 'middle'; c.fillText(s0, x, y); };
-    const glowAt = (x, y, rad, col, a) => { const g = c.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, hexA(col, a)); g.addColorStop(1, hexA(col, 0)); c.fillStyle = g; c.fillRect(x - rad, y - rad, rad * 2, rad * 2); };
+    const text = (s0, x, y, u, col, align = 'left', w = 700) => { if (!s0 || !P.show(u))
+        return; c.font = font(u, w); c.fillStyle = col; c.textAlign = align; c.textBaseline = 'middle'; c.fillText(s0, x, y); };
+    const glowAt = (x, y, rad, col, a) => { if (lite)
+        return; const g = c.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, hexA(col, a)); g.addColorStop(1, hexA(col, 0)); c.fillStyle = g; c.fillRect(x - rad, y - rad, rad * 2, rad * 2); };
     // the PCB: solder mask, a faint grid, mounting holes with rune rings (the magic half)
-    R(0, 0, L.BW, L.BH, PCB);
-    c.fillStyle = PCB_L;
-    for (let x = 0; x < L.BW; x += 20)
-        c.fillRect(x, 0, 1, L.BH);
-    for (let y = 0; y < L.BH; y += 20)
-        c.fillRect(0, y, L.BW, 1);
-    c.strokeStyle = hexA(MAGIC, 0.45);
-    c.lineWidth = 2;
-    c.strokeRect(3, 3, L.BW - 6, L.BH - 6);
-    for (const [hx, hy] of [[16, 16], [L.BW - 16, 16], [16, L.BH - 16], [L.BW - 16, L.BH - 16]]) {
-        c.fillStyle = GOLD;
-        c.beginPath();
-        c.arc(hx, hy, 9, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = '#04060c';
-        c.beginPath();
-        c.arc(hx, hy, 5, 0, Math.PI * 2);
-        c.fill();
-        c.strokeStyle = hexA(MAGIC, 0.5 + 0.3 * Math.sin(t * 2 + hx));
-        c.lineWidth = 1;
-        c.beginPath();
-        c.arc(hx, hy, 13, 0, Math.PI * 2);
-        c.stroke();
+    const holes = [[16, 16], [L.BW - 16, 16], [16, L.BH - 16], [L.BW - 16, L.BH - 16]];
+    if (ST) {
+        R(0, 0, L.BW, L.BH, PCB);
+        c.fillStyle = PCB_L;
+        for (let x = 0; x < L.BW; x += 20)
+            c.fillRect(x, 0, 1, L.BH);
+        for (let y = 0; y < L.BH; y += 20)
+            c.fillRect(0, y, L.BW, 1);
+        c.strokeStyle = hexA(MAGIC, 0.45);
+        c.lineWidth = 2;
+        c.strokeRect(3, 3, L.BW - 6, L.BH - 6);
+        for (const [hx, hy] of holes) {
+            c.fillStyle = GOLD;
+            c.beginPath();
+            c.arc(hx, hy, 9, 0, Math.PI * 2);
+            c.fill();
+            c.fillStyle = '#04060c';
+            c.beginPath();
+            c.arc(hx, hy, 5, 0, Math.PI * 2);
+            c.fill();
+        }
+        text((info.title || 'Datacenter — this machine').toUpperCase(), L.title.x + 14, L.title.y, 18, SILK, 'left', 800);
+        if (fullLabel && L.full.w && P.show(13)) {
+            const f = L.full;
+            R(f.x, f.y, f.w, f.h, '#11141c');
+            c.strokeStyle = hexA(CYAN, 0.8);
+            c.lineWidth = 2;
+            c.strokeRect(f.x + 1, f.y + 1, f.w - 2, f.h - 2);
+            text('▣ ' + fullLabel, f.x + f.w / 2, f.y + f.h / 2, 13, CYAN, 'center', 800);
+        }
     }
-    text((info.title || 'Datacenter — this machine').toUpperCase(), L.title.x + 14, L.title.y, 18, SILK, 'left', 800);
+    if (DY && !lite)
+        for (const [hx, hy] of holes) {
+            c.strokeStyle = hexA(MAGIC, 0.5 + 0.3 * Math.sin(t * 2 + hx));
+            c.lineWidth = 1;
+            c.beginPath();
+            c.arc(hx, hy, 13, 0, Math.PI * 2);
+            c.stroke();
+        }
     // copper traces (under the parts) with pulses that follow the real numbers
     const level = { cpu: cpu / 100, mem: Math.max(memK * 0.6, cpu / 200), net: Math.max(rx, tx), disk: Math.max(rd, wr), gpu: gpu && gpu.busy != null ? gpu.busy / 100 : 0, hdr: 0 };
     for (const tr of L.traces) {
         const country = tr.kind === 'hdr' ? countries[Number(tr.sid)] : null;
         if (tr.kind === 'hdr' && !country)
             continue;
-        if (tr.kind === 'gpu' && !gpu)
-            continue;
         const col = country ? country.color : COPPER;
         const lv = country ? (country.sleeping ? 0 : Math.min(1, country.working / 3)) : level[tr.kind];
-        for (let ln = 0; ln < tr.lanes; ln++) {
-            const off = (ln - (tr.lanes - 1) / 2) * 5;
-            c.strokeStyle = country ? hexA(col, country.sleeping ? 0.25 : 0.55) : hexA(COPPER, 0.55 + 0.3 * lv);
-            c.lineWidth = 2;
-            c.beginPath();
-            tr.pts.forEach((p, i) => { const q = { x: p.x + (tr.pts.length > 1 && Math.abs(tr.pts[Math.min(i + 1, tr.pts.length - 1)].x - p.x) < 1 ? off : 0), y: p.y + off }; if (i)
-                c.lineTo(q.x, q.y);
-            else
-                c.moveTo(q.x, q.y); });
-            c.stroke();
-        }
+        // the copper: static at its base shade (the GPU's lanes only when a GPU is reported), brighter with the load
+        const base = tr.kind === 'gpu' ? DY && !!gpu : ST;
+        const extra = DY && !country && tr.kind !== 'gpu' && lv > 0.02 ? 0.3 * lv : 0;
+        if (base || extra)
+            for (let ln = 0; ln < tr.lanes; ln++) {
+                const off = (ln - (tr.lanes - 1) / 2) * 5;
+                c.strokeStyle = country ? hexA(col, country.sleeping ? 0.25 : 0.55) : hexA(COPPER, base ? 0.55 + (tr.kind === 'gpu' ? 0.3 * lv : 0) : extra);
+                c.lineWidth = 2;
+                c.beginPath();
+                tr.pts.forEach((p, i) => { const q = { x: p.x + (tr.pts.length > 1 && Math.abs(tr.pts[Math.min(i + 1, tr.pts.length - 1)].x - p.x) < 1 ? off : 0), y: p.y + off }; if (i)
+                    c.lineTo(q.x, q.y);
+                else
+                    c.moveTo(q.x, q.y); });
+                c.stroke();
+            }
+        if (!DY || lite || (tr.kind === 'gpu' && !gpu))
+            continue;
         // pulses: more and faster with the load; none when idle
         const n = lv <= 0.02 ? 0 : 1 + Math.round(lv * 4);
         const speed = 0.15 + 0.6 * lv;
@@ -273,120 +347,145 @@ function drawBoard(c, L, d, hist, countries, t, font, info) {
     }
     // rear I/O + NIC: RJ45 jacks with link / activity LEDs, the PHY chip
     const io = L.io;
-    R(io.x, io.y, io.w, io.h, '#5a6070');
-    R(io.x + 3, io.y + 3, io.w - 6, io.h - 6, '#8a92a8');
-    const jacks = Math.max(1, Math.floor((io.h - 10) / 56));
-    for (let j = 0; j < Math.min(2, jacks); j++) {
-        const jy = io.y + 8 + j * 56;
-        R(io.x + 8, jy, io.w - 16, 46, '#1a1e2a');
-        R(io.x + 16, jy + 10, io.w - 32, 24, '#05070c');
-        const link = !!net, act = j === 0 ? tx : rx;
-        R(io.x + 10, jy + 38, 10, 6, link ? '#4fd16a' : '#1e2a20');
-        const blink = act > 0.02 && Math.floor(t * (4 + 14 * act) + j) % 2 === 0;
-        R(io.x + io.w - 20, jy + 38, 10, 6, blink ? '#ffc247' : '#3a2e14');
+    const jacks = Math.min(2, Math.max(1, Math.floor((io.h - 10) / 56)));
+    if (ST) {
+        R(io.x, io.y, io.w, io.h, '#5a6070');
+        R(io.x + 3, io.y + 3, io.w - 6, io.h - 6, '#8a92a8');
+        for (let j = 0; j < jacks; j++) {
+            const jy = io.y + 8 + j * 56;
+            R(io.x + 8, jy, io.w - 16, 46, '#1a1e2a');
+            R(io.x + 16, jy + 10, io.w - 32, 24, '#05070c');
+        }
+        for (let j = 0; j < 3 && 8 + (2 + j) * 56 + 30 < io.h; j++) {
+            const uy = io.y + 8 + (2 + j) * 56;
+            R(io.x + 14, uy, io.w - 28, 22, '#2a3d8a');
+            R(io.x + 20, uy + 6, io.w - 40, 10, '#0c1430');
+        }
+        chip(c, L.nic, 'NIC', '#20242e', P);
     }
-    for (let j = 0; j < 3 && 8 + (2 + j) * 56 + 30 < io.h; j++) {
-        const uy = io.y + 8 + (2 + j) * 56;
-        R(io.x + 14, uy, io.w - 28, 22, '#2a3d8a');
-        R(io.x + 20, uy + 6, io.w - 40, 10, '#0c1430');
+    if (DY) {
+        for (let j = 0; j < jacks; j++) {
+            const jy = io.y + 8 + j * 56;
+            const link = !!net, act = j === 0 ? tx : rx;
+            R(io.x + 10, jy + 38, 10, 6, link ? '#4fd16a' : '#1e2a20');
+            const blink = act > 0.02 && Math.floor(t * (4 + 14 * act) + j) % 2 === 0;
+            R(io.x + io.w - 20, jy + 38, 10, 6, blink ? '#ffc247' : '#3a2e14');
+        }
+        chipGlow(c, L.nic, t, net ? MAGIC : null, Math.max(rx, tx));
+        const nx = L.portrait ? L.nic.x + L.nic.w + 12 : L.nic.x + L.nic.w / 2, ny = L.portrait ? L.nic.y + 20 : L.nic.y + L.nic.h + 16, na = L.portrait ? 'left' : 'center';
+        text(net ? `▲ ${fmtBytes(net.tx)}/s` : 'net n/a', nx, ny, 14, '#c9b8ff', na);
+        text(net ? `▼ ${fmtBytes(net.rx)}/s` : '', nx, ny + 20, 14, '#9fe8ff', na);
     }
-    chip(c, L.nic, 'NIC', '#20242e', t, net ? MAGIC : null, Math.max(rx, tx));
-    const nx = L.portrait ? L.nic.x + L.nic.w + 12 : L.nic.x + L.nic.w / 2, ny = L.portrait ? L.nic.y + 20 : L.nic.y + L.nic.h + 16, na = L.portrait ? 'left' : 'center';
-    text(net ? `▲ ${fmtBytes(net.tx)}/s` : 'net n/a', nx, ny, 14, '#c9b8ff', na);
-    text(net ? `▼ ${fmtBytes(net.rx)}/s` : '', nx, ny + 20, 14, '#9fe8ff', na);
     // VRM: power phases (chokes) glowing with total CPU
     const v = L.vrm, phases = 8, pw = v.w / phases;
     const lit = Math.round((cpu / 100) * phases + (cpu > 1 ? 0.5 : 0));
     for (let i = 0; i < phases; i++) {
         const x = v.x + i * pw + 4, on2 = i < lit;
-        R(x, v.y, pw - 8, v.h - 14, '#2a2e3a');
-        R(x + 3, v.y + 3, pw - 14, v.h - 20, on2 ? heat((i + 1) / phases * 100) : '#3a3e4c');
-        if (on2)
+        if (ST) {
+            R(x, v.y, pw - 8, v.h - 14, '#2a2e3a');
+            R(x + 3, v.y + 3, pw - 14, v.h - 20, '#3a3e4c');
+            R(x + 2, v.y + v.h - 10, pw - 12, 8, '#15171e');
+        }
+        if (DY && on2) {
+            R(x + 3, v.y + 3, pw - 14, v.h - 20, heat((i + 1) / phases * 100));
             glowAt(x + (pw - 8) / 2, v.y + (v.h - 14) / 2, pw * 0.7, heat((i + 1) / phases * 100), 0.35 + 0.15 * Math.sin(t * 6 + i));
-        R(x + 2, v.y + v.h - 10, pw - 12, 8, '#15171e');
+        }
     }
-    text(`VRM · ${lit}/${phases} PHASES`, v.x, v.y - 10, 13, SILK_D);
+    if (DY)
+        text(`VRM · ${lit}/${phases} PHASES`, v.x, v.y - 10, 13, SILK_D);
     // CPU socket: retention frame, IHS, one die per core lit by its load; total + load avg on silkscreen
     const cp = L.cpu;
-    R(cp.x - 8, cp.y - 8, cp.w + 16, cp.h + 16, '#3a3f4c');
-    R(cp.x, cp.y, cp.w, cp.h, '#1a1d26');
-    c.strokeStyle = hexA(CYAN, 0.25 + 0.5 * cpu / 100);
-    c.lineWidth = 3;
-    c.strokeRect(cp.x + 10, cp.y + 10, cp.w - 20, cp.h - 20);
-    glowAt(cp.x + cp.w / 2, cp.y + cp.h / 2, cp.w * 0.7, CYAN, 0.05 + 0.25 * cpu / 100);
-    // rune circle etched under the dies (magic): turns with the load
-    c.save();
-    c.translate(cp.x + cp.w / 2, cp.y + cp.h / 2);
-    c.rotate(t * (0.05 + cpu / 400));
-    c.strokeStyle = hexA(MAGIC, 0.35);
-    c.lineWidth = 2;
-    c.beginPath();
-    c.arc(0, 0, cp.w * 0.44, 0, Math.PI * 2);
-    c.stroke();
-    for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2;
-        R(Math.cos(a) * cp.w * 0.44 - 3, Math.sin(a) * cp.w * 0.44 - 3, 6, 6, hexA(MAGIC, 0.6));
+    if (ST) {
+        R(cp.x - 8, cp.y - 8, cp.w + 16, cp.h + 16, '#3a3f4c');
+        R(cp.x, cp.y, cp.w, cp.h, '#1a1d26');
     }
-    c.restore();
-    const n = Math.max(1, cores.length || 1);
-    const gcols = Math.ceil(Math.sqrt(n)), grows = Math.ceil(n / gcols);
-    const inner = L.portrait ? { x: cp.x + 22, y: cp.y + 20, w: cp.w - 44, h: cp.h - 102 } : { x: cp.x + 34, y: cp.y + 30, w: cp.w - 68, h: cp.h - 112 };
-    const cw0 = inner.w / gcols, ch0 = inner.h / grows;
-    for (let i = 0; i < n; i++) {
-        const v0 = cores.length ? Math.max(0, Math.min(100, cores[i])) : 0;
-        const x = inner.x + (i % gcols) * cw0, y = inner.y + Math.floor(i / gcols) * ch0;
-        R(x + 2, y + 2, cw0 - 4, ch0 - 4, '#0c0f16');
-        R(x + 4, y + 4, cw0 - 8, ch0 - 8, cores.length ? mixHex('#1a2230', heat(v0), 0.25 + 0.75 * v0 / 100) : '#1a2230');
-        if (v0 > 60)
-            glowAt(x + cw0 / 2, y + ch0 / 2, cw0 * 0.6, heat(v0), 0.25);
-        if (cw0 >= 34 && ch0 >= 26)
-            text(String(Math.round(v0)), x + cw0 / 2, y + ch0 / 2, Math.min(18, ch0 * 0.42), v0 > 55 ? '#0b0d14' : SILK, 'center', 800);
+    if (DY) {
+        c.strokeStyle = hexA(CYAN, 0.25 + 0.5 * cpu / 100);
+        c.lineWidth = 3;
+        c.strokeRect(cp.x + 10, cp.y + 10, cp.w - 20, cp.h - 20);
+        glowAt(cp.x + cp.w / 2, cp.y + cp.h / 2, cp.w * 0.7, CYAN, 0.05 + 0.25 * cpu / 100);
+        // rune circle etched under the dies (magic): turns with the load
+        c.save();
+        c.translate(cp.x + cp.w / 2, cp.y + cp.h / 2);
+        c.rotate(lite ? 0 : t * (0.05 + cpu / 400));
+        c.strokeStyle = hexA(MAGIC, 0.35);
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(0, 0, cp.w * 0.44, 0, Math.PI * 2);
+        c.stroke();
+        for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * Math.PI * 2;
+            R(Math.cos(a) * cp.w * 0.44 - 3, Math.sin(a) * cp.w * 0.44 - 3, 6, 6, hexA(MAGIC, 0.6));
+        }
+        c.restore();
+        const n = Math.max(1, cores.length || 1);
+        const gcols = Math.ceil(Math.sqrt(n)), grows = Math.ceil(n / gcols);
+        const inner = L.portrait ? { x: cp.x + 22, y: cp.y + 20, w: cp.w - 44, h: cp.h - 102 } : { x: cp.x + 34, y: cp.y + 30, w: cp.w - 68, h: cp.h - 112 };
+        const cw0 = inner.w / gcols, ch0 = inner.h / grows;
+        for (let i = 0; i < n; i++) {
+            const v0 = cores.length ? Math.max(0, Math.min(100, cores[i])) : 0;
+            const x = inner.x + (i % gcols) * cw0, y = inner.y + Math.floor(i / gcols) * ch0;
+            R(x + 2, y + 2, cw0 - 4, ch0 - 4, '#0c0f16');
+            R(x + 4, y + 4, cw0 - 8, ch0 - 8, cores.length ? mixHex('#1a2230', heat(v0), 0.25 + 0.75 * v0 / 100) : '#1a2230');
+            if (v0 > 60)
+                glowAt(x + cw0 / 2, y + ch0 / 2, cw0 * 0.6, heat(v0), 0.25);
+            if (cw0 >= 34 && ch0 >= 26)
+                text(String(Math.round(v0)), x + cw0 / 2, y + ch0 / 2, Math.min(18, ch0 * 0.42), v0 > 55 ? '#0b0d14' : SILK, 'center', 800);
+        }
+        text(`${cpu.toFixed(0)}%`, cp.x + 30, cp.y + cp.h - 56, L.portrait ? 28 : 36, heat(cpu), 'left', 800);
+        text(`CPU · ${cores.length || (d && d.cores) || '?'} CORES`, cp.x + cp.w - 26, cp.y + cp.h - 58, 13, SILK, 'right');
+        if (d && d.load)
+            text(`LOAD ${d.load.map((x) => x.toFixed(2)).join(' ')}`, cp.x + cp.w - 26, cp.y + cp.h - 30, 12, SILK_D, 'right');
+        if (d && d.platform !== 'linux')
+            text(`${d.platform}: CPU + memory only`, cp.x + cp.w / 2, cp.y + cp.h + 2, 12, SILK_D, 'center');
     }
-    text(`${cpu.toFixed(0)}%`, cp.x + 30, cp.y + cp.h - 56, L.portrait ? 28 : 36, heat(cpu), 'left', 800);
-    text(`CPU · ${cores.length || (d && d.cores) || '?'} CORES`, cp.x + cp.w - 26, cp.y + cp.h - 58, 13, SILK, 'right');
-    if (d && d.load)
-        text(`LOAD ${d.load.map((x) => x.toFixed(2)).join(' ')}`, cp.x + cp.w - 26, cp.y + cp.h - 30, 12, SILK_D, 'right');
-    if (d && d.platform !== 'linux')
-        text(`${d.platform}: CPU + memory only`, cp.x + cp.w / 2, cp.y + cp.h + 2, 12, SILK_D, 'center');
     // RAM: four DIMMs filling chip by chip with memory used; the swap bank beside them
     const chips = 8, total = L.dimms.length * chips, litChips = Math.round(memK * total);
     L.dimms.forEach((r, i) => {
-        R(r.x - 4, r.y - 6, r.w + 8, r.h + 12, '#1d2230');
-        R(r.x - 4, r.y - 6, r.w + 8, 6, '#c9cfe0');
-        R(r.x - 4, r.y + r.h, r.w + 8, 6, '#c9cfe0');
-        R(r.x, r.y, r.w, r.h, '#13321f');
-        for (let k = 0; k < chips; k++) {
-            const idx = i * chips + k, ch = (r.h - 30) / chips;
-            const y = r.y + 6 + k * ch;
-            const full = idx < litChips;
-            const col = memK > 0.9 ? '#ff4d5e' : memK > 0.75 ? '#ffd23f' : '#ffc247';
-            R(r.x + 4, y + 2, r.w - 8, ch - 6, full ? col : '#1b1e26');
-            if (full)
-                R(r.x + 4, y + 2, r.w - 8, 2, '#fff3c8');
+        if (ST) {
+            R(r.x - 4, r.y - 6, r.w + 8, r.h + 12, '#1d2230');
+            R(r.x - 4, r.y - 6, r.w + 8, 6, '#c9cfe0');
+            R(r.x - 4, r.y + r.h, r.w + 8, 6, '#c9cfe0');
+            R(r.x, r.y, r.w, r.h, '#13321f');
+            for (let k = 0; k < 6; k++)
+                R(r.x + 3 + k * ((r.w - 6) / 6), r.y + r.h - 18, 3, 14, GOLD);
         }
-        for (let k = 0; k < 6; k++)
-            R(r.x + 3 + k * ((r.w - 6) / 6), r.y + r.h - 18, 3, 14, GOLD);
+        if (DY)
+            for (let k = 0; k < chips; k++) {
+                const idx = i * chips + k, ch = (r.h - 30) / chips;
+                const y = r.y + 6 + k * ch;
+                const full = idx < litChips;
+                const col = memK > 0.9 ? '#ff4d5e' : memK > 0.75 ? '#ffd23f' : '#ffc247';
+                R(r.x + 4, y + 2, r.w - 8, ch - 6, full ? col : '#1b1e26');
+                if (full)
+                    R(r.x + 4, y + 2, r.w - 8, 2, '#fff3c8');
+            }
     });
-    const d0 = L.dimms[0], dl = L.dimms[L.dimms.length - 1];
-    text(`DDR · ${mem.total ? (memK * 100).toFixed(0) + '%' : 'n/a'}`, d0.x - 4, d0.y - 22, 15, '#ffc247', 'left', 800);
-    if (mem.total)
-        text(`${fmtBytes(mem.used || 0)} / ${fmtBytes(mem.total)}`, d0.x - 4, L.dimms[0].y + L.dimms[0].h + 22, 13, SILK, 'left');
+    const d0 = L.dimms[0];
+    if (DY) {
+        text(`DDR · ${mem.total ? (memK * 100).toFixed(0) + '%' : 'n/a'}`, d0.x - 4, d0.y - 22, 15, '#ffc247', 'left', 800);
+        if (mem.total)
+            text(`${fmtBytes(mem.used || 0)} / ${fmtBytes(mem.total)}`, d0.x - 4, d0.y + d0.h + 22, 13, SILK, 'left');
+    }
     // swap bank: a short pink stick
     const sw = L.swap, swK = mem.swapTotal ? (mem.swapUsed || 0) / mem.swapTotal : 0;
-    R(sw.x - 3, sw.y - 4, sw.w + 6, sw.h + 8, '#2a1d2c');
-    R(sw.x, sw.y, sw.w, sw.h, '#33142a');
+    if (ST) {
+        R(sw.x - 3, sw.y - 4, sw.w + 6, sw.h + 8, '#2a1d2c');
+        R(sw.x, sw.y, sw.w, sw.h, '#33142a');
+        text(L.portrait ? 'SW' : 'SWAP', sw.x + sw.w / 2, sw.y - 12, 11, '#ff9bd9', 'center');
+    }
     const sl = (sw.h - 8) * swK;
-    if (sl > 0) {
+    if (DY && sl > 0) {
         R(sw.x + 4, sw.y + sw.h - 4 - sl, sw.w - 8, sl, '#ff9bd9');
         R(sw.x + 4, sw.y + sw.h - 4 - sl, sw.w - 8, 2, '#ffe0f4');
     }
-    text(L.portrait ? 'SW' : 'SWAP', sw.x + sw.w / 2, sw.y - 12, 11, '#ff9bd9', 'center');
-    void dl;
     // PCIe x16: the GPU card when the machine reports one, else the empty slot
     const pc = L.pcie;
-    R(pc.x + 30, pc.y + pc.h / 2 - 8, pc.w - 60, 16, '#151820');
-    R(pc.x + 34, pc.y + pc.h / 2 - 4, pc.w - 68, 8, '#2a2e38');
-    if (gpu) {
+    if (ST) {
+        R(pc.x + 30, pc.y + pc.h / 2 - 8, pc.w - 60, 16, '#151820');
+        R(pc.x + 34, pc.y + pc.h / 2 - 4, pc.w - 68, 8, '#2a2e38');
+    }
+    if (DY && gpu) {
         const gb = gpu.busy == null ? null : Math.max(0, Math.min(100, gpu.busy));
         R(pc.x, pc.y, pc.w, pc.h, '#1c1f28');
         R(pc.x + 4, pc.y + 4, pc.w - 8, pc.h - 8, '#262a36');
@@ -400,7 +499,7 @@ function drawBoard(c, L, d, hist, countries, t, font, info) {
             c.beginPath();
             c.arc(fx, fy, fr, 0, Math.PI * 2);
             c.fill();
-            const a0 = t * (0.5 + 8 * (gb || 0) / 100) * (f ? -1 : 1);
+            const a0 = lite ? 0 : t * (0.5 + 8 * (gb || 0) / 100) * (f ? -1 : 1);
             c.fillStyle = '#4d5366';
             for (let b = 0; b < 7; b++) {
                 const a = a0 + (b / 7) * Math.PI * 2;
@@ -421,87 +520,111 @@ function drawBoard(c, L, d, hist, countries, t, font, info) {
         if (gpu.vramTotal)
             text(`VRAM ${fmtBytes(gpu.vramUsed || 0)}/${fmtBytes(gpu.vramTotal)}`, tx0, pc.y + pc.h * 0.8, 12, '#ff9f80');
     }
-    else
+    else if (DY)
         text('PCIe x16 · no GPU reported', pc.x + pc.w / 2, pc.y + pc.h / 2 - 24, 13, SILK_D, 'center');
     // M.2 drive: controller + NAND, read (green) / write (amber) activity LEDs, rates on the label
     const m = L.m2;
-    R(m.x, m.y, m.w, m.h, '#1b2a3a');
-    R(m.x + 6, m.y + 8, 40, m.h - 16, '#0d1016');
-    for (let k = 0; k < 3; k++)
-        R(m.x + 54 + k * ((m.w - 96) / 3), m.y + 8, (m.w - 96) / 3 - 6, m.h - 16, '#14161e');
-    R(m.x + m.w - 22, m.y + 10, 12, m.h - 20, GOLD);
-    const ledR = disk && rd > 0.02 && Math.floor(t * (4 + 16 * rd)) % 2 === 0, ledW = disk && wr > 0.02 && Math.floor(t * (4 + 16 * wr) + 1) % 2 === 0;
-    R(m.x + 12, m.y + 14, 10, 8, ledR ? '#7dff6a' : '#14301a');
-    R(m.x + 28, m.y + 14, 10, 8, ledW ? '#ffc247' : '#3a2e14');
-    if (ledR)
-        glowAt(m.x + 17, m.y + 18, 14, '#7dff6a', 0.5);
-    if (ledW)
-        glowAt(m.x + 33, m.y + 18, 14, '#ffc247', 0.5);
-    text('M.2 NVMe', m.x + 6, m.y - 10, 12, SILK_D);
-    if (disk) {
-        text(`READ  ${fmtBytes(disk.read)}/s`, m.x + 54, m.y + m.h * 0.32, 12, '#b8ffb0');
-        text(`WRITE ${fmtBytes(disk.write)}/s`, m.x + 54, m.y + m.h * 0.7, 12, '#ffe0a0');
+    if (ST) {
+        R(m.x, m.y, m.w, m.h, '#1b2a3a');
+        R(m.x + 6, m.y + 8, 40, m.h - 16, '#0d1016');
+        for (let k = 0; k < 3; k++)
+            R(m.x + 54 + k * ((m.w - 96) / 3), m.y + 8, (m.w - 96) / 3 - 6, m.h - 16, '#14161e');
+        R(m.x + m.w - 22, m.y + 10, 12, m.h - 20, GOLD);
+        text('M.2 NVMe', m.x + 6, m.y - 10, 12, SILK_D);
     }
-    else
-        text('disk n/a', m.x + 54, m.y + m.h / 2, 12, SILK_D);
+    if (DY) {
+        const ledR = disk && rd > 0.02 && Math.floor(t * (4 + 16 * rd)) % 2 === 0, ledW = disk && wr > 0.02 && Math.floor(t * (4 + 16 * wr) + 1) % 2 === 0;
+        R(m.x + 12, m.y + 14, 10, 8, ledR ? '#7dff6a' : '#14301a');
+        R(m.x + 28, m.y + 14, 10, 8, ledW ? '#ffc247' : '#3a2e14');
+        if (ledR)
+            glowAt(m.x + 17, m.y + 18, 14, '#7dff6a', 0.5);
+        if (ledW)
+            glowAt(m.x + 33, m.y + 18, 14, '#ffc247', 0.5);
+        if (disk) {
+            text(`READ  ${fmtBytes(disk.read)}/s`, m.x + 54, m.y + m.h * 0.32, 12, '#b8ffb0');
+            text(`WRITE ${fmtBytes(disk.write)}/s`, m.x + 54, m.y + m.h * 0.7, 12, '#ffe0a0');
+        }
+        else
+            text('disk n/a', m.x + 54, m.y + m.h / 2, 12, SILK_D);
+    }
     // CMOS cell + uptime / load / clock silkscreen
     const cm = L.cmos;
-    c.fillStyle = '#b8bcc8';
-    c.beginPath();
-    c.arc(cm.x, cm.y, cm.r, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = '#8a8e9a';
-    c.beginPath();
-    c.arc(cm.x, cm.y, cm.r * 0.8, 0, Math.PI * 2);
-    c.fill();
-    text('CR2032', cm.x, cm.y, 10, '#2a2e38', 'center', 800);
+    if (ST) {
+        c.fillStyle = '#b8bcc8';
+        c.beginPath();
+        c.arc(cm.x, cm.y, cm.r, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#8a8e9a';
+        c.beginPath();
+        c.arc(cm.x, cm.y, cm.r * 0.8, 0, Math.PI * 2);
+        c.fill();
+        text('CR2032', cm.x, cm.y, 10, '#2a2e38', 'center', 800);
+    }
     const inf = L.info;
-    text(fmtUp(d ? d.uptime : null).toUpperCase() || 'UP —', inf.x, inf.y + 12, 13, SILK);
-    text(d && d.nproc ? `${d.nproc} PROCS` : '', inf.x, inf.y + 32, 12, SILK_D);
-    text(mem.swapTotal ? `SWAP ${fmtBytes(mem.swapUsed || 0)}/${fmtBytes(mem.swapTotal)}` : 'NO SWAP', inf.x, inf.y + 52, 12, '#ff9bd9');
-    void hist;
+    if (DY) {
+        text(fmtUp(d ? d.uptime : null).toUpperCase() || 'UP —', inf.x, inf.y + 12, 13, SILK);
+        text(d && d.nproc ? `${d.nproc} PROCS` : '', inf.x, inf.y + 32, 12, SILK_D);
+        text(mem.swapTotal ? `SWAP ${fmtBytes(mem.swapUsed || 0)}/${fmtBytes(mem.swapTotal)}` : 'NO SWAP', inf.x, inf.y + 52, 12, '#ff9bd9');
+    }
     // PCH: the chipset, holds the process lists (tap)
-    const crew = d ? (d.procs || []).filter((p) => p.link).length : 0;
-    chip(c, L.pch, 'PCH', '#1b1e28', t, crew ? '#ff4fd8' : null, Math.min(1, crew / 6));
-    text(`${crew} CREW PROCS`, L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.64, 12, '#ff9bea', 'center');
-    text('▸ ' + (info.listsLabel || 'PROCESSES'), L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.84, 12, CYAN, 'center');
+    if (ST)
+        chip(c, L.pch, 'PCH', '#1b1e28', P);
+    if (DY) {
+        const crew = d ? (d.procs || []).filter((p) => p.link).length : 0;
+        chipGlow(c, L.pch, t, crew ? '#ff4fd8' : null, Math.min(1, crew / 6));
+        text(`${crew} CREW PROCS`, L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.64, 12, '#ff9bea', 'center');
+        text('▸ ' + (info.listsLabel || 'PROCESSES'), L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.84, 12, CYAN, 'center');
+    }
     // expansion headers: one per country (session), a pin per agent working, in the country colour
     L.headers.forEach((r, i) => {
         const k = countries[i];
         if (!k)
             return;
         const col = k.sleeping ? '#5b6588' : k.color;
-        R(r.x, r.y, r.w, r.h, '#11141c');
+        const pins = 6, pg = 13;
+        if (ST) {
+            R(r.x, r.y, r.w, r.h, '#11141c');
+            for (let p = 0; p < pins; p++) {
+                const px0 = r.x + 8 + p * pg, py0 = r.y + 8;
+                R(px0, py0, 9, 9, GOLD);
+                R(px0 + 2, py0 + 2, 5, 5, '#3a2e14');
+                R(px0, py0 + 14, 9, 9, GOLD);
+                R(px0 + 2, py0 + 16, 5, 5, '#3a2e14');
+            }
+        }
+        if (!DY)
+            return;
         c.strokeStyle = hexA(col, k.working ? 0.9 : 0.5);
         c.lineWidth = 2;
         c.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-        const pins = 6, pg = 13;
         for (let p = 0; p < pins; p++) {
             const px0 = r.x + 8 + p * pg, py0 = r.y + 8;
             const lit2 = !k.sleeping && p < k.working;
-            R(px0, py0, 9, 9, GOLD);
-            R(px0 + 2, py0 + 2, 5, 5, lit2 ? '#ffffff' : '#3a2e14');
-            R(px0, py0 + 14, 9, 9, GOLD);
-            R(px0 + 2, py0 + 16, 5, 5, !k.sleeping && p < k.idle ? hexA(col, 0.8) : '#3a2e14');
+            if (lit2)
+                R(px0 + 2, py0 + 2, 5, 5, '#ffffff');
+            if (!k.sleeping && p < k.idle)
+                R(px0 + 2, py0 + 16, 5, 5, hexA(col, 0.8));
             if (lit2)
                 glowAt(px0 + 4.5, py0 + 4.5, 9, col, 0.6 + 0.3 * Math.sin(t * 5 + p));
         }
         const tx0 = r.x + 8 + pins * pg + 6;
-        c.save();
-        c.beginPath();
-        c.rect(tx0, r.y, r.w - (tx0 - r.x) - 4, r.h);
-        c.clip();
-        text(k.name, tx0, r.y + r.h * 0.34, 14, col, 'left', 800);
-        text(k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`, tx0, r.y + r.h * 0.74, 12, k.sleeping ? SILK_D : k.waiting ? '#ffc247' : SILK);
-        c.restore();
+        if (P.show(12)) {
+            c.save();
+            c.beginPath();
+            c.rect(tx0, r.y, r.w - (tx0 - r.x) - 4, r.h);
+            c.clip();
+            text(k.name, tx0, r.y + r.h * 0.34, 14, col, 'left', 800);
+            text(k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`, tx0, r.y + r.h * 0.74, 12, k.sleeping ? SILK_D : k.waiting ? '#ffc247' : SILK);
+            c.restore();
+        }
     });
-    if (!countries.length)
+    if (DY && !countries.length)
         text('no country connected yet', L.BW / 2, L.BH - 30, 13, SILK_D, 'center');
-    if (!d)
+    if (DY && !d)
         text('waiting for the first sample…', L.cpu.x + L.cpu.w / 2, L.cpu.y + L.cpu.h / 2, 16, SILK_D, 'center');
 }
-/** A square chip with pins on all four sides, its name on the package, a glow with its activity. */
-function chip(c, r, name, body, t, glowCol, act) {
+/** A square chip with pins on all four sides, its name on the package (static layer). */
+function chip(c, r, name, body, P) {
     c.fillStyle = '#9aa0b0';
     const n = Math.max(4, Math.floor(r.w / 12));
     for (let i = 0; i < n; i++) {
@@ -513,20 +636,26 @@ function chip(c, r, name, body, t, glowCol, act) {
     }
     c.fillStyle = body;
     c.fillRect(r.x, r.y, r.w, r.h);
-    if (glowCol && act > 0.02) {
-        c.strokeStyle = hexA(glowCol, 0.4 + 0.5 * act * (0.7 + 0.3 * Math.sin(t * 5)));
-        c.lineWidth = 3;
-        c.strokeRect(r.x + 4, r.y + 4, r.w - 8, r.h - 8);
-    }
     c.fillStyle = '#c8cdd8';
     c.beginPath();
     c.arc(r.x + 12, r.y + 12, 3, 0, Math.PI * 2);
     c.fill();
-    c.font = `800 ${Math.max(12, r.w * 0.2)}px Consolas, "DejaVu Sans Mono", monospace`;
+    const u = Math.max(12, r.w * 0.2);
+    if (!P.show(u))
+        return;
+    c.font = `800 ${u}px Consolas, "DejaVu Sans Mono", monospace`;
     c.fillStyle = '#c8cdd8';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillText(name, r.x + r.w / 2, r.y + r.h * 0.4);
+}
+/** A chip's activity glow (dynamic layer). */
+function chipGlow(c, r, t, glowCol, act) {
+    if (!glowCol || act <= 0.02)
+        return;
+    c.strokeStyle = hexA(glowCol, 0.4 + 0.5 * act * (0.7 + 0.3 * Math.sin(t * 5)));
+    c.lineWidth = 3;
+    c.strokeRect(r.x + 4, r.y + 4, r.w - 8, r.h - 8);
 }
 function mixHex(a, b, k) {
     const pa = parseInt(a.slice(1), 16);

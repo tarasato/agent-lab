@@ -47,6 +47,8 @@ const world = createWorld({
   defaultSid: () => autoFocus(),
   effectiveStation: (ag: Agent) => effectiveStation(ag),
   sysInfo: () => rackInfo(),
+  // the mainboard on the Datacenter island: the samples + who started each process (its PCH panel lists them)
+  board: () => ({ hist: sysHist, info: { linkOf, groups: frameGroups, title: T.city.dc.title, listsLabel: T.city.dc.lists.toUpperCase() } }),
   showTip: (text: string, x: number, y: number) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
   hideTip: () => hideTip(),
   onFocus: () => renderPanel(true),
@@ -59,10 +61,20 @@ const world = createWorld({
 });
 /** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act: string) {
-  if (act === 'btop') setBtop(!btopOn);
+  if (act === 'btop') datacenterAct();
+  else if (act === 'fullboard') setBtop(true);
   else if (act === 'guide') { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); }
   else if (act === 'panel') setLogHidden(!$('main').classList.contains('log-hidden'));
   btopKey = ''; // the compass on the btop view shows the new state
+}
+/**
+ * The Datacenter control (B, the compass, an uplink mast): fly onto the mainboard on its island;
+ * when the camera is already on it, open the full view; from the full view, back to the world.
+ */
+function datacenterAct() {
+  if (btopOn) setBtop(false);
+  else if (world.boardFocused()) setBtop(true);
+  else world.flyToBoard();
 }
 // btop covers the canvas (the world is inactive): the holo-compass drawn on top still works
 // (only presses that began on the btop view: the world's own tap that just opened btop is not one)
@@ -284,7 +296,7 @@ function looks(key: string) {
 // ------------------------------------------------------------ frame
 let last = performance.now();
 // labelled groups of the focused session (btop tags processes with their phase)
-let frameGroups: ReturnType<typeof groupAgents> = [];
+let frameGroups: ReturnType<typeof groupAgents> = [], groupsAt = -1e9;
 function refreshGroups() {
   const fid = focusId();
   const s = fid ? state.sessions[fid] : undefined;
@@ -295,7 +307,7 @@ function frame(ts: number) {
   last = ts;
   if (restoreFocus && state.sessions[restoreFocus]) { world.flyTo(restoreFocus); restoreFocus = null; }
   // btop covers the canvas; the world keeps walking underneath (no hidden render)
-  if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else world.frame(dt);
+  if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else { if (ts - groupsAt > 250) { refreshGroups(); groupsAt = ts; } world.frame(dt); }
   requestAnimationFrame(frame);
 }
 
@@ -806,9 +818,9 @@ $('log-show').addEventListener('click', () => setLogHidden(false));
 window.addEventListener('keydown', (e) => {
   if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) as string)) setLogHidden(!$('main').classList.contains('log-hidden'));
 });
-$('btop-btn').addEventListener('click', () => setBtop(!btopOn));
+$('btop-btn').addEventListener('click', () => datacenterAct());
 window.addEventListener('keydown', (e) => {
-  if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) as string)) setBtop(!btopOn);
+  if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) as string)) datacenterAct();
 });
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
