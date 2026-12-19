@@ -692,22 +692,477 @@ pub fn pick_procs(rows: &[ProcRow], top: usize, max: usize, min_agent_cpu: f64) 
     out
 }
 
-/// `parseGpu(name, {busy, vramUsed, vramTotal})` (sysfs text values; None = missing file).
-pub fn parse_gpu(name: &str, busy: Option<&str>, vram_used: Option<&str>, vram_total: Option<&str>) -> Option<Value> {
-    let n = |v: Option<&str>| -> Option<f64> {
-        let t = js_trim(v.unwrap_or(""));
-        let x = js_to_number(t);
-        (!t.is_empty() && x.is_finite()).then_some(x)
-    };
-    let (b, u, t) = (n(busy), n(vram_used), n(vram_total));
-    if b.is_none() && t.is_none() {
+// ------------------------------------------------------------------------------ GPU (nvtop view)
+
+/// sysfs text values of one DRM card (`GpuFiles`; None = missing file). `hwmon` = file name → text.
+#[derive(Clone, Debug, Default)]
+pub struct GpuFiles {
+    pub busy: Option<String>,
+    pub vram_used: Option<String>,
+    pub vram_total: Option<String>,
+    pub mem_busy: Option<String>,
+    pub gtt_used: Option<String>,
+    pub gtt_total: Option<String>,
+    pub vcn: Option<String>,
+    pub sclk: Option<String>,
+    pub mclk: Option<String>,
+    pub uevent: Option<String>,
+    pub model: Option<String>,
+    pub hwmon: Option<HashMap<String, String>>,
+}
+
+/// `HWMON_FILES`: the hwmon files a card's sampler reads.
+pub const HWMON_FILES: [&str; 17] = [
+    "temp1_input",
+    "temp1_label",
+    "temp2_input",
+    "temp2_label",
+    "temp3_input",
+    "temp3_label",
+    "power1_average",
+    "power1_input",
+    "power1_cap",
+    "fan1_input",
+    "fan1_max",
+    "pwm1",
+    "pwm1_max",
+    "freq1_input",
+    "freq1_label",
+    "freq2_input",
+    "freq2_label",
+];
+
+fn driver_vendor(d: &str) -> Option<&'static str> {
+    match d {
+        "amdgpu" | "radeon" => Some("amd"),
+        "i915" | "xe" => Some("intel"),
+        "nvidia" | "nouveau" => Some("nvidia"),
+        _ => None,
+    }
+}
+
+fn pci_vendor(v: &str) -> &'static str {
+    match v {
+        "1002" => "AMD",
+        "10de" => "NVIDIA",
+        "8086" => "Intel",
+        _ => "",
+    }
+}
+
+/// `sysNum(v)`: trimmed, non-empty and finite, else None.
+fn sys_num(v: Option<&str>) -> Option<f64> {
+    let t = js_trim(v.unwrap_or(""));
+    let x = js_to_number(t);
+    (!t.is_empty() && x.is_finite()).then_some(x)
+}
+
+fn r1(x: f64) -> f64 {
+    js::js_round(x * 10.0) / 10.0
+}
+
+fn ov(x: Option<f64>) -> Value {
+    x.map(jn).unwrap_or(Value::Null)
+}
+
+/// `parseUevent(text)` → (driver, slot, vendor, device).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Uevent {
+    pub driver: String,
+    pub slot: String,
+    pub vendor: String,
+    pub device: String,
+}
+
+pub fn parse_uevent(text: &str) -> Uevent {
+    let mut o = Uevent::default();
+    for line in text.split('\n') {
+        let Some(i) = line.find('=') else { continue };
+        if i == 0 {
+            continue;
+        }
+        let (k, v) = (js_trim(&line[..i]), js_trim(&line[i + 1..]));
+        match k {
+            "DRIVER" => o.driver = v.to_string(),
+            "PCI_SLOT_NAME" => o.slot = v.to_lowercase(),
+            "PCI_ID" => {
+                if let Some(j) = v.find(':') {
+                    if j > 0 {
+                        o.vendor = v[..j].to_lowercase();
+                        o.device = v[j + 1..].to_lowercase();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    o
+}
+
+static DPM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[0-9]+:\s*([0-9]+)\s*[Mm][Hh][Zz]\s*(\*)?").unwrap());
+
+/// `parseDpm(text)` → (cur, max) MHz.
+pub fn parse_dpm(text: &str) -> Option<(Option<f64>, f64)> {
+    let (mut cur, mut max) = (None, None::<f64>);
+    for line in text.split('\n') {
+        let Some(m) = DPM_RE.captures(line) else { continue };
+        let v = js_to_number(&m[1]);
+        if max.is_none_or(|x| v > x) {
+            max = Some(v);
+        }
+        if m.get(2).is_some() && cur.is_none() {
+            cur = Some(v);
+        }
+    }
+    max.map(|x| (cur, x))
+}
+
+static HEX4_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{4}$").unwrap());
+static BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]+)\]").unwrap());
+
+/// `pciName(text, vendor, device)`: the marketing name from pci.ids text.
+pub fn pci_name(text: &str, vendor: &str, device: &str) -> Option<String> {
+    let (v, d) = (vendor.to_lowercase(), device.to_lowercase());
+    if !HEX4_RE.is_match(&v) || !HEX4_RE.is_match(&d) {
         return None;
     }
-    let o = |x: Option<f64>| x.map(jn).unwrap_or(Value::Null);
-    Some(json!({"name": name, "busy": o(b), "vramUsed": o(u), "vramTotal": o(t)}))
+    let mut in_v = false;
+    for line in text.split('\n') {
+        let b = line.as_bytes();
+        if b.is_empty() || b[0] == b'#' {
+            continue;
+        }
+        let sep = |i: usize| matches!(b.get(i), Some(b' ') | Some(b'\t'));
+        if b[0] != b'\t' {
+            if in_v {
+                break;
+            }
+            in_v = line.get(0..4).is_some_and(|x| x.to_lowercase() == v) && sep(4);
+            continue;
+        }
+        if !in_v || b.get(1) == Some(&b'\t') {
+            continue;
+        }
+        if line.get(1..5).is_some_and(|x| x.to_lowercase() == d) && sep(5) {
+            let name = js_trim(line.get(6..).unwrap_or(""));
+            let core = match BRACKET_RE.captures(name) {
+                Some(m) => js_trim(m.get(1).unwrap().as_str()).to_string(),
+                None => name.to_string(),
+            };
+            if core.is_empty() {
+                return None;
+            }
+            let pre = pci_vendor(&v);
+            return Some(if !pre.is_empty() && !core.starts_with(pre) { format!("{pre} {core}") } else { core });
+        }
+    }
+    None
+}
+
+/// `parseGpu(name, files)`: a DRM card (None without gpu_busy_percent / mem_info_vram_total).
+pub fn parse_gpu(name: &str, f: &GpuFiles) -> Option<Value> {
+    let busy = sys_num(f.busy.as_deref());
+    let vram_total = sys_num(f.vram_total.as_deref());
+    if busy.is_none() && vram_total.is_none() {
+        return None;
+    }
+    let empty = HashMap::new();
+    let hw = f.hwmon.as_ref().unwrap_or(&empty);
+    let h = |k: &str| sys_num(hw.get(k).map(|s| s.as_str()));
+    let label = |k: &str| js_trim(hw.get(k).map(|s| s.as_str()).unwrap_or("")).to_lowercase();
+    let (mut temp, mut temp_hot, mut temp_mem) = (None, None, None);
+    for i in 1..=3 {
+        let Some(v) = h(&format!("temp{i}_input")) else { continue };
+        let c = r1(v / 1000.0);
+        let lab = label(&format!("temp{i}_label"));
+        if lab == "junction" || lab == "hotspot" {
+            temp_hot = temp_hot.or(Some(c));
+        } else if lab == "mem" || lab == "memory" {
+            temp_mem = temp_mem.or(Some(c));
+        } else if temp.is_none() {
+            temp = Some(c);
+        }
+    }
+    let pw = h("power1_average").or_else(|| h("power1_input"));
+    let cap = h("power1_cap");
+    let pwm = h("pwm1");
+    let pwm_max = h("pwm1_max").unwrap_or(255.0);
+    let (mut sclk_hz, mut mclk_hz) = (None, None);
+    for i in 1..=2 {
+        let lab = label(&format!("freq{i}_label"));
+        let v = h(&format!("freq{i}_input"));
+        if lab == "sclk" && sclk_hz.is_none() {
+            sclk_hz = v;
+        } else if lab == "mclk" && mclk_hz.is_none() {
+            mclk_hz = v;
+        }
+    }
+    let ds = parse_dpm(f.sclk.as_deref().unwrap_or(""));
+    let dm = parse_dpm(f.mclk.as_deref().unwrap_or(""));
+    let vcn = sys_num(f.vcn.as_deref());
+    let model = js_trim(f.model.as_deref().unwrap_or(""));
+    let clk = |hz: Option<f64>, d: Option<(Option<f64>, f64)>| match hz {
+        Some(x) => Some(js::js_round(x / 1e6)),
+        None => d.and_then(|d| d.0),
+    };
+    let fan_pct = match pwm {
+        Some(p) if pwm_max > 0.0 => Some(js::js_round((p / pwm_max) * 100.0)),
+        _ => None,
+    };
+    let vendor = driver_vendor(&parse_uevent(f.uevent.as_deref().unwrap_or("")).driver);
+    Some(json!({
+        "name": name, "busy": ov(busy), "vramUsed": ov(sys_num(f.vram_used.as_deref())), "vramTotal": ov(vram_total),
+        "vendor": vendor, "model": if model.is_empty() { Value::Null } else { json!(model) },
+        "memBusy": ov(sys_num(f.mem_busy.as_deref())), "gttUsed": ov(sys_num(f.gtt_used.as_deref())), "gttTotal": ov(sys_num(f.gtt_total.as_deref())),
+        "sclk": ov(clk(sclk_hz, ds)), "sclkMax": ov(ds.map(|d| d.1)),
+        "mclk": ov(clk(mclk_hz, dm)), "mclkMax": ov(dm.map(|d| d.1)),
+        "enc": ov(vcn), "dec": ov(vcn), "encShared": vcn.is_some(),
+        "temp": ov(temp), "tempHot": ov(temp_hot), "tempMem": ov(temp_mem),
+        "power": ov(pw.map(|x| r1(x / 1e6))), "powerCap": ov(cap.map(|x| r1(x / 1e6))),
+        "fan": ov(h("fan1_input")), "fanMax": ov(h("fan1_max")), "fanPct": ov(fan_pct),
+        "procs": [],
+    }))
+}
+
+/// `parseFdinfo(text)`: one DRM client (an open GPU file).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrmClient {
+    pub driver: String,
+    pub pdev: String,
+    pub client: String,
+    pub vram: Option<f64>,
+    pub gtt: Option<f64>,
+    pub gpu_ns: Option<f64>,
+    pub media_ns: Option<f64>,
+}
+
+impl DrmClient {
+    pub fn to_value(&self) -> Value {
+        json!({"driver": self.driver, "pdev": self.pdev, "client": self.client, "vram": ov(self.vram), "gtt": ov(self.gtt), "gpuNs": ov(self.gpu_ns), "mediaNs": ov(self.media_ns)})
+    }
+}
+
+const MEDIA_ENGINES: [&str; 9] = ["enc", "dec", "vcn", "jpeg", "video", "vce", "uvd", "vcs", "vecs"];
+const COPY_ENGINES: [&str; 4] = ["sdma", "dma", "copy", "bcs"];
+static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]+)\s*(B|KiB|MiB|GiB)?$").unwrap());
+static NS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]+)\s*ns$").unwrap());
+
+pub fn parse_fdinfo(text: &str) -> Option<DrmClient> {
+    let mut kv: IndexMap<&str, &str> = IndexMap::new();
+    for line in text.split('\n') {
+        let Some(i) = line.find(':') else { continue };
+        if i == 0 {
+            continue;
+        }
+        let k = js_trim(&line[..i]);
+        kv.entry(k).or_insert_with(|| js_trim(&line[i + 1..]));
+    }
+    let client = kv.get("drm-client-id").filter(|c| !c.is_empty())?.to_string();
+    let size = |k: &str| -> Option<f64> {
+        let m = SIZE_RE.captures(kv.get(k)?)?;
+        let mult = match m.get(2).map(|x| x.as_str()) {
+            Some("KiB") => 1024.0,
+            Some("MiB") => 1048576.0,
+            Some("GiB") => 1073741824.0,
+            _ => 1.0,
+        };
+        Some(js_to_number(&m[1]) * mult)
+    };
+    let (mut gpu_ns, mut media_ns) = (None::<f64>, None::<f64>);
+    for (k, v) in &kv {
+        let Some(eng) = k.strip_prefix("drm-engine-") else { continue };
+        if eng.starts_with("capacity-") {
+            continue;
+        }
+        let Some(m) = NS_RE.captures(v) else { continue };
+        let ns = js_to_number(&m[1]);
+        if MEDIA_ENGINES.iter().any(|p| eng.starts_with(p)) {
+            media_ns = Some(media_ns.unwrap_or(0.0) + ns);
+        } else if !COPY_ENGINES.iter().any(|p| eng.starts_with(p)) {
+            gpu_ns = Some(gpu_ns.unwrap_or(0.0) + ns);
+        }
+    }
+    Some(DrmClient {
+        driver: kv.get("drm-driver").map(|s| s.to_string()).unwrap_or_default(),
+        pdev: kv.get("drm-pdev").map(|s| s.to_lowercase()).unwrap_or_default(),
+        client,
+        vram: size("drm-memory-vram").or_else(|| size("drm-resident-vram")).or_else(|| size("drm-total-vram")),
+        gtt: size("drm-memory-gtt").or_else(|| size("drm-resident-gtt")).or_else(|| size("drm-total-gtt")),
+        gpu_ns,
+        media_ns,
+    })
+}
+
+/// `GpuClient`: a deduplicated DRM client of one process on one card + its previous engine times.
+#[derive(Clone, Debug)]
+pub struct GpuClient {
+    pub card: String,
+    pub pid: i64,
+    pub name: String,
+    pub vram: Option<f64>,
+    pub gtt: Option<f64>,
+    pub gpu_ns: Option<f64>,
+    pub media_ns: Option<f64>,
+    /// (gpuNs, mediaNs, at)
+    pub prev: Option<(Option<f64>, Option<f64>, f64)>,
+}
+
+/// One `gpuProcRows()` row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpuProcRow {
+    pub card: String,
+    pub pid: i64,
+    pub name: String,
+    pub vram: Option<f64>,
+    pub gtt: Option<f64>,
+    pub gpu: Option<f64>,
+    pub media: Option<f64>,
+}
+
+impl GpuProcRow {
+    /// `{pid, name, vram, gtt, gpu, media}` (what browsers get).
+    pub fn to_proc(&self) -> Value {
+        json!({"pid": self.pid, "name": self.name, "vram": ov(self.vram), "gtt": ov(self.gtt), "gpu": ov(self.gpu), "media": ov(self.media)})
+    }
+    pub fn to_value(&self) -> Value {
+        json!({"card": self.card, "pid": self.pid, "name": self.name, "vram": ov(self.vram), "gtt": ov(self.gtt), "gpu": ov(self.gpu), "media": ov(self.media)})
+    }
+}
+
+fn opt_desc(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    b.unwrap_or(-1.0).partial_cmp(&a.unwrap_or(-1.0)).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// `gpuProcRows(clients, now, max)`.
+pub fn gpu_proc_rows(clients: &[GpuClient], now: f64, max: usize) -> Vec<GpuProcRow> {
+    let add = |a: Option<f64>, b: Option<f64>| match b {
+        None => a,
+        Some(b) => Some(a.unwrap_or(0.0) + b),
+    };
+    let mut by: IndexMap<(String, i64), GpuProcRow> = IndexMap::new();
+    for c in clients {
+        let (g, m) = match c.prev {
+            Some((pg, pm, at)) => {
+                let dt_ns = (now - at) * 1e6;
+                let pct = |cur: Option<f64>, old: Option<f64>| match (cur, old) {
+                    (Some(cur), Some(old)) if dt_ns > 0.0 && cur >= old => Some(((cur - old) / dt_ns) * 100.0),
+                    _ => None,
+                };
+                (pct(c.gpu_ns, pg), pct(c.media_ns, pm))
+            }
+            None => (None, None),
+        };
+        let r = by.entry((c.card.clone(), c.pid)).or_insert_with(|| GpuProcRow {
+            card: c.card.clone(),
+            pid: c.pid,
+            name: c.name.clone(),
+            vram: None,
+            gtt: None,
+            gpu: None,
+            media: None,
+        });
+        r.vram = add(r.vram, c.vram);
+        r.gtt = add(r.gtt, c.gtt);
+        r.gpu = add(r.gpu, g);
+        r.media = add(r.media, m);
+    }
+    let mut rows: Vec<GpuProcRow> = by
+        .into_values()
+        .map(|mut r| {
+            r.gpu = r.gpu.map(|x| r1(x.min(100.0)));
+            r.media = r.media.map(|x| r1(x.min(100.0)));
+            r
+        })
+        .collect();
+    rows.sort_by(|a, b| opt_desc(a.gpu, b.gpu).then(opt_desc(a.vram, b.vram)).then(a.pid.cmp(&b.pid)));
+    let mut per: HashMap<String, usize> = HashMap::new();
+    rows.retain(|r| {
+        let n = per.entry(r.card.clone()).or_insert(0);
+        *n += 1;
+        *n <= max
+    });
+    rows
+}
+
+pub const NVIDIA_QUERY: &str = "index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,clocks.gr,clocks.mem,clocks.max.gr,clocks.max.mem,pci.bus_id";
+pub const NVIDIA_MEDIA: &str = ",utilization.encoder,utilization.decoder";
+pub const NVIDIA_APPS: &str = "pid,process_name,used_memory,gpu_bus_id";
+
+/// `nvidiaGpus(smi, apps, max)`: NVIDIA GPUs from nvidia-smi CSV output.
+pub fn nvidia_gpus(smi: &str, apps: &str, max: usize) -> Vec<Value> {
+    const MIB: f64 = 1048576.0;
+    let mut procs: IndexMap<String, Vec<(i64, String, Option<f64>)>> = IndexMap::new();
+    for line in apps.split('\n') {
+        let f: Vec<&str> = line.split(',').map(js_trim).collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let Some(pid) = sys_num(Some(f[0])) else { continue };
+        if pid.fract() != 0.0 || pid <= 0.0 {
+            continue;
+        }
+        let mem = sys_num(Some(f[2]));
+        let base = f[1].rsplit('/').next().unwrap_or("");
+        let name = if base.is_empty() { f[1] } else { base };
+        procs.entry(f[3].to_lowercase()).or_default().push((pid as i64, name.to_string(), mem.map(|m| m * MIB)));
+    }
+    let mut out = Vec::new();
+    for line in smi.split('\n') {
+        let f: Vec<&str> = line.split(',').map(js_trim).collect();
+        if f.len() < 15 {
+            continue;
+        }
+        let n = |i: usize| f.get(i).and_then(|x| sys_num(Some(x)));
+        let (busy, used, total) = (n(2), n(4), n(5));
+        if busy.is_none() && total.is_none() {
+            continue;
+        }
+        let mut list = procs.get(&f[14].to_lowercase()).cloned().unwrap_or_default();
+        list.sort_by(|a, b| opt_desc(a.2, b.2).then(a.0.cmp(&b.0)));
+        list.truncate(max);
+        let plist: Vec<Value> = list
+            .iter()
+            .map(|(pid, name, vram)| json!({"pid": pid, "name": name, "vram": ov(*vram), "gtt": null, "gpu": null, "media": null}))
+            .collect();
+        out.push(json!({
+            "name": format!("nvidia{}", f[0]), "busy": ov(busy), "vramUsed": ov(used.map(|x| x * MIB)), "vramTotal": ov(total.map(|x| x * MIB)),
+            "vendor": "nvidia", "model": if f[1].is_empty() { Value::Null } else { json!(f[1]) },
+            "memBusy": ov(n(3)), "gttUsed": null, "gttTotal": null,
+            "sclk": ov(n(10)), "sclkMax": ov(n(12)), "mclk": ov(n(11)), "mclkMax": ov(n(13)),
+            "enc": ov(n(15)), "dec": ov(n(16)), "encShared": false,
+            "temp": ov(n(6)), "tempHot": null, "tempMem": null,
+            "power": ov(n(7).map(r1)), "powerCap": ov(n(8).map(r1)),
+            "fan": null, "fanMax": null, "fanPct": ov(n(9)),
+            "procs": plist,
+        }));
+    }
+    out
 }
 
 // ------------------------------------------------------------------------------ parity
+
+/// Corpus `GpuFiles` object → [`GpuFiles`] (null / missing = None).
+fn gpu_files(o: &Value) -> GpuFiles {
+    let g = |k: &str| o.get(k).filter(|v| !v.is_null()).map(js::js_string);
+    let hwmon = o.get("hwmon").and_then(|h| h.as_object()).map(|m| {
+        m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), js::js_string(v))).collect::<HashMap<_, _>>()
+    });
+    GpuFiles {
+        busy: g("busy"),
+        vram_used: g("vramUsed"),
+        vram_total: g("vramTotal"),
+        mem_busy: g("memBusy"),
+        gtt_used: g("gttUsed"),
+        gtt_total: g("gttTotal"),
+        vcn: g("vcn"),
+        sclk: g("sclk"),
+        mclk: g("mclk"),
+        uevent: g("uevent"),
+        model: g("model"),
+        hwmon,
+    }
+}
 
 /// L1 parity entry point for the sysparse corpus: `f` = the JS function name, `input` = its
 /// argument array (Maps as `[key, value]` entry arrays). Returns the JS result as JSON (Maps as
@@ -730,13 +1185,6 @@ pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
                     .collect()
             })
             .unwrap_or_default()
-    };
-    let opt_str = |v: &Value| -> Option<String> {
-        if v.is_null() {
-            None
-        } else {
-            Some(js::js_string(v))
-        }
     };
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     Some(match f {
@@ -863,10 +1311,44 @@ pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
             let out = pick_procs(&rows, get("top", 14.0) as usize, get("max", 24.0) as usize, get("minAgentCpu", 0.5));
             Value::Array(out.iter().map(ProcRow::to_value).collect())
         }
-        "parseGpu" => {
-            let o = arg(1);
-            let (b, u, t) = (opt_str(&o["busy"]), opt_str(&o["vramUsed"]), opt_str(&o["vramTotal"]));
-            parse_gpu(&js::js_string(arg(0)), b.as_deref(), u.as_deref(), t.as_deref()).unwrap_or(Value::Null)
+        "parseGpu" => parse_gpu(&js::js_string(arg(0)), &gpu_files(arg(1))).unwrap_or(Value::Null),
+        "parseUevent" => {
+            let u = parse_uevent(&text(0));
+            json!({"driver": u.driver, "slot": u.slot, "vendor": u.vendor, "device": u.device})
+        }
+        "parseDpm" => parse_dpm(&text(0))
+            .map(|(cur, max)| json!({"cur": cur.map(jn).unwrap_or(Value::Null), "max": jn(max)}))
+            .unwrap_or(Value::Null),
+        "pciName" => pci_name(&text(0), &text(1), &text(2)).map(Value::String).unwrap_or(Value::Null),
+        "parseFdinfo" => parse_fdinfo(&text(0)).map(|c| c.to_value()).unwrap_or(Value::Null),
+        "gpuProcRows" => {
+            let on = |v: &Value| if v.is_null() { None } else { Some(numv(v)) };
+            let clients: Vec<GpuClient> = arg(0)
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|c| GpuClient {
+                            card: s(&c["card"]),
+                            pid: numv(&c["pid"]) as i64,
+                            name: s(&c["name"]),
+                            vram: on(&c["vram"]),
+                            gtt: on(&c["gtt"]),
+                            gpu_ns: on(&c["gpuNs"]),
+                            media_ns: on(&c["mediaNs"]),
+                            prev: c
+                                .get("prev")
+                                .filter(|p| !p.is_null())
+                                .map(|p| (on(&p["gpuNs"]), on(&p["mediaNs"]), numv(&p["at"]))),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let max = if arg(2).is_null() { 16 } else { numv(arg(2)) as usize };
+            Value::Array(gpu_proc_rows(&clients, numv(arg(1)), max).iter().map(GpuProcRow::to_value).collect())
+        }
+        "nvidiaGpus" => {
+            let max = if arg(2).is_null() { 16 } else { numv(arg(2)) as usize };
+            Value::Array(nvidia_gpus(&text(0), &text(1), max))
         }
         _ => return None,
     })

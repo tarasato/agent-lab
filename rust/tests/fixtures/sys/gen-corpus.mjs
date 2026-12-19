@@ -104,5 +104,38 @@ for (let i = 0; i < 30; i++) {
 const GV = [null, '7\n', '', ' ', '1024', 'x', '0x10', 'Infinity', '-3'];
 for (let i = 0; i < 30; i++) call('parseGpu', 'card' + i, { busy: pick(GV), vramUsed: pick(GV), vramTotal: pick(GV) });
 
+// GPU (nvtop view): random sysfs / hwmon / fdinfo / pci.ids / nvidia-smi text
+const HV = [null, '50000\n', '0', ' 41500 ', 'x', '', '1e3', '-5000', '255', '128\n', '1951000000'];
+const LB = [null, 'edge', 'junction\n', 'mem', 'hotspot', 'Memory', 'sclk', 'mclk', 'other', ''];
+const DPM = [null, '', '0: 500Mhz \n1: 1955Mhz *\n2: 2740Mhz \n', '0: 96Mhz\n', 'S: 1Mhz *\n3: 9MHZ *', 'junk'];
+const UE = [null, '', 'DRIVER=amdgpu\nPCI_ID=1002:7590\nPCI_SLOT_NAME=0000:03:00.0', 'DRIVER=xe', 'DRIVER=nvidia\nPCI_ID=10DE:2204', '=\nDRIVER'];
+for (let i = 0; i < 40; i++) {
+  const hw = rnd() < 0.2 ? null : Object.fromEntries(sp.HWMON_FILES.map((k) => [k, k.endsWith('_label') ? pick(LB) : pick(HV)]).filter(() => rnd() < 0.7));
+  call('parseGpu', 'card' + i, { busy: pick(GV), vramUsed: pick(GV), vramTotal: pick(GV), memBusy: pick(GV), gttUsed: pick(GV), gttTotal: pick(GV), vcn: pick(GV), sclk: pick(DPM), mclk: pick(DPM), uevent: pick(UE), model: pick([null, '', ' AMD X ', 'Y']), hwmon: hw });
+}
+for (const t of UE) call('parseUevent', t);
+for (const t of DPM) call('parseDpm', t);
+const ENG = ['gfx', 'compute', 'dec', 'enc', 'enc_1', 'vcn_unified', 'jpeg', 'sdma', 'render', 'video', 'copy', 'capacity-gfx', 'ccs'];
+const SZ = ['0', '12 KiB', '4 MiB', '1 GiB', '7', 'x KiB', '3 TiB', '5  KiB'];
+const fdText = () => {
+  const lines = [];
+  if (rnd() < 0.9) lines.push('drm-client-id:\t' + pick(['1', '20', '', ' 7 ']));
+  if (rnd() < 0.8) lines.push('drm-pdev:\t' + pick(['0000:03:00.0', '0000:0A:00.0', '']));
+  if (rnd() < 0.5) lines.push('drm-driver:\t' + pick(['amdgpu', 'i915']));
+  for (const k of ['drm-memory-vram', 'drm-resident-vram', 'drm-total-vram', 'drm-memory-gtt', 'drm-resident-gtt', 'drm-total-gtt']) if (rnd() < 0.3) lines.push(k + ':\t' + pick(SZ));
+  for (let j = int(5); j > 0; j--) lines.push('drm-engine-' + pick(ENG) + ':\t' + pick(['0 ns', '123456789 ns', '67098079526 ns', 'x ns', '5']));
+  return lines.join('\n') + (rnd() < 0.5 ? '\n' : '');
+};
+for (let i = 0; i < 40; i++) call('parseFdinfo', fdText());
+const IDS = '1002  AMD\n\t7590  Navi 44 [Radeon RX 9060 XT]\n\t1111  Plain\n10de  NVIDIA\n\t2204  GA102 [GeForce RTX 3090]\n';
+for (const [v, d] of [['1002', '7590'], ['1002', '1111'], ['10DE', '2204'], ['8086', '0001'], ['10de', '7590'], [null, null]]) call('pciName', IDS, v, d);
+for (let i = 0; i < 30; i++) {
+  const clients = Array.from({ length: int(8) }, () => ({ card: pick(['card0', 'card1']), pid: 1 + int(6), name: pick(['a', 'b']), vram: pick([null, 0, 1024, 5e8]), gtt: pick([null, 0, 4096]), gpuNs: pick([null, 0, 1e9, 3e9]), mediaNs: pick([null, 0, 1e6]), prev: rnd() < 0.3 ? null : { gpuNs: pick([null, 0, 5e8, 2e9, 4e9]), mediaNs: pick([null, 0]), at: pick([0, 1000, 2000, 3000]) } }));
+  call('gpuProcRows', clients, pick([2000, 3000, 4500.5]), pick([1, 2, 16]));
+}
+const NV = ['0, RTX, 37, 12, 2048, 24576, 61, 123.45, 350.00, 30, 1710, 9751, 2100, 9751, 00000000:01:00.0', '1, T4, [N/A], 0, 10, 100, 40, [N/A], 70, [N/A], 300, 5000, 1590, 5001, 00000000:02:00.0, 4, 5', 'short, line'];
+const NA = ['1, /a/b, 10, 00000000:01:00.0', '2, c, [N/A], 00000000:01:00.0', '3, /x/, 5, 00000000:02:00.0', 'q, w, e, r'];
+for (let i = 0; i < 12; i++) call('nvidiaGpus', NV.filter(() => rnd() < 0.7).join('\n'), NA.filter(() => rnd() < 0.7).join('\n'), pick([1, 16]));
+
 fs.writeFileSync(path.join(here, 'sysparse.json'), JSON.stringify(cases, null, 0).replace(/\},\{"fn"/g, '},\n{"fn"') + '\n');
 console.log(`${cases.length} cases`);

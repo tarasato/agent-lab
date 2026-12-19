@@ -279,15 +279,56 @@ fn pick_procs_busiest_plus_busy_or_linked_capped() {
     assert!(!out.iter().any(|r| r.pid == 7), "idle unlinked helpers stay out");
 }
 
+fn gpu_nulls(
+    name: &str,
+    busy: serde_json::Value,
+    used: serde_json::Value,
+    total: serde_json::Value,
+) -> serde_json::Value {
+    json!({"name": name, "busy": busy, "vramUsed": used, "vramTotal": total, "vendor": null, "model": null, "memBusy": null, "gttUsed": null, "gttTotal": null,
+        "sclk": null, "sclkMax": null, "mclk": null, "mclkMax": null, "enc": null, "dec": null, "encShared": false, "temp": null, "tempHot": null, "tempMem": null,
+        "power": null, "powerCap": null, "fan": null, "fanMax": null, "fanPct": null, "procs": []})
+}
+
 #[test]
 fn gpu_sysfs_values() {
+    let f = |b: Option<&str>, u: Option<&str>, t: Option<&str>| GpuFiles {
+        busy: b.map(String::from),
+        vram_used: u.map(String::from),
+        vram_total: t.map(String::from),
+        ..Default::default()
+    };
     assert_eq!(
-        parse_gpu("card0", Some("7\n"), Some("1024\n"), Some("8192\n")),
-        Some(json!({"name": "card0", "busy": 7, "vramUsed": 1024, "vramTotal": 8192}))
+        parse_gpu("card0", &f(Some("7\n"), Some("1024\n"), Some("8192\n"))),
+        Some(gpu_nulls("card0", json!(7), json!(1024), json!(8192)))
     );
     assert_eq!(
-        parse_gpu("card1", None, None, Some("4096")),
-        Some(json!({"name": "card1", "busy": null, "vramUsed": null, "vramTotal": 4096}))
+        parse_gpu("card1", &f(None, None, Some("4096"))),
+        Some(gpu_nulls("card1", json!(null), json!(null), json!(4096)))
     );
-    assert_eq!(parse_gpu("card2", None, None, None), None, "no amdgpu files: no GPU row");
+    assert_eq!(parse_gpu("card2", &f(None, None, None)), None, "no amdgpu files: no GPU row");
+}
+
+#[test]
+fn nvtop_fdinfo_and_proc_rows() {
+    let c = parse_fdinfo("drm-driver:\tamdgpu\ndrm-client-id:\t20\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t95168 KiB\ndrm-engine-gfx:\t2000000000 ns\ndrm-engine-dec:\t5 ns\ndrm-engine-sdma:\t9 ns\n").unwrap();
+    assert_eq!((c.client.as_str(), c.vram, c.gpu_ns, c.media_ns), ("20", Some(95168.0 * 1024.0), Some(2e9), Some(5.0)));
+    assert_eq!(parse_fdinfo("pos: 0\n"), None);
+    let cl = |pid: i64, g: f64, prev: Option<f64>| GpuClient {
+        card: "card0".into(),
+        pid,
+        name: "x".into(),
+        vram: Some(1.0),
+        gtt: None,
+        gpu_ns: Some(g),
+        media_ns: None,
+        prev: prev.map(|p| (Some(p), None, 0.0)),
+    };
+    let rows = gpu_proc_rows(&[cl(7, 3e9, Some(1.5e9)), cl(9, 1e9, None)], 2000.0, 16);
+    assert_eq!((rows[0].pid, rows[0].gpu), (7, Some(75.0)));
+    assert_eq!((rows[1].pid, rows[1].gpu), (9, None));
+    assert_eq!(
+        pci_name("1002  AMD\n\t7590  Navi 44 [Radeon RX 9060 XT]\n", "1002", "7590").as_deref(),
+        Some("AMD Radeon RX 9060 XT")
+    );
 }

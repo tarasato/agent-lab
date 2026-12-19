@@ -16,7 +16,9 @@
 // - linkShells:    { shells, agents, sidRoot: [[sid, pid]], sticky: [[pid, {sid, aid, at}]], before, after }
 //                  output = { links: [[pid, {sid, aid}]], sticky: [[pid, {sid, aid, at}]] (after the call) }
 // - pickProcs:     [rows, { top, max, minAgentCpu }]
-// - parseGpu:      [name, { busy, vramUsed, vramTotal }]
+// - parseGpu:      [name, { busy, vramUsed, vramTotal, memBusy, gttUsed, gttTotal, vcn, sclk, mclk, uevent, model, hwmon: { file: text } }]
+// - parseUevent / parseDpm / parseFdinfo: [text] · pciName: [text, vendor, device]
+// - gpuProcRows:   [clients, now, max] · nvidiaGpus: [smiCsv, appsCsv, max]
 // - assetVersions: { root: '' }            '' = the repo root
 // - demoSchedule:  { scenario, round, t0 } output = [[offsetMs, events], ...]; plus demoRoundMs: [scenario]
 // - dateParse:     { s, tz }               tz = CORPUS_TZ (local-time cases need it)
@@ -33,6 +35,7 @@ import { createState, applyEvent, snapshot } from '../lib/state.mjs';
 import {
   parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, rate, parsePidStat,
   procName, looksLikeTest, isClaudeProc, classifyProcs, cmdMatches, linkShells, pickProcs, parseGpu,
+  parseUevent, parseDpm, pciName, parseFdinfo, gpuProcRows, nvidiaGpus,
 } from '../lib/sysparse.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
 import { assetVersions } from '../server.mjs';
@@ -520,6 +523,43 @@ function applySeq(name, events, now = NOW, every = 1) {
   rows.push({ pid: 8, name: 'busy', cpu: 0.5, role: 'agent', test: false, link: null });
   for (const o of [{ top: 5, max: 8 }, {}, { top: 0, max: 2 }, { top: 40, max: 40 }, { top: 3, max: 10, minAgentCpu: 0.6 }]) add('pickProcs', [rows, o], pickProcs(rows, o));
   for (const args of [['card0', { busy: '7\n', vramUsed: '1024\n', vramTotal: '8192\n' }], ['card1', { busy: null, vramUsed: null, vramTotal: '4096' }], ['card2', {}], ['card3', { busy: ' ', vramUsed: 'x', vramTotal: '' }], ['card4', { busy: '0', vramUsed: '1e3', vramTotal: null }]]) add('parseGpu', args, parseGpu(...args));
+  // nvtop view: AMD sysfs card, hwmon, fdinfo, pci.ids, NVIDIA CSV
+  const ue = 'DRIVER=amdgpu\nPCI_CLASS=30000\nPCI_ID=1002:7590\nPCI_SUBSYS_ID=1DA2:D509\nPCI_SLOT_NAME=0000:03:00.0\n';
+  for (const t of [ue, '', 'DRIVER=i915\nPCI_ID=8086:A780', '=x\nPCI_ID=:12\nPCI_SLOT_NAME= 0000:0A:00.0 \nDRIVER = xe ', null]) add('parseUevent', [t], parseUevent(t));
+  const dpm = '0: 500Mhz \n1: 1955Mhz *\n2: 2740Mhz \n';
+  for (const t of [dpm, '0: 96Mhz \n1: 456Mhz \n5: 1258Mhz *\n', '0: 300Mhz\n1: 800MHz', '', 'S: 19Mhz *\n0: 1200Mhz', ' 3:   12mhz   *', null]) add('parseDpm', [t], parseDpm(t));
+  const ids = '# comment\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t7590  Navi 44 [Radeon RX 9050 / 9060 XT]\n\t\t1da2 d509  Pulse\n\t73bf  Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]\n\t1234  Plain Name\n\t5678  [ ]\n10de  NVIDIA Corporation\n\t2204  GA102 [GeForce RTX 3090]\n8086  Intel Corporation\n\ta780  Raptor Lake-S GT1 [UHD Graphics 770]\n\tabcd  Intel Arc Thing\nC 00  Unclassified device\n\t7590  not this\n';
+  for (const [v, d] of [['1002', '7590'], ['1002', '73BF'], ['1002', '1234'], ['1002', '5678'], ['10de', '2204'], ['8086', 'a780'], ['8086', 'abcd'], ['1002', '2204'], ['zz', '7590'], ['1002', '75901'], ['', ''], ['1da2', 'd509']]) add('pciName', [ids, v, d], pciName(ids, v, d));
+  add('pciName', ['', '1002', '7590'], pciName('', '1002', '7590'));
+  const fdA = 'pos:\t0\nflags:\t02100002\nmnt_id:\t29\ndrm-driver:\tamdgpu\ndrm-client-id:\t20\ndrm-pdev:\t0000:03:00.0\npasid:\t20\ndrm-total-vram:\t95168 KiB\ndrm-resident-gtt:\t6152 KiB\ndrm-memory-vram:\t95168 KiB\ndrm-memory-gtt: \t6152 KiB\ndrm-memory-cpu: \t0 KiB\ndrm-engine-gfx:\t67098079526 ns\ndrm-engine-compute:\t1000 ns\ndrm-engine-dec:\t500 ns\ndrm-engine-enc:\t25 ns\ndrm-engine-sdma:\t9999 ns\ndrm-engine-capacity-gfx:\t2\n';
+  const fdB = 'drm-driver:\ti915\ndrm-client-id:\t7\ndrm-pdev:\t0000:00:02.0\ndrm-total-system0:\t4 MiB\ndrm-resident-vram:\t2 MiB\ndrm-engine-render:\t123 ns\ndrm-engine-video:\t9 ns\ndrm-engine-copy:\t5 ns\ndrm-engine-video-enhance:\t1 ns\n';
+  const fdC = 'drm-client-id:\t\ndrm-engine-gfx:\t5 ns\n';
+  for (const t of [fdA, fdB, fdC, 'pos: 0\nflags: 1\n', 'drm-client-id: 3\ndrm-total-vram: 1 GiB\ndrm-total-gtt: 12\ndrm-engine-gfx: x ns\ndrm-engine-gfx: 5 ns\n', 'drm-client-id: 4\ndrm-memory-vram: 3 TiB\n:x\n', '', null]) add('parseFdinfo', [t], parseFdinfo(t));
+  const cl = (card, pid, name, vram, gtt, gpuNs, mediaNs, prev) => ({ card, pid, name, vram, gtt, gpuNs, mediaNs, prev });
+  const clients = [
+    cl('card0', 10, 'Xwayland', 97464320, 8396800, 5e9, null, { gpuNs: 4.9e9, mediaNs: null, at: 8000 }),
+    cl('card0', 10, 'Xwayland', 1024, null, 3e9, 10, { gpuNs: 3e9, mediaNs: 0, at: 8000 }),
+    cl('card0', 22, 'chromium', 441991168, 25182208, 9e9, 0, { gpuNs: 7e9, mediaNs: 0, at: 8000 }),
+    cl('card0', 33, 'steam', 149524480, null, 1e9, null, null),
+    cl('card0', 44, 'game', 5e9, 1e6, 2e9, null, { gpuNs: 2.5e9, mediaNs: null, at: 8000 }),
+    cl('card1', 55, 'blender', 2e9, 0, 1e12, 0, { gpuNs: 0, mediaNs: 0, at: 9999 }),
+    cl('card1', 66, 'idle', null, null, null, null, { gpuNs: null, mediaNs: null, at: 8000 }),
+    cl('card0', 77, 'same', 100, 0, 1e9, 0, { gpuNs: 1e9, mediaNs: 0, at: 10000 }),
+  ];
+  for (const [now, max] of [[10000, 16], [10000, 2], [8000, 16], [12345.5, 1]]) add('gpuProcRows', [clients, now, max], gpuProcRows(clients, now, max));
+  add('gpuProcRows', [[], 1, 16], gpuProcRows([], 1, 16));
+  const smi = '0, NVIDIA GeForce RTX 3090, 37, 12, 2048, 24576, 61, 123.45, 350.00, 30, 1710, 9751, 2100, 9751, 00000000:01:00.0, 3, 0\n1, Tesla T4, [N/A], 0, [N/A], [N/A], 40, [Not Supported], 70.00, [N/A], 300, 5000, 1590, 5001, 00000000:02:00.0\nbad line\n2, X, , , , , , , , , , , , , 00000000:03:00.0\n';
+  const apps = '1234, /usr/bin/python3, 1500, 00000000:01:00.0\n99, blender, [N/A], 00000000:01:00.0\n5678, /opt/x/train, 1500, 00000000:01:00.0\n7, ollama, 800, 00000000:02:00.0\nx, y, 1, 00000000:01:00.0\n0, z, 1, 00000000:01:00.0\n1.5, w, 1, 00000000:01:00.0\n';
+  for (const [a, b, m] of [[smi, apps, 16], [smi, apps, 1], [smi, '', 16], ['', apps, 16], [null, null, 16]]) add('nvidiaGpus', [a, b, m], nvidiaGpus(a, b, m));
+  const hw = { temp1_input: '50000\n', temp1_label: 'edge\n', temp2_input: '53000\n', temp2_label: 'junction\n', temp3_input: '72000\n', temp3_label: 'mem\n', power1_average: '45000000\n', power1_cap: '175000000\n', fan1_input: '0\n', fan1_max: '3600\n', pwm1: '0\n', freq1_input: '1951000000\n', freq1_label: 'sclk\n', freq2_input: '1258000000\n', freq2_label: 'mclk\n' };
+  const full = { busy: '22\n', vramUsed: '1858142208\n', vramTotal: '8539602944\n', memBusy: '8\n', gttUsed: '316735488\n', gttTotal: '25066635264\n', vcn: '0\n', sclk: dpm, mclk: '0: 96Mhz \n5: 1258Mhz *\n', uevent: ue, model: 'AMD Radeon RX 9050 / 9060 XT', hwmon: hw };
+  for (const args of [
+    ['card0', full],
+    ['card0', { ...full, hwmon: null, model: '  ' }],
+    ['card1', { busy: '5', hwmon: { temp1_input: '41500', power1_input: '12345678', pwm1: '128', pwm1_max: '255', freq1_input: '800000000', freq1_label: 'mclk' }, sclk: dpm, uevent: 'DRIVER=radeon' }],
+    ['card2', { vramTotal: '1', hwmon: { temp1_input: '1', temp1_label: 'hotspot', temp2_input: '2', temp2_label: 'Memory', temp3_input: '3', temp3_label: 'junction', pwm1: '50', pwm1_max: '0' } }],
+    ['card3', { busy: '1', hwmon: { temp1_input: 'x', temp2_input: '33333', temp2_label: 'other', pwm1: '100', pwm1_max: '200' }, sclk: 'garbage', mclk: '0: 100Mhz\n' }],
+  ]) add('parseGpu', args, parseGpu(...args));
 }
 
 // ---------------------------------------------------------------------------------------------

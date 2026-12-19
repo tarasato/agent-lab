@@ -742,6 +742,11 @@ test('world: an expanded herald board drags (mouse + touch) without panning the 
     const bz = h.city.debug.banners.find((b) => b.sid === 's1');
     h.view.fire('wheel', { preventDefault() {}, deltaY: -200, deltaMode: 0, clientX: bz.x + 40, clientY: bz.y + bz.h + 60 });
     h.tick(16, 2);
+    // pan right a little so Aurora's island edge is on screen (its board is not held at the view edge)
+    h.view.fire('pointerdown', { type: 'pointerdown', pointerId: 9, pointerType: 'mouse', clientX: 300, clientY: h.view.height - 5 });
+    h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 330, clientY: h.view.height - 5 });
+    h.view.fire('pointerup', { type: 'pointerup', pointerId: 9, pointerType: 'mouse', clientX: 330, clientY: h.view.height - 5 });
+    h.tick(16, 2);
     const b0 = h.city.debug.banners.find((b) => b.sid === 's1');
     assert.ok(b0.open, 'Aurora shows its full board');
     const cam0 = { ...h.city.debug.cam };
@@ -822,4 +827,38 @@ test('mainboard (Datacenter view): one header per country, the PCH toggles the l
   const ov = withLists.hits.find((x) => x.id === 'lists');
   assert.ok(ov, 'the lists overlay is tappable (hides it)');
   for (const x of withLists.hits) if (x !== ov) assert.ok(x.y + x.h <= ov.y || x.y >= ov.y + ov.h, `${x.id} is not under the overlay`);
+});
+
+test('nvtop: the GPU card shows %, VRAM, temperature + a history; tapping it opens nvtop with the GPU processes', async () => {
+  const { drawBtop, drawNvtop, createHistory, pushSample } = await import('../public/btop.js');
+  globalThis.performance ||= { now: () => 0 };
+  const hist = createHistory();
+  const gpu = (busy) => ({ name: 'card0', busy, vramUsed: 2e9, vramTotal: 8e9, vendor: 'amd', model: 'AMD Radeon RX 9060 XT', memBusy: 8, gttUsed: 3e8, gttTotal: 2.5e10, sclk: 1955, sclkMax: 2740, mclk: 1258, mclkMax: 1258, enc: 0, dec: 0, encShared: true, temp: 51, tempHot: 54, tempMem: 72, power: 36, powerCap: 175, fan: 0, fanMax: 3600, fanPct: 0,
+    procs: [{ pid: 4362, name: 'chromium', vram: 4.4e8, gtt: 2.5e7, gpu: 11.8, media: 0 }, { pid: 1542, name: 'Xwayland', vram: 9.7e7, gtt: null, gpu: null, media: null }] });
+  const sample = (busy) => ({ t: 1, platform: 'linux', cpu: { total: 10, cores: [10, 10] }, cores: 2, load: [1, 1, 1], mem: { total: 8e9, used: 4e9, avail: 4e9, swapTotal: 0, swapUsed: 0 }, net: { rx: 0, tx: 0 }, disk: { read: 0, write: 0 }, gpu: [gpu(busy)], uptime: 60, procs: [], nproc: 10 });
+  for (const b of [10, 40, 23]) pushSample(hist, sample(b));
+  assert.deepEqual(hist.gpus[0].busy, [10, 40, 23], 'per-GPU history');
+  assert.equal(hist.gpus[0].vram[2], 25);
+  const ctx = fakeCtx();
+  const info = { dpr: 1, linkOf: () => null, countries: [], t: 1 };
+  texts.length = 0;
+  const r = drawBtop(ctx, { x: 0, y: 0, w: 1600, h: 900 }, hist, info);
+  assert.ok(r.hits.some((x) => x.id === 'gpu'), 'the GPU card is tappable');
+  for (const s of ['23%', 'AMD Radeon RX 9060 XT', 'VRAM 1.9G/7.5G', '51°C · 36W', '▸ NVTOP']) assert.ok(texts.some((t) => t.s === s), s);
+  texts.length = 0;
+  const open = drawBtop(ctx, { x: 0, y: 0, w: 1600, h: 900 }, hist, { ...info, nvtop: true, nvtopLabel: 'GPU · nvtop' });
+  assert.ok(open.hits.some((x) => x.id === 'nvclose') && open.hits.some((x) => x.id === 'nvtop'), 'nvtop has its ✕');
+  assert.ok(!open.hits.some((x) => x.id === 'gpu' && x.x >= open.hits.find((y) => y.id === 'nvtop').x), 'nothing tappable under the panel');
+  for (const s of ['GPU · nvtop', 'chromium', 'Xwayland', '4362', '11.8', '420M']) assert.ok(texts.some((t) => t.s === s), s);
+  assert.ok(texts.some((t) => /TEMP 51°C hot 54°C mem 72°C/.test(t.s)), 'sensors');
+  assert.ok(texts.some((t) => /GFX 1955\/2740MHz/.test(t.s) && /ENC\/DEC 0%/.test(t.s)), 'clocks + encode / decode');
+  // the in-world panel (phone width) and no GPU
+  texts.length = 0;
+  drawNvtop(ctx, { x: 0, y: 0, w: 380, h: 420 }, hist, 2);
+  assert.ok(texts.some((t) => t.s === 'chromium'));
+  const none = createHistory();
+  pushSample(none, { ...sample(0), gpu: [] });
+  texts.length = 0;
+  drawNvtop(ctx, { x: 0, y: 0, w: 600, h: 300 }, none, 1);
+  assert.ok(texts.some((t) => t.s.startsWith('no GPU reported')));
 });
