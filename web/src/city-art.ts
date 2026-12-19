@@ -2,7 +2,7 @@
 // a walled, blended sci-fi + magic city on its own landmass. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
-import { valueNoise, DC_RING } from '/lib/world.mjs';
+import { valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
@@ -1035,51 +1035,20 @@ export function drawUplink(cx: number, by: number, t: number, info: LandmarkInfo
   if (blink) glow(hx + 3, hy - 10, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
 }
 
-/** What drawDcIsland shows of each country: its port on the ring (angle), colour, working agents, asleep. */
-export interface DcPort { angle: number; color: Color; working: number; sleeping: boolean }
-
 /**
- * The shared Datacenter on its own island (world px; `dc` = DcSite): a circuit-board plateau
- * with this machine's datacenter building in the middle, drawn twice the size of the old plaza
- * one (CPU hall per core, RAM tank, disk drums, network mast, GPU crystal), a mana spire behind it
- * glowing with total CPU, and a ring of ports, one per country, each in the country colour, lit
- * while that country has agents working. Only numbers the btop sample has; nothing invented.
+ * Under the mainboard on the Datacenter island (world px; `b` = where the board lies): its shadow
+ * and standoffs, and a rune rim that breathes with this machine's CPU (the board itself is drawn
+ * crisp over the world by the view: btop.js renderBoardAt).
  */
-export function drawDcIsland(dc: { x: number; y: number; w: number; h: number; land: Rect; core: Point }, t: number, sys: SysView, conn: string, ports: DcPort[]) {
-  const on = !!sys.on, cpu = on ? Math.max(0, Math.min(100, sys.cpu || 0)) / 100 : 0;
-  const { core } = dc;
-  const R = DC_RING, RY = 0.6;
-  // the ring road (where the ley-lines land) around the hall, with rune studs
-  ctx.strokeStyle = 'rgba(62,240,255,0.3)'; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.ellipse(core.x, core.y, R, R * RY, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.strokeStyle = 'rgba(155,123,255,0.5)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.ellipse(core.x, core.y, R - 6, (R - 6) * RY, 0, 0, Math.PI * 2); ctx.stroke();
-  for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2 + t * 0.05; px(core.x + Math.cos(a) * R, core.y + Math.sin(a) * R * RY, i % 3 ? '#3a4270' : CPAL.violet); }
-  // the mana spire behind the hall: an obelisk of light, brighter with CPU
-  const sx = core.x + 196, sy = core.y + 56; // east of the hall, inside the ring
-  for (let i = 0; i < 120; i++) { const w = Math.max(4, 20 - Math.floor(i / 8)); r(sx - w / 2, sy - i, w, 1, i % 10 ? '#2b3158' : '#4d5893'); }
-  ctx.globalAlpha = (0.25 + 0.6 * cpu) * (0.75 + 0.25 * Math.sin(t * 3)); r(sx - 2, sy - 170, 4, 40, CPAL.cyan); ctx.globalAlpha = 1;
-  for (let i = 0; i < 13; i++) r(sx - Math.min(i, 12 - i), sy - 132 + i, 1 + 2 * Math.min(i, 12 - i), 1, cpu > 0.02 ? CPAL.cyan : '#3a4270');
-  glow(sx, sy - 126, 20 + 40 * cpu, CPAL.cyan, 0.2 + 0.4 * cpu);
-  // orbiting rune motes: as many as cores busy over half (sci-fi + magic)
-  const busyCores = on && sys.cores ? sys.cores.filter((v) => v > 50).length : 0;
-  const nm = Math.min(16, busyCores);
-  for (let i = 0; i < nm; i++) {
-    const a = t * 1.2 + (i / Math.max(1, nm)) * Math.PI * 2;
-    r(sx + Math.cos(a) * 26 - 1, sy - 100 + Math.sin(a) * 8 - 1, 2, 2, i % 2 ? CPAL.magenta : CPAL.cyan);
-  }
-  // the datacenter hall itself, three times the old plaza size
-  ctx.save();
-  ctx.translate(core.x - 20, core.y + 70); ctx.scale(3, 3);
-  r(-56, -1, 112, 3, 'rgba(0,0,0,0.35)');
-  drawDatacenter(0, 0, t, sys, conn);
-  ctx.restore();
-  // the ports: one per country on the ring, in its colour
-  for (const p of ports) {
-    const x = core.x + Math.cos(p.angle) * R, y = core.y + Math.sin(p.angle) * R * RY;
-    r(x - 7, y - 5, 14, 10, '#1a2036'); r(x - 5, y - 3, 10, 6, p.sleeping ? '#2a3050' : hexA(p.color, 0.75));
-    if (!p.sleeping && p.working > 0) { glow(x, y, 12 + 3 * Math.min(6, p.working), p.color, 0.35 + 0.2 * Math.sin(t * 4 + p.angle)); r(x - 1, y - 1, 2, 2, '#ffffff'); }
-  }
+export function drawDcPlinth(b: Rect, t: number, cpu: number) {
+  const k = Math.max(0, Math.min(1, cpu / 100));
+  r(b.x + 6, b.y + 8, b.w, b.h, 'rgba(0,0,0,0.45)');
+  r(b.x - 4, b.y - 4, b.w + 8, b.h + 8, '#141a2e');
+  ctx.globalAlpha = 0.35 + 0.45 * k * (0.75 + 0.25 * Math.sin(t * 3));
+  r(b.x - 4, b.y - 4, b.w + 8, 2, CPAL.violet); r(b.x - 4, b.y + b.h + 2, b.w + 8, 2, CPAL.violet);
+  r(b.x - 4, b.y - 4, 2, b.h + 8, CPAL.cyan); r(b.x + b.w + 2, b.y - 4, 2, b.h + 8, CPAL.cyan);
+  ctx.globalAlpha = 1;
+  for (const [x, y] of [[b.x - 2, b.y - 2], [b.x + b.w + 2, b.y - 2], [b.x - 2, b.y + b.h + 2], [b.x + b.w + 2, b.y + b.h + 2]]) glow(x, y, 10, CPAL.violet, 0.3 + 0.3 * k);
 }
 
 /**
@@ -1117,81 +1086,6 @@ export function drawLeyLink(l: { from: Point; ctrl: Point; to: Point }, t: numbe
     const k = 1 - ((t * (0.15 + 0.3 * info.down) + info.phase * 1.7) % 1);
     const p = at(k), sz = 2.5 * u0;
     ctx.globalAlpha = 0.5 + 0.5 * info.down; r(p.x - sz / 2, p.y - sz / 2, sz, sz, '#9fe8ff'); ctx.globalAlpha = 1;
-  }
-}
-
-/**
- * The datacenter building (on the Datacenter island, tap = the Datacenter view): every metric of this machine is its own
- * building part, drawn three times the plaza scale on the island. Left to right: the CPU hall (one rack column
- * per core, LEDs climbing with that core's load; more than 12 cores share columns), the RAM tank
- * (liquid level = memory used, a small swap tank beside it), the disk drums (spin with disk I/O),
- * the network mast (up / down pulses with traffic) and, when the machine has one, the GPU crystal
- * on the hall roof (glows with GPU busy). The beacon on the hall is the live connection.
- */
-export function drawDatacenter(cx: number, by: number, t: number, sys: SysView, conn: string) {
-  const on = !!sys.on;
-  const x0 = cx - 52;
-  // CPU hall
-  const hx = x0, hw = 50, hy = by - 40;
-  wall(hx, hy, hw, 40, '#262c4c');
-  for (let i = 0; i < 4; i++) r(hx + 3 - i, hy - 4 + i, hw - 6 + 2 * i, 1, i % 2 ? CPAL.violet : '#4d58a8'); // arcane cornice
-  const cores = (on && sys.cores && sys.cores.length ? sys.cores : []);
-  const ncol = Math.max(1, Math.min(12, cores.length || 8));
-  const per = cores.length ? Math.ceil(cores.length / ncol) : 1;
-  const colW = Math.floor((hw - 6) / ncol);
-  for (let c = 0; c < ncol; c++) {
-    let v = 0;
-    if (cores.length) { let s0 = 0, n = 0; for (let k = c * per; k < Math.min(cores.length, (c + 1) * per); k++) { s0 += cores[k]; n++; } v = n ? s0 / n : 0; }
-    const lx = hx + 3 + c * colW, top = hy + 6, hgt = 30;
-    r(lx, top, colW - 1, hgt, '#10142c');
-    const lit = Math.round((Math.max(0, Math.min(100, v)) / 100) * (hgt / 3));
-    for (let j = 0; j < hgt / 3; j++) {
-      const col = j >= 8 ? CPAL.red : j >= 5 ? CPAL.amber : CPAL.lime;
-      const blink = (Math.floor(t * 6 + c + j) % 7) !== 0;
-      r(lx, top + hgt - 3 - j * 3, colW - 1, 2, on && j < lit && blink ? col : '#1e2444');
-    }
-  }
-  // GPU crystal on the roof (only when the machine reports a GPU)
-  if (sys.gpu) {
-    const g = on && sys.gpu.busy != null ? Math.max(0, Math.min(100, sys.gpu.busy)) / 100 : 0;
-    const gx = hx + hw - 10, gy = hy - 12;
-    r(gx - 3, gy + 8, 7, 3, '#3a4270');
-    for (let i = 0; i < 6; i++) r(gx - Math.min(i, 5 - i), gy + i, 1 + 2 * Math.min(i, 5 - i), 1, g > 0.05 ? '#ff9f80' : '#5a4060');
-    if (g > 0.05) glow(gx, gy + 3, 6 + 8 * g, '#ff9f80', 0.25 + 0.4 * g);
-    if (sys.gpu.vram != null) { r(gx - 6, gy + 12, 13, 2, '#141836'); r(gx - 6, gy + 12, Math.round(13 * Math.max(0, Math.min(1, sys.gpu.vram))), 2, '#ff9f80'); }
-  }
-  // the connection beacon on the hall (ok = slow cyan blink, rebuilding = amber, lost = fast red)
-  const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
-  const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
-  r(hx + 8, hy - 7, 3, 3, '#3a4270');
-  px(hx + 9, hy - 8, blink ? bc : on || conn !== 'ok' ? '#1a3a4a' : '#4a2a30');
-  if (blink) glow(hx + 9, hy - 8, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
-  // RAM tank (+ small swap tank)
-  const tx = x0 + 54, tw = 18, th = 34, ty = by - th;
-  const level = (v: number | null | undefined) => (on && v != null ? Math.max(0, Math.min(1, v)) : 0);
-  r(tx, ty, tw, th, '#2a3050'); r(tx + 2, ty + 2, tw - 4, th - 4, '#0e1430');
-  const mh = Math.round((th - 4) * level(sys.mem));
-  const memC = level(sys.mem) > 0.9 ? CPAL.red : level(sys.mem) > 0.75 ? CPAL.amber : '#ffc247';
-  if (mh) { r(tx + 2, ty + th - 2 - mh, tw - 4, mh, hexA(memC, 0.8)); r(tx + 2, ty + th - 2 - mh, tw - 4, 1, '#fff3c8'); px(tx + 4 + Math.floor(t * 3) % (tw - 8), ty + th - 2 - mh + 2 + Math.floor(t * 5) % Math.max(1, mh - 2), '#fff3c8'); }
-  for (let k = 1; k < 4; k++) r(tx + tw - 4, ty + 2 + (k * (th - 4)) / 4, 2, 1, '#8a92c0');
-  ellipse(tx + tw / 2, ty, tw / 2, 3, '#3a4270');
-  if (sys.swap != null) { const sh = Math.round(14 * level(sys.swap)); r(tx + tw + 1, by - 16, 5, 16, '#2a3050'); if (sh) r(tx + tw + 2, by - 1 - sh, 3, sh, '#ff9bd9'); }
-  // disk drums: spin with disk I/O
-  const dx = x0 + 80, spin = on ? (sys.disk || 0) : 0;
-  for (let k = 0; k < 2; k++) {
-    const dy = by - 8 - k * 11;
-    ellipse(dx + 6, dy, 7, 3, '#3a4270'); r(dx - 1, dy - 5, 14, 5, '#2a3050'); ellipse(dx + 6, dy - 5, 7, 3, '#4d5893');
-    const a = t * (1 + 14 * spin) + k;
-    px(dx + 6 + Math.round(Math.cos(a) * 5), dy - 5 + Math.round(Math.sin(a) * 2), spin > 0.02 ? CPAL.lime : '#2a3a2a');
-  }
-  // network mast with a dish: pulses up (tx) and down (rx)
-  const mx = x0 + 98, my = by - 44;
-  r(mx, my, 2, 44, '#8a92c0'); for (let k = 0; k < 44; k += 6) r(mx - 2, my + k, 6, 1, '#5a6090');
-  ellipse(mx - 3, my + 4, 5, 4, '#c9cfe0'); ellipse(mx - 2, my + 4, 3, 3, '#8a92c0'); px(mx - 3, my + 4, CPAL.violet);
-  if (on) {
-    const up = sys.up || 0, down = sys.down || 0;
-    if (up > 0.02) { const k = (t * (1 + 3 * up)) % 1; ctx.globalAlpha = 1 - k; r(mx - 1, my - 4 - k * 14, 4, 2, CPAL.violet); ctx.globalAlpha = 1; }
-    if (down > 0.02) { const k = (t * (1 + 3 * down) + 0.5) % 1; ctx.globalAlpha = 1 - k; r(mx - 1, my - 18 + k * 14, 4, 2, '#9fe8ff'); ctx.globalAlpha = 1; }
   }
 }
 

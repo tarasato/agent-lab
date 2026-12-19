@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, DC_W, DC_H } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -294,16 +294,24 @@ test('datacenter: one shared island, packed with the countries (1..12), never ov
       else if (inLot) assert.ok(o === SEA_CELL, `${n}: only sea around the DC island`);
     }
     assert.ok(mine > 50, `${n}: the island has land (${mine} cells)`);
-    // one ley-line per country, from its uplink mast to a port on the DC ring
+    // the mainboard lies on the island's land, one expansion header per country
+    const board = dcBoard(w);
+    assert.equal(board.L.headers.length, n, `${n}: a header per country`);
+    assert.ok(board.x >= dc.land.x && board.y >= dc.land.y && board.x + board.w <= dc.land.x + dc.land.w + 1e-6 && board.y + board.h <= dc.land.y + dc.land.h + 1e-6, `${n}: the board stays on the land`);
+    // one ley-line per country, from its uplink mast to its own expansion header
     const links = dcLinks(w);
     assert.equal(links.length, n);
-    for (const l of links) {
+    links.forEach((l, i) => {
       const c = w.bySid[l.sid];
+      assert.equal(w.countries[i].sid, l.sid, 'world order');
       const up = c.city.landmarks.find((m) => m.id === 'uplink');
       assert.equal(l.from.x, c.x + up.base.x, 'starts at the uplink mast');
-      assert.ok(Math.abs(Math.hypot(l.to.x - dc.core.x, (l.to.y - dc.core.y) / 0.6) - 170) < 1, "ends on the ring");
+      const h = board.L.headers[i];
+      assert.equal(l.header, i);
+      assert.ok(Math.abs(l.to.x - (board.x + (h.x + h.w / 2) * board.s)) < 1e-6 && Math.abs(l.to.y - (board.y + h.y * board.s)) < 1e-6, 'plugs into its header');
       assert.ok(l.ctrl.y < Math.min(l.from.y, l.to.y), 'arcs over the sea');
-    }
+    });
+    assert.equal(new Set(links.map((l) => `${Math.round(l.to.x)},${Math.round(l.to.y)}`)).size, n, `${n}: every country has its own header`);
   }
   assert.equal(dcSlot(1), 1); assert.equal(dcSlot(12), 6);
   // near the middle of the map: closer to the centre than the average country

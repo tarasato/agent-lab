@@ -41,7 +41,7 @@ export function classifyChange(rel: unknown): Change | null {
 }
 
 /** lib/ modules the server also serves to the browser (keep in step with SHARED in server.mjs). */
-export const SHARED_LIB: Set<string> = new Set(['lib/state.mjs', 'lib/mapping.mjs', 'lib/redact.mjs', 'lib/legend.mjs', 'lib/statusline.mjs', 'lib/layout.mjs', 'lib/groups.mjs', 'lib/live.mjs', 'lib/ambience.mjs', 'lib/sysparse.mjs', 'lib/touch.mjs', 'lib/city.mjs', 'lib/world.mjs']);
+export const SHARED_LIB: Set<string> = new Set(['lib/state.mjs', 'lib/mapping.mjs', 'lib/redact.mjs', 'lib/legend.mjs', 'lib/statusline.mjs', 'lib/layout.mjs', 'lib/groups.mjs', 'lib/live.mjs', 'lib/ambience.mjs', 'lib/sysparse.mjs', 'lib/touch.mjs', 'lib/city.mjs', 'lib/world.mjs', 'lib/board.mjs']);
 
 export interface BatchPlan { restart: boolean; css: boolean; js: boolean; files: string[] }
 

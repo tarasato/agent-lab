@@ -3,6 +3,8 @@
 import { PHASE_COLORS } from './groups.mjs';
 import { cityQuarters, citySignature, buildCity } from './city.mjs';
 import { sessionRepos, REPOS_MAX } from './state.mjs';
+import { boardPlace, headerPort } from './board.mjs';
+import type { BoardPlace } from './board.mjs';
 import type { City, Point, Quarter, Rect } from './city.mjs';
 import type { LabState, RepoRow, Session } from './types.mjs';
 
@@ -29,8 +31,8 @@ export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id
  * `core` = the spire every country's ley-line ends at.
  */
 export interface DcSite { x: number; y: number; w: number; h: number; land: Rect; core: Point }
-/** A country's ley-line to the Datacenter (dcLinks): uplink mast → lifted arc → a port on the DC ring. */
-export interface DcLink { sid: string; from: Point; ctrl: Point; to: Point; angle: number }
+/** A country's ley-line to the Datacenter (dcLinks): uplink mast → lifted arc → that country's expansion header on the mainboard. */
+export interface DcLink { sid: string; from: Point; ctrl: Point; to: Point; angle: number; header: number }
 /** A country placed on the world map (buildWorld). */
 export type WorldCountry<C = Country, K extends CityShape = City> = C & { city: K; x: number; y: number; w: number; h: number; harbour: Point };
 /** buildWorld() result. */
@@ -49,9 +51,8 @@ export interface Terrain { cell: number; cols: number; rows: number; owner: Int1
 export const SLEEP_MS = 10 * 60 * 1000;   // no activity this long (and nobody working) = asleep
 export const SEA = 144;                     // between two cities (and around the world): their land + the sea
 export const WORLD_ASPECT = 16 / 9;
-export const DC_W = 640, DC_H = 448;        // the Datacenter island's lot (its coast stays inside)
+export const DC_W = 768, DC_H = 528;        // the Datacenter island's lot (its coast stays inside; the mainboard lies on its land)
 export const DC_INSET = 64;                 // lot edge → the island's inner land
-export const DC_RING = 170;                 // radius of the port ring around the DC spire (world px)
 export const COUNTRY_COLORS = [...PHASE_COLORS, '#ff7a45', '#3d8bff', '#e8e2c8']; // + coral, azure, parchment
 export const FLAG_PATTERNS: FlagPattern[] = ['h', 'v', 'd']; // 3 bands: horizontal, vertical, diagonal
 export const RUNES = ['ᚠ', 'ᚢ', 'ᚦ', 'ᚨ', 'ᚱ', 'ᚲ', 'ᚷ', 'ᚹ', 'ᚺ', 'ᚾ', 'ᛁ', 'ᛃ', 'ᛇ', 'ᛈ', 'ᛉ', 'ᛊ', 'ᛏ', 'ᛒ', 'ᛖ', 'ᛗ', 'ᛚ', 'ᛜ', 'ᛞ', 'ᛟ'];
@@ -205,22 +206,28 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
 /** Where the Datacenter goes in the packing order of n countries: the middle (after the first half). */
 export const dcSlot = (n: number): number => Math.ceil(n / 2);
 
+/** The mainboard on the Datacenter island (world px), one expansion header per country; null in an empty world. */
+export function dcBoard(world: { dc: DcSite | null; countries: unknown[] }): BoardPlace | null {
+  return world.dc ? boardPlace(world.dc.land, world.countries.length) : null;
+}
+
 /**
  * Every country's ley-line to the Datacenter: from the top of its uplink mast (the harbour when the
- * city has no uplink) in a lifted arc to a port on the ring around the DC spire, the port facing
- * the country. Pure: the browser draws it, tests check it.
+ * city has no uplink) in a lifted arc down onto that country's expansion header on the mainboard
+ * that lies on the island (header i = country i, world order). Pure: the browser draws it, tests check it.
  */
 export function dcLinks(world: { dc: DcSite | null; countries: { sid: string; x: number; y: number; harbour?: Point; city: CityShape }[] }): DcLink[] {
   const dc = world.dc;
-  if (!dc) return [];
-  return world.countries.map((c) => {
+  const board = dcBoard(world);
+  if (!dc || !board) return [];
+  return world.countries.map((c, i) => {
     const up = c.city.landmarks && c.city.landmarks.find((m) => m.id === 'uplink');
     const from = up ? { x: c.x + up.base.x, y: c.y + up.base.y - (up.h || 40) + 4 } : (c.harbour || { x: c.x + c.city.w / 2, y: c.y + c.city.h });
     const angle = Math.atan2(from.y - dc.core.y, from.x - dc.core.x);
-    const to = { x: dc.core.x + Math.cos(angle) * DC_RING, y: dc.core.y + Math.sin(angle) * DC_RING * 0.6 };
+    const to = headerPort(board, i);
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
     const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - Math.min(260, 40 + dist * 0.22) };
-    return { sid: c.sid, from, ctrl, to, angle };
+    return { sid: c.sid, from, ctrl, to, angle, header: i };
   });
 }
 

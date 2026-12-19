@@ -24,4 +24,5 @@ pub const SHARED: &[&str] = &[
     "/lib/touch.mjs",
     "/lib/city.mjs",
     "/lib/world.mjs",
+    "/lib/board.mjs",
 ];

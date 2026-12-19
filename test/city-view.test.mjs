@@ -51,7 +51,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 
 const { createWorld, MSG_MAX } = await import('../public/city.js');
 
-function harness({ w = 1280, h = 720 } = {}) {
+function harness({ w = 1280, h = 720, board = null } = {}) {
   let clock = 1_000_000;
   const state = { sessions: {}, links: [] };
   const view = fakeEl('canvas'); view.width = w; view.height = h;
@@ -69,6 +69,7 @@ function harness({ w = 1280, h = 720 } = {}) {
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
     openThoughts: (sid, aid) => thoughts.push([sid, aid]), hideTip: () => { hides++; },
+    ...(board ? { board } : {}),
   });
   globalThis.setInterval = realSetInterval;
   const [bar, card] = wrap.children.slice(1);
@@ -648,7 +649,7 @@ test('world: every country has its own herald board (its status line + agents); 
   } finally { globalThis.localStorage = ls; }
 });
 
-test('world: the shared Datacenter island has a ley-line to every country and opens the Datacenter view', () => {
+test('world: the shared Datacenter island has a ley-line to every country; a tap flies onto its mainboard', () => {
   const h = harness();
   h.sessions = [
     mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
@@ -667,7 +668,129 @@ test('world: the shared Datacenter island has a ley-line to every country and op
   const x = (world.dc.core.x - cam.x) * k, y = (world.dc.core.y - cam.y) * k;
   const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
   ev('pointerdown'); ev('pointerup');
-  assert.deepEqual(h.acts, ['btop'], 'tap the island = the Datacenter view');
+  assert.deepEqual(h.acts, [], 'no popup: the camera flies to the board instead');
+  assert.equal(h.city.debug.dcFly, true, 'flying onto the board');
+  h.tick(16, 200);
+  assert.equal(h.city.debug.boardDetail, true, 'the camera is on the board, close enough for its parts');
+  const b = h.city.debug.board;
+  for (const l of h.city.debug.links) assert.ok(l.to.x >= b.x && l.to.x <= b.x + b.w && l.to.y >= b.y && l.to.y <= b.y + b.h, `${l.sid}'s ley-line ends on the board`);
+});
+
+/** A machine sample like the server streams (numbers only). */
+const SAMPLE = { t: 1, platform: 'linux', cpu: { total: 40, cores: [10, 90, 40, 20] }, cores: 4, load: [1, 1, 1], mem: { total: 8e9, used: 4e9, avail: 4e9, swapTotal: 2e9, swapUsed: 1e8 }, net: { rx: 2e5, tx: 1e4 }, disk: { read: 1e6, write: 1e5 }, gpu: [], uptime: 3600, procs: [{ pid: 7, name: 'node', cpu: 50, role: 'agent', test: true, link: { sid: 's1', aid: 'a1' } }], nproc: 100 };
+
+test('world: the Datacenter island IS the mainboard — drawn in the world, level of detail, parts answer taps, headers fly, the PCH opens the process list', async () => {
+  const { createHistory, pushSample } = await import('../public/btop.js');
+  const hist = createHistory(); pushSample(hist, SAMPLE);
+  const h = harness({ board: () => ({ hist, info: { linkOf: () => ({ name: 'Ada', color: '#ffffff' }), title: 'Datacenter — this machine' } }) });
+  h.sessions = [
+    mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+    mkSession('s2', [agent('b1', 1)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+    mkSession('s3', [agent('c1', 1)], { startedAt: 3, country: { name: 'Cinder', key: 'k3' } }),
+  ];
+  h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
+  // overview: the board is on the map but small: its parts and lights, no small numbers
+  assert.equal(h.city.debug.boardDetail, false);
+  texts.length = 0; h.tick(16, 1);
+  assert.ok(!texts.some((t) => t.s === 'LOAD 1.00 1.00 1.00'), 'far away: no small silkscreen numbers');
+  assert.ok(h.city.debug.boardCache.builds >= 1, 'the static layer is a cached bitmap');
+  // fly onto the board: every number is there
+  h.city.flyToBoard(); h.tick(16, 200);
+  assert.equal(h.city.debug.boardDetail, true);
+  const builds = h.city.debug.boardCache.builds;
+  texts.length = 0; h.tick(16, 5);
+  assert.equal(h.city.debug.boardCache.builds, builds, 'the static layer is not rebuilt frame by frame');
+  for (const s of ['40%', 'CPU · 4 CORES', 'LOAD 1.00 1.00 1.00', 'Aurora', 'Brimstone', 'Cinder', '1 CREW PROCS']) assert.ok(texts.some((t) => t.s === s), `drawn on the island: ${s}`);
+  assert.ok(texts.some((t) => t.s.startsWith('DDR · 50%')), 'RAM on the DIMMs');
+  const { cam, board } = h.city.debug;
+  const k = h.view.width / cam.w;
+  const at = (r) => ({ x: (board.x + (r.x + r.w / 2) * board.s - cam.x) * k, y: (board.y + (r.y + r.h / 2) * board.s - cam.y) * k });
+  const tap = (p) => { for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: p.x, clientY: p.y }); };
+  // a part names itself with its live numbers
+  tap(at(board.L.cpu));
+  assert.match(h.tips.at(-1).text, /^CPU · 4 cores · 40%/, 'CPU tooltip from the sample');
+  assert.equal(h.city.debug.boardHot, 'cpu');
+  // the PCH opens the process list panel; its ✕ closes it
+  tap(at(board.L.pch));
+  assert.equal(h.city.debug.procsOpen, true);
+  texts.length = 0; h.tick(16, 1);
+  assert.ok(texts.some((t) => t.s.includes('node')), 'the process list shows the crew process');
+  const x = h.city.debug.procsX;
+  tap({ x: x.x + x.w / 2, y: x.y + x.h / 2 });
+  assert.equal(h.city.debug.procsOpen, false, '✕ closes the panel');
+  // the full-view plate asks the app for the full-screen board
+  tap(at(board.L.full));
+  assert.deepEqual(h.acts, ['fullboard']);
+  // a country header flies to that country
+  tap(at(board.L.headers[1]));
+  assert.equal(h.city.debug.flySid, h.city.debug.world.countries[1].sid, 'header → fly to its country');
+  assert.equal(h.city.debug.dcFly, false);
+});
+
+test('world: an expanded herald board drags (mouse + touch) without panning the camera, remembers its offset per country, double-click resets', () => {
+  const saved = {};
+  const ls = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; } };
+  try {
+    const h = harness();
+    h.sessions = [
+      mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+      mkSession('s2', [agent('b1', 1)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+    ];
+    h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
+    // zoom in around Aurora (manual camera: it must stay put while a board is dragged)
+    const bz = h.city.debug.banners.find((b) => b.sid === 's1');
+    h.view.fire('wheel', { preventDefault() {}, deltaY: -200, deltaMode: 0, clientX: bz.x + 40, clientY: bz.y + bz.h + 60 });
+    h.tick(16, 2);
+    const b0 = h.city.debug.banners.find((b) => b.sid === 's1');
+    assert.ok(b0.open, 'Aurora shows its full board');
+    const cam0 = { ...h.city.debug.cam };
+    const fire = (type, x, y, pointerType = 'mouse', id = 1) => h.view.fire(type, { type, pointerId: id, pointerType, clientX: x, clientY: y });
+    const gx = b0.x + 20, gy = b0.y + b0.h - 6; // on the board body, not the chevron
+    fire('pointerdown', gx, gy); fire('pointermove', gx + 2, gy + 1); // under the threshold: still a tap candidate
+    fire('pointermove', gx + 80, gy + 40); fire('pointerup', gx + 80, gy + 40);
+    assert.deepEqual(h.city.debug.cam, cam0, 'dragging a board does not pan the camera');
+    assert.equal(h.city.debug.flySid, null, 'a drag is not a tap');
+    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']), { k1: [80, 40] }, 'offset remembered by country key (CSS px)');
+    h.tick(16, 1);
+    const b1 = h.city.debug.banners.find((b) => b.sid === 's1');
+    assert.ok(Math.abs(b1.x - (b0.x + 80)) <= 1 && Math.abs(b1.y - (b0.y + 40)) <= 1, `the board moved (${b0.x},${b0.y} → ${b1.x},${b1.y})`);
+    // it stays relative to its island: pan the camera, the board follows the island
+    const pan0 = { ...h.city.debug.cam };
+    fire('pointerdown', 5, h.view.height - 5); fire('pointermove', 60, h.view.height - 5); fire('pointerup', 60, h.view.height - 5);
+    assert.notDeepEqual(h.city.debug.cam, pan0, 'a drag on the map still pans');
+    h.tick(16, 1);
+    const b2 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const shift = (pan0.x - h.city.debug.cam.x) * (h.view.width / pan0.w);
+    assert.ok(shift > 5 && Math.abs((b2.x - b1.x) - shift) <= 1.5, `moved with the island (${b2.x - b1.x} vs ${shift})`);
+    // touch drag too
+    fire('pointerdown', b2.x + 20, b2.y + b2.h - 6, 'touch', 2); fire('pointermove', b2.x + 20, b2.y + b2.h - 26, 'touch', 2); fire('pointerup', b2.x + 20, b2.y + b2.h - 26, 'touch', 2);
+    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']).k1, [80, 20], 'a finger drags it as well');
+    // a plain tap on the board still flies there; the chevron still folds
+    h.tick(16, 1);
+    const b3 = h.city.debug.banners.find((b) => b.sid === 's1');
+    fire('pointerdown', b3.x + 20, b3.y + b3.h - 6); fire('pointerup', b3.x + 20, b3.y + b3.h - 6);
+    assert.equal(h.city.debug.flySid, 's1', 'tap = fly there');
+    // a new page keeps the offset
+    const h2 = harness();
+    h2.sessions = Object.values(h.state.sessions);
+    h2.tick(16, 30);
+    assert.deepEqual(h2.city.debug.boardPos.k1, [80, 20], 'a new page loads the remembered offset');
+    // double-click on its title puts it back
+    h.tick(16, 1);
+    const b4 = h.city.debug.banners.find((b) => b.sid === 's1');
+    h.view.fire('dblclick', { clientX: b4.x + 30, clientY: b4.y + 5 });
+    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']), {}, 'double-click on the title resets the position');
+    // double-tap (touch) resets too
+    h.tick(16, 1);
+    const b5 = h.city.debug.banners.find((b) => b.sid === 's1');
+    fire('pointerdown', b5.x + 20, b5.y + b5.h - 6); fire('pointermove', b5.x + 60, b5.y + b5.h - 6); fire('pointerup', b5.x + 60, b5.y + b5.h - 6);
+    assert.ok(JSON.parse(saved['agentlab.boardPos']).k1);
+    h.tick(16, 1);
+    const b6 = h.city.debug.banners.find((b) => b.sid === 's1');
+    for (let i = 0; i < 2; i++) { fire('pointerdown', b6.x + 30, b6.y + 5, 'touch', 3); fire('pointerup', b6.x + 30, b6.y + 5, 'touch', 3); }
+    assert.equal(JSON.parse(saved['agentlab.boardPos']).k1, undefined, 'double-tap on the title resets it');
+  } finally { globalThis.localStorage = ls; }
 });
 
 test('mainboard (Datacenter view): one header per country, the PCH toggles the lists, a tall board scrolls on a phone', async () => {

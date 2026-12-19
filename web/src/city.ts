@@ -19,6 +19,10 @@ import * as C from '/lib/city.mjs';
 import * as W from '/lib/world.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
+import { renderBoardAt, boardParts, boardPartTip, drawBoardLists, createBoardCache, createHistory } from './btop.js';
+import { boardToWorld } from '/lib/board.mjs';
+import type { SysHistory, BtopInfo, BoardCountry } from './btop.js';
+import type { BoardPlace } from '/lib/board.mjs';
 import type { Agent, Session, LabState, Link, LinkEnd, Talk, PromptSource } from '/lib/types.mjs';
 import type { I18N } from './i18n.js';
 
@@ -61,6 +65,8 @@ export interface CityEnv {
   controlState?: () => Record<string, boolean>;
   onFocus?: (sid: string) => void;
   sysInfo?: () => RackInfo | null;
+  /** The machine samples + who started each process, for the mainboard on the Datacenter island (and its process panel). */
+  board?: () => { hist: SysHistory; info: Omit<BtopInfo, 'countries' | 't' | 'dpr'> } | null;
 }
 
 type ActorMode = 'live' | 'leave' | 'gone';
@@ -152,13 +158,13 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag';
+type HitKind = 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
-interface Banner extends Rect { sid: string; fold: Rect }
-interface BannerLayout { K: LiveCountry; box: Rect; full: string; name: string; max: number; fw: number; bfs: number; txt?: string; status: Seg[]; sfs: number; rowH: number; lines: Seg[][] | null; lf: number; lh: number }
-interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean; long: boolean; timer: ReturnType<typeof setTimeout> | null }
+interface Banner extends Rect { sid: string; fold: Rect; open: boolean }
+interface BannerLayout { K: LiveCountry; box: Rect; full: string; name: string; max: number; fw: number; bfs: number; txt?: string; status: Seg[]; sfs: number; rowH: number; lines: Seg[][] | null; lf: number; lh: number; moved?: boolean }
+interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean; long: boolean; timer: ReturnType<typeof setTimeout> | null; board?: { sid: string; key: string; dx0: number; dy0: number } | null }
 interface Pinch { a0: Point; b0: Point; cam0: Cam }
 type Seg = [string, string];
 
@@ -183,6 +189,9 @@ const LM_LEGEND: Record<string, string> = { uplink: 'uplink', datacenter: 'datac
 const AMENITY_LEGEND: Record<string, string> = { market: 'market', temple: 'temple', garden: 'garden', power: 'power' };
 export const COMPASS_PX = 44;     // CSS px per holo-compass button (a fingertip target)
 export const COMPASS_ACTS = ['btop', 'guide', 'panel'];
+/** Display CSS px per board unit from which the in-world mainboard is "close up" (or when it spans 80 % of the view): its parts answer taps (farther: a tap flies to it). */
+export const BOARD_DETAIL = 0.42;
+export const DOUBLE_TAP_MS = 350;
 export const TOUCH_PX = 22;       // half a fingertip (CSS px): touch hit slop = max(0, TOUCH_PX / scale − half the box)
 // holo-compass glyphs (9 × 9 pixel sprites, no emoji): btop monitor, open book, side panel
 const GLYPHS: Record<string, string[]> = {
@@ -218,6 +227,14 @@ export function createWorld(env: CityEnv) {
   let worldSig: string | null = null;
   let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
   let links: W.DcLink[] = [];          // every country's ley-line to the shared Datacenter
+  let dcB: BoardPlace | null = null;   // where the mainboard lies on the Datacenter island (world px)
+  let dcFly = false;                   // the auto camera frames the mainboard (tap the island / B)
+  let procsOpen = false;               // the process list panel (tap the PCH)
+  let procsBox: Rect | null = null, procsX: Rect | null = null;
+  let boardHot: string | null = null;  // the board part last tapped (outlined, its tooltip shown)
+  const boardCache = createBoardCache();
+  const EMPTY_HIST = createHistory();
+  let boardList: BoardCountry[] = [], boardListAt = -1e9;
   let terrainLayer: ReturnType<typeof CA.buildTerrainLayer> | null = null, terrainSig = '';
   const countries = new Map<string, Country>();  // sid → country (its own city, actors, spots, layers, ambience)
   let listAt = -1e9, stateSig = '';
@@ -241,6 +258,14 @@ export function createWorld(env: CityEnv) {
   const foldKey = (K: Country) => (K.wc && K.wc.key) || K.sid;
   /** Folded = the compact banner. Default: open on a desktop, folded on a phone (tap to open). */
   const isFolded = (K: Country) => { const v = boardFold[foldKey(K)]; return v ? v === 'fold' : view.width / dpr() < 480; };
+  // an expanded herald board can be dragged away from its island: its offset (CSS px from where it
+  // would sit) is remembered per country key, like the fold; a double-click / double-tap on its title resets it
+  const boardPos: Record<string, [number, number]> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardPos') || '{}') || {}; } catch { return {}; } })();
+  const saveBoardPos = () => { try { localStorage.setItem('agentlab.boardPos', JSON.stringify(boardPos)); } catch { /* private mode */ } };
+  function resetBoardPos(sid: string | null | undefined) {
+    const K = sid ? countries.get(sid) : null; if (!K || !boardPos[foldKey(K)]) return false;
+    delete boardPos[foldKey(K)]; saveBoardPos(); return true;
+  }
   function toggleFold(sid: string | null | undefined) {
     const K = sid ? countries.get(sid) : null; if (!K) return;
     boardFold[foldKey(K)] = isFolded(K) ? 'open' : 'fold';
@@ -315,7 +340,7 @@ export function createWorld(env: CityEnv) {
         adoptCity(K, c.city, C.cityMembers(c.quarters));
       }
       world.countries.forEach((c, i) => { const K = countries.get(c.sid); if (K) K.coast = coastOf(c, i); });
-      links = W.dcLinks(world);
+      links = W.dcLinks(world); dcB = W.dcBoard(world); boardListAt = -1e9;
     } else {
       list.forEach((c) => {
         const wc = world.bySid[c.sid]; const K = countries.get(c.sid);
@@ -677,6 +702,7 @@ export function createWorld(env: CityEnv) {
   }
   /** Auto camera: the tapped country (the whole island), the only country (its action), or the whole world. */
   function autoTarget() {
+    if (dcFly && dcB) return clamp(C.camFit({ x: dcB.x - 6, y: dcB.y - 22, w: dcB.w + 12, h: dcB.h + 28 }, { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
     const F = flySid && countries.get(flySid);
     if (F && F.wc && F.city) return clamp(C.camFit(C.boundsOf(islandPts(F as LiveCountry), 8)!, { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
     const K = countries.size === 1 ? [...countries.values()][0] : null;
@@ -696,16 +722,45 @@ export function createWorld(env: CityEnv) {
   }
 
   function overview() {
-    mode = 'auto'; followKey = null; flySid = null;
+    mode = 'auto'; followKey = null; flySid = null; dcFly = false;
     cam = fitWorld();
     renderCard();
   }
   /** Fly the camera to a country (tapped flag / flag pole); the panel follows it. */
   function flyTo(sid: string | undefined) {
     if (!countries.has(sid as string)) return;
-    mode = 'auto'; followKey = null; flySid = sid as string;
+    mode = 'auto'; followKey = null; flySid = sid as string; dcFly = false;
     setFocus(sid as string);
     renderCard();
+  }
+  /** Fly the camera onto the mainboard of the Datacenter island (tap the island, B, the compass, an uplink mast). */
+  function flyToBoard() {
+    if (!dcB) return;
+    mode = 'auto'; followKey = null; flySid = null; dcFly = true;
+    renderCard();
+  }
+  /** Display px per board unit right now (0 without a board / camera). */
+  const boardScale = () => (dcB && cam ? (view.width / cam.w) * dcB.s : 0);
+  /** The mainboard is on screen and close enough that its parts answer taps. */
+  // (or it spans most of the view: a phone fits the landscape board to its width, then pinches in to read it)
+  const boardDetail = () => !!(dcB && cam && (boardScale() >= BOARD_DETAIL * dpr() || boardScale() * dcB.L.BW >= view.width * 0.8) && C.inView(cam, dcB, 0, aspect()));
+  /** Every country as the mainboard shows it (one expansion header each, world order), refreshed twice a second. */
+  function boardCountries(): BoardCountry[] {
+    const nowP = performance.now();
+    if (nowP - boardListAt < 500 && nowP >= boardListAt) return boardList;
+    boardListAt = nowP;
+    const nowMs = now();
+    boardList = world.countries.map((c) => {
+      const K = countries.get(c.sid), s = getSession(c.sid);
+      const st = s ? countryStatus(s, nowMs, idleAfter) : { working: 0, idle: 0, waiting: 0 };
+      const sleeping = !K || K.sleeping;
+      return { sid: c.sid, name: c.name, color: c.color, working: sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping };
+    });
+    return boardList;
+  }
+  function boardData(): { hist: SysHistory; info: BtopInfo } {
+    const bd = env.board ? env.board() : null;
+    return { hist: bd ? bd.hist : EMPTY_HIST, info: { linkOf: () => null, title: T.city.dc.title, listsLabel: T.city.dc.lists.toUpperCase(), ...(bd ? bd.info : {}), countries: boardCountries(), dpr: dpr(), t: tSec } };
   }
   function setFocus(sid: string | null) { if (sid && sid !== focusSid) { focusSid = sid; onFocus(sid); } }
   function zoomBy(f: number, fx0 = 0.5, fy0 = 0.5) {
@@ -745,15 +800,24 @@ export function createWorld(env: CityEnv) {
       }
       for (const a of K.actors.values()) if (a.mode !== 'gone') out.push({ kind: 'agent', id: a.key, x: K.wc!.x + a.x - 7, y: K.wc!.y + a.y - 28, w: 14, h: 30 });
     }
-    // the shared Datacenter island: tap = the Datacenter view
+    // the shared Datacenter island: far away a tap flies onto its mainboard; close up every part answers
     const dc = world.dc;
-    if (dc && cam && C.inView(cam, dc, 40, aspect())) out.push({ kind: 'control', id: 'datacenter', act: 'btop', x: dc.land.x, y: dc.land.y, w: dc.land.w, h: dc.land.h });
+    if (dc && dcB && cam && C.inView(cam, dc, 40, aspect())) {
+      if (boardDetail()) for (const part of boardParts(dcB.L, boardCountries())) out.push({ kind: 'board', id: part.id === 'header' ? 'header:' + part.sid : part.id, sid: part.sid, ...boardToWorld(dcB, part) });
+      else out.push({ kind: 'control', id: 'datacenter', act: 'board', x: dc.land.x, y: dc.land.y, w: dc.land.w, h: dc.land.h });
+    }
     return out;
   }
   function pick(p: Point, touch: boolean): Hit | null {
     const ca = compassAt(p);
     if (ca) return { kind: 'control', id: 'compass', act: ca, ui: true };
     if (!cam) return null;
+    const inR = (r: Rect | null) => !!r && p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h;
+    if (procsOpen && procsX) {
+      const sl = touch ? Math.max(0, (TOUCH_PX * dpr() * 2 - procsX.w) / 2) : 0;
+      if (inR({ x: procsX.x - sl, y: procsX.y - sl, w: procsX.w + 2 * sl, h: procsX.h + 2 * sl })) return { kind: 'procs', id: 'close' };
+      if (inR(procsBox)) return { kind: 'procs', id: 'panel' };
+    }
     for (const bn of banners) {
       // the fold chevron: at least a fingertip on touch
       const f = bn.fold, sl = touch ? Math.max(0, (TOUCH_PX * dpr() * 2 - f.w) / 2) : 0;
@@ -771,6 +835,7 @@ export function createWorld(env: CityEnv) {
       return { kind: 'house', id: e.id, sid: e.sid };
     }
     if (e.kind === 'agent') return { kind: 'agent', id: e.id };
+    if (e.kind === 'board') return { kind: 'board', id: e.id, sid: e.sid };
     if (e.kind === 'control') return { kind: 'control', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'landmark') return { kind: 'landmark', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'repo') return { kind: 'repo', id: e.id, sid: e.sid, repo: e.repo };
@@ -787,16 +852,36 @@ export function createWorld(env: CityEnv) {
     return a ? { sid, aid: a.aid } : null;
   }
   /** A tap / click on the canvas: controls act, an agent opens its card and its thought log, the rest selects. */
+  let lastHeadTap: { sid: string; at: number } | null = null;
   function tapAt(p: Point, touch: boolean) {
     const hit = pick(p, touch);
     if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
+    if (hit && hit.kind === 'procs') { if (hit.id === 'close') procsOpen = false; return; }
+    if (hit && hit.kind === 'control' && hit.act === 'board') { flyToBoard(); return; }
     if (hit && hit.kind === 'control') { onAct(hit.act!, hit.sid || null); return; }
+    if (hit && hit.kind === 'board') { boardTap(hit, p); return; }
+    // a double tap on an expanded herald board's title puts it back over its island
+    if (hit && hit.kind === 'flag') {
+      const nowP = performance.now(), bn = banners.find((b) => b.sid === hit.sid);
+      const onHead = bn && bn.open && p.y <= bn.fold.y + bn.fold.h;
+      if (onHead && lastHeadTap && lastHeadTap.sid === hit.sid && nowP - lastHeadTap.at < DOUBLE_TAP_MS) { lastHeadTap = null; resetBoardPos(hit.sid); return; }
+      lastHeadTap = onHead ? { sid: hit.sid!, at: nowP } : null;
+    }
     select(hit);
     const t = hit && hit.kind === 'agent' ? selectedAgent(hit) : null;
     // tapped in the overview: frame that agent's country (the thought log takes part of the screen
     // on a phone, and the agent should stay big enough to see)
     if (t && mode === 'auto' && !flySid && countries.size > 1) { flySid = t.sid; setFocus(t.sid); }
     if (t) openThoughts(t.sid, t.aid);
+  }
+  /** A tap on a part of the in-world mainboard: a header flies to its country, the PCH opens the process list, the plate opens the full view, the rest names itself. */
+  function boardTap(hit: Hit, p: Point) {
+    if (hit.id.startsWith('header:')) { boardHot = null; flyTo(hit.sid); return; }
+    if (hit.id === 'pch') { procsOpen = !procsOpen; boardHot = procsOpen ? 'pch' : null; return; }
+    if (hit.id === 'full') { onAct('fullboard', null); return; }
+    boardHot = boardHot === hit.id ? null : hit.id;
+    const r = view.getBoundingClientRect(), kx = r.width ? r.width / view.width : 1;
+    if (boardHot) showTip(tipFor(hit) || '', r.left + p.x * kx, r.top + p.y * kx); else hideTip();
   }
   function select(e: Hit | null) {
     if (e && (e.kind === 'flag' || (e.kind === 'landmark' && e.act === 'fly'))) { flyTo(e.sid); }
@@ -807,6 +892,7 @@ export function createWorld(env: CityEnv) {
   }
   function miniHit(p: Point): Point | null {
     const m = miniRect(); if (!m) return null;
+    if (procsOpen && procsBox && p.x >= procsBox.x && p.y >= procsBox.y && p.x <= procsBox.x + procsBox.w && p.y <= procsBox.y + procsBox.h) return null; // the process panel is over it
     if (p.x < m.x || p.y < m.y || p.x > m.x + m.w || p.y > m.y + m.h) return null;
     return { x: ((p.x - m.x) / m.w) * world.w, y: ((p.y - m.y) / m.h) * world.h };
   }
@@ -819,6 +905,13 @@ export function createWorld(env: CityEnv) {
     touchUI = e.pointerType !== 'mouse';
     if (pointers.size === 1) {
       drag = { start: p, cam0: cam && { ...cam }, moved: false, touch: e.pointerType !== 'mouse', long: false, timer: null };
+      // pressed on an expanded herald board (not its chevron): a drag moves the board, not the camera
+      const bn = !compassAt(p) ? banners.find((b) => b.open && p.x >= b.x && p.y >= b.y && p.x <= b.x + b.w && p.y <= b.y + b.h && !(p.x >= b.fold.x && p.y >= b.fold.y && p.x <= b.fold.x + b.fold.w && p.y <= b.fold.y + b.fold.h)) : null;
+      const BK = bn ? countries.get(bn.sid) : null;
+      if (bn && BK && !(procsOpen && procsBox && p.x >= procsBox.x && p.y >= procsBox.y && p.x <= procsBox.x + procsBox.w && p.y <= procsBox.y + procsBox.h)) {
+        const key = foldKey(BK), o = boardPos[key] || [0, 0];
+        drag.board = { sid: bn.sid, key, dx0: o[0], dy0: o[1] };
+      }
       // touch has no hover: holding still on an agent / building shows its tooltip (and no tap follows)
       if (drag.touch) {
         const d = drag, cx = e.clientX, cy = e.clientY;
@@ -846,6 +939,12 @@ export function createWorld(env: CityEnv) {
       cam = clamp(mode === 'follow' ? { ...cam!, w: next.w } : next);
       return;
     }
+    if (drag && pointers.size === 1 && drag.board) {
+      const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; view.style.cursor = 'grabbing'; hideTip(); }
+      if (drag.moved) boardPos[drag.board.key] = [Math.round(drag.board.dx0 + dx / dpr()), Math.round(drag.board.dy0 + dy / dpr())];
+      return;
+    }
     if (drag && pointers.size === 1 && drag.cam0) {
       const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
       if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; mode = 'manual'; followKey = null; view.style.cursor = 'grabbing'; renderCard(); }
@@ -865,7 +964,8 @@ export function createWorld(env: CityEnv) {
     const wasPinch = !!pinch;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
-    if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
+    if (drag && drag.board && drag.moved) saveBoardPos(); // a herald board was dragged: remember where
+    else if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
     else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
       const m = miniHit(p);
       if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam!.w, aspect())); renderCard(); }
@@ -873,11 +973,11 @@ export function createWorld(env: CityEnv) {
     }
     if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
   };
-  function endDrag() { if (drag) clearTimeout(drag.timer!); drag = null; }
+  function endDrag() { if (drag) { clearTimeout(drag.timer!); if (drag.board && drag.moved) saveBoardPos(); } drag = null; }
   // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
   let hoverTipKey = '';
   function hoverTip(h: Hit | null, e?: PointerEvent) {
-    const key = h && h.kind === 'control' ? `${h.sid || ''}/${h.id}/${h.act}` : '';
+    const key = h && (h.kind === 'control' || h.kind === 'board') ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
     if (key === hoverTipKey) return;
     hoverTipKey = key;
     if (!key) { hideTip(); return; }
@@ -910,6 +1010,13 @@ export function createWorld(env: CityEnv) {
       return `${name} — ${act}${b && b.mode ? ' · ' + b.mode : ''}`;
     }
     if (hit.kind === 'landmark') return legendText(LM_LEGEND[hit.id] || hit.id);
+    if (hit.kind === 'board') {
+      const bd = env.board ? env.board() : null;
+      const part = hit.id.startsWith('header:') ? 'header' : hit.id;
+      const tip = boardPartTip(part, bd ? bd.hist.last : null, part === 'header' ? boardCountries().find((k) => k.sid === hit.sid) : null);
+      return part === 'header' ? `${tip} · ${T.city.flyHere}` : part === 'full' ? T.city.dc.fullTip : tip;
+    }
+    if (hit.kind === 'procs') return hit.id === 'close' ? T.city.dc.close : '';
     if (hit.kind === 'repo') { const K = countries.get(hit.sid!); const b = K && K.city!.byId[hit.id] as C.RepoBlock | undefined; return b ? `${T.city.repo}: ${b.label}` : ''; }
     if (hit.kind === 'fold') { const K = countries.get(hit.sid!); return K ? (isFolded(K) ? T.city.unfold : T.city.fold) : ''; }
     if (hit.kind === 'flag') { const K = countries.get(hit.sid!); return K && K.wc ? `${K.wc.name}${K.sleeping ? ' · ' + T.city.asleep : ''}` : ''; }
@@ -927,7 +1034,15 @@ export function createWorld(env: CityEnv) {
     zoomBy(f, p.x / view.width, p.y / view.height);
     hintUntil = 0;
   }, { passive: false });
-  view.addEventListener('dblclick', (e) => { if (!active) return; const p = local(e); zoomBy(1.8, p.x / view.width, p.y / view.height); });
+  view.addEventListener('dblclick', (e) => {
+    if (!active) return;
+    const p = local(e);
+    // on an expanded herald board: its title row puts it back over its island; the board itself never zooms the map
+    const bn = banners.find((b) => p.x >= b.x && p.y >= b.y && p.x <= b.x + b.w && p.y <= b.y + b.h);
+    if (bn) { if (bn.open && p.y <= bn.fold.y + bn.fold.h) resetBoardPos(bn.sid); return; }
+    if (procsOpen && procsBox && p.x >= procsBox.x && p.y >= procsBox.y && p.x <= procsBox.x + procsBox.w && p.y <= procsBox.y + procsBox.h) return;
+    zoomBy(1.8, p.x / view.width, p.y / view.height);
+  });
 
   function onKey(e: KeyboardEvent) {
     if (!active || e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -992,10 +1107,6 @@ export function createWorld(env: CityEnv) {
   function workingOf(K: Country, nowMs: number) {
     const s = getSession(K.sid);
     return s && !K.sleeping ? agentCounts(s, nowMs, idleAfter).working : 0;
-  }
-  /** The ports on the Datacenter ring: one per country, where its ley-line lands. */
-  function dcPorts(nowMs: number): CA.DcPort[] {
-    return links.map((l) => { const K = countries.get(l.sid)!; return { angle: l.angle, color: K && K.wc ? K.wc.color : '#ffffff', working: K ? workingOf(K, nowMs) : 0, sleeping: !K || K.sleeping }; });
   }
 
   /**
@@ -1110,9 +1221,10 @@ export function createWorld(env: CityEnv) {
     CA.drawSea(bctx, cam!, ch, bs, ix, iy, BW, BH, t);
     bctx.drawImage(terrainOf(), -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
     const dc = world.dc;
-    if (dc && C.inView(cam!, dc, 40, aspect())) {
+    if (dc && dcB && C.inView(cam!, dc, 40, aspect())) {
       bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
-      CA.drawDcIsland(dc, t, sysInfo() || {}, connState(), dcPorts(nowMs));
+      const sys = sysInfo();
+      CA.drawDcPlinth(dcB, t, sys && sys.on ? sys.cpu || 0 : 0);
     }
     for (const K of countries.values()) {
       if (!K.city || !K.wc || !countryInView(K, 24)) continue;
@@ -1174,8 +1286,72 @@ export function createWorld(env: CityEnv) {
   const S = (wx: number, wy: number, k: number): Point => ({ x: (wx - cam!.x) * k, y: (wy - cam!.y) * k });
   const isHot = (kind: HitKind, sid: string | undefined, id: string) => [hovered, selected].some((e) => e && e.kind === kind && e.sid === sid && e.id === id);
 
+  /**
+   * The mainboard on the Datacenter island, crisp in display px over the pixel-art world (its
+   * static layer from a cached bitmap, only dies / LEDs / pulses / numbers drawn per frame; off
+   * screen it is not drawn at all). Far away it is its parts and lights; close up every number.
+   * Then the end of every country's ley-line, plugged into that country's expansion header.
+   */
+  function drawWorldBoard(c: CanvasRenderingContext2D, t: number, nowMs: number, k: number, D: number) {
+    if (!dcB || !world.dc || !C.inView(cam!, dcB, 4, aspect())) return;
+    const { hist, info } = boardData();
+    const p = S(dcB.x, dcB.y, k), s0 = dcB.s * k;
+    renderBoardAt(c, { x: p.x, y: p.y, s: s0 }, dcB.L, hist, info, { cache: boardCache, minPx: 6 * D, lite: s0 < 0.22 * D, full: boardDetail() ? T.city.dc.full : '', hot: boardHot });
+    // the ley-lines' last stretch over the board, down to the header, and the glowing plug
+    const B = { x: dcB.x - 2, y: dcB.y - 2, w: dcB.w + 4, h: dcB.h + 4 };
+    const inB = (q: Point) => q.x >= B.x && q.y >= B.y && q.x <= B.x + B.w && q.y <= B.y + B.h;
+    for (const l of links) {
+      const K = countries.get(l.sid); if (!K || !K.wc) continue;
+      let u0 = 1;
+      while (u0 > 0 && inB(W.bezierAt(l.from, l.ctrl, l.to, u0 - 0.01))) u0 -= 0.01;
+      const col = K.wc.color, working = workingOf(K, nowMs);
+      c.save();
+      c.strokeStyle = A.hexA(col, K.sleeping ? 0.35 : 0.85); c.lineWidth = Math.max(1.5 * D, s0 * 2.5);
+      c.setLineDash([6 * D, 4 * D]); c.lineDashOffset = K.sleeping ? 0 : -t * 12 * D;
+      c.beginPath();
+      for (let u = u0; u <= 1.0001; u += 0.02) { const q = W.bezierAt(l.from, l.ctrl, l.to, Math.min(1, u)); const sp = S(q.x, q.y, k); if (u === u0) c.moveTo(sp.x, sp.y); else c.lineTo(sp.x, sp.y); }
+      c.stroke(); c.setLineDash([]);
+      const e = S(l.to.x, l.to.y, k), pw = Math.max(8 * D, s0 * 30), ph = Math.max(5 * D, s0 * 10);
+      if (!K.sleeping && working > 0) {
+        const g = c.createRadialGradient(e.x, e.y, 0, e.x, e.y, pw);
+        g.addColorStop(0, A.hexA(col, 0.6 + 0.2 * Math.sin(t * 4))); g.addColorStop(1, A.hexA(col, 0));
+        c.fillStyle = g; c.fillRect(e.x - pw, e.y - pw, pw * 2, pw * 2);
+      }
+      c.fillStyle = '#1a2036'; c.fillRect(e.x - pw / 2, e.y - ph, pw, ph);
+      c.fillStyle = K.sleeping ? '#2a3050' : col; c.fillRect(e.x - pw / 2 + D, e.y - ph + D, pw - 2 * D, ph - 2 * D);
+      c.restore();
+    }
+  }
+  /** The process list (tap the PCH): a small panel with its own ✕, over the world. */
+  function drawProcsPanel(c: CanvasRenderingContext2D, D: number) {
+    procsBox = procsX = null;
+    if (!procsOpen) return;
+    const W0 = view.width, H0 = view.height, narrow = W0 / D < 640;
+    const top = compassBottom() + 8 * D;
+    const box = narrow ? { x: 6 * D, y: Math.max(top, H0 * 0.38), w: W0 - 12 * D, h: H0 - Math.max(top, H0 * 0.38) - 6 * D }
+      : { x: W0 - Math.min(560 * D, W0 * 0.44) - 8 * D, y: top, w: Math.min(560 * D, W0 * 0.44), h: Math.min(H0 - top - 8 * D, 440 * D) };
+    const { hist, info } = boardData();
+    const xs = (touchUI ? 36 : 26) * D;
+    c.save();
+    rr(c, box.x - 2 * D, box.y - 2 * D, box.w + 4 * D, box.h + 4 * D, 8 * D, 'rgba(4,6,12,0.96)', 'rgba(255,79,216,0.8)', 1.5 * D);
+    const head = xs + 8 * D;
+    c.font = font(Math.round(12 * D), 800); c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#ff9bea';
+    c.fillText(clip(c, `PCH · ${T.city.dc.lists}`, box.w - head - 16 * D), box.x + 10 * D, box.y + head / 2);
+    const lb = { x: box.x, y: box.y + head, w: box.w, h: box.h - head };
+    if (hist.last) drawBoardLists(c, lb, hist, info, null);
+    else { c.fillStyle = '#7fb8a4'; c.fillText(boardPartTip('cpu', null), lb.x + 10 * D, lb.y + 16 * D); }
+    procsX = { x: box.x + box.w - xs - 6 * D, y: box.y + 4 * D, w: xs, h: xs };
+    const cx = procsX.x + xs / 2, cy = procsX.y + xs / 2;
+    c.fillStyle = 'rgba(20,24,40,0.95)'; c.beginPath(); c.arc(cx, cy, xs / 2, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#ff9bea'; c.lineWidth = 1.5 * D; c.stroke();
+    c.font = font(Math.round(xs * 0.5), 800); c.textAlign = 'center'; c.fillStyle = '#ffffff'; c.fillText('✕', cx, cy + D * 0.5);
+    c.restore();
+    procsBox = box;
+  }
+
   function overlay(t: number, nowMs: number, k: number) {
     const c = vctx, D = dpr();
+    drawWorldBoard(c, t, nowMs, k, D);
     const fs = Math.max(Math.round(10 * D), Math.round(k * 3.7));
     c.textBaseline = 'middle'; c.textAlign = 'center';
     const shown = [...countries.values()].filter((K): K is LiveCountry => (K.city && K.wc && countryInView(K, 0)) as boolean);
@@ -1273,6 +1449,7 @@ export function createWorld(env: CityEnv) {
     drawBanners(c, D, flags);
     drawCompass(c);
     minimap(c, D);
+    drawProcsPanel(c, D); // over the minimap (it has its own ✕)
     if (nowMs < hintUntil) {
       c.font = font(Math.round(11 * D), 600); c.textAlign = 'left';
       const mr = miniRect();
@@ -1433,6 +1610,13 @@ export function createWorld(env: CityEnv) {
       // the camera keeps clear for it (under the compass), so it never covers that crowd
       const band = cb.y + cb.h + 6 * D;
       if (b.K.sid === fsid && b.box.y > band && b.box.y < band + b.box.h) b.box.y = band;
+      // dragged by hand: that far from where it would sit over its island (so it follows the island), kept inside the view
+      const off = b.lines ? boardPos[foldKey(b.K)] : null;
+      b.moved = !!off;
+      if (off) {
+        b.box.x = Math.max(2 * D, Math.min(b.box.x + off[0] * D, view.width - b.box.w - 2 * D));
+        b.box.y = Math.max(2 * D, Math.min(b.box.y + off[1] * D, view.height - b.box.h - 2 * D));
+      }
     }
     const fsid = hudSid();
     const out = shown.map((K): BannerLayout => {
@@ -1450,7 +1634,7 @@ export function createWorld(env: CityEnv) {
     for (let pass = 0; pass < 3; pass++) {
       let changed = false;
       for (let i = 0; i < out.length; i++) {
-        const a = out[i]; if (!a.lines || boardFold[foldKey(a.K)] === 'open') continue; // unfolded by hand: it stays (others make room)
+        const a = out[i]; if (!a.lines || a.moved || boardFold[foldKey(a.K)] === 'open') continue; // unfolded / moved by hand: it stays (others make room)
         if (out.some((b, j) => j !== i && hit(a.box, b.box) && (j < i || !b.lines))) { compact(a); place(a); changed = true; }
       }
       if (!changed) break;
@@ -1475,12 +1659,13 @@ export function createWorld(env: CityEnv) {
     // still overlapping (stacked at the same spot): move down
     const byY = out.slice().sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
     for (let i = 1; i < byY.length; i++) {
+      if (byY[i].moved) continue; // a board put somewhere by hand stays there
       const b = byY[i].box;
       for (let j = 0; j < i; j++) { const a = byY[j].box; if (hit(a, b)) b.y = a.y + a.h + gap; }
     }
     // the focused country's board: the camera keeps its height clear under the compass
     const f = out.find((b) => b.K.sid === fsid);
-    hudBox = f ? { ...f.box } : null;
+    hudBox = f && !f.moved ? { ...f.box } : null; // a board dragged away needs no room at the top
     return out;
   }
   function drawBanners(c: CanvasRenderingContext2D, D: number, list: BannerLayout[]) {
@@ -1531,7 +1716,7 @@ export function createWorld(env: CityEnv) {
       }
       c.globalAlpha = 1;
       c.restore();
-      banners.push({ sid: K.sid, ...box, fold });
+      banners.push({ sid: K.sid, ...box, fold, open: !!lines });
     }
     c.textAlign = 'center';
   }
@@ -1890,6 +2075,9 @@ export function createWorld(env: CityEnv) {
     reset() { countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
     onKey,
     flyTo,
+    flyToBoard,
+    /** The camera is on the mainboard (close enough that its parts answer taps). */
+    boardFocused() { return boardDetail(); },
     /** The holo-compass act under a pointer event (the app uses it while btop covers the canvas). */
     compassAtEvent(e: { clientX: number; clientY: number }) { return compassAt(local(e)); },
     /** Draw the holo-compass on top of whatever is on the canvas (the btop view). */
@@ -1917,6 +2105,7 @@ export function createWorld(env: CityEnv) {
       const first = countries.get(hudSid() as string);
       return {
         world, links, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, hudBox, banners,
+        board: dcB, dcFly, procsOpen, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
         buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,
         /** Screen px of an actor's feet (world = country offset + local). */
