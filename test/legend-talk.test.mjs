@@ -73,16 +73,23 @@ test('MCP tools go to the pneumatic tube; failures are kept for the red light', 
   assert.deepEqual(s.sessions.s.agents.main.result, { station: 'tube', ok: false, at: 5 });
   const tube = buildLegend().find((e) => e.id === 'tube');
   assert.ok(tube.tools.includes('mcp__*') && tube.tools.includes('UserPromptSubmit'));
-  assert.deepEqual(Object.keys(I18N), ['en'], 'English-only UI');
+  assert.deepEqual(Object.keys(I18N), ['en', 'th'], 'English UI + the guide in Thai');
   assert.match(I18N.en.city.legend.teleport[0], /Teleport hub/);
 });
 
-test('UI strings are English only (no Thai text in the UI files)', async () => {
+test('UI strings are English (Thai only in the guide table I18N.th)', async () => {
   const fs = await import('node:fs');
-  for (const f of ['public/i18n.js', 'public/app.js', 'public/index.html']) {
+  for (const f of ['public/app.js', 'public/index.html']) {
     const src = fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
     assert.ok(!/[\u0E00-\u0E7F]/.test(src), `${f} contains Thai text`);
   }
+  // the page strings are English; the one Thai word is the guide's "read it in Thai" button
+  const { lang, ...cityEn } = I18N.en.city;
+  assert.equal(lang, 'ภาษาไทย');
+  assert.ok(!/[\u0E00-\u0E7F]/.test(JSON.stringify({ ...I18N.en, city: cityEn })), 'I18N.en is English');
+  // the Thai guide: every legend entry and the privacy rules
+  for (const e of buildCityLegend()) assert.ok(/[\u0E00-\u0E7F]/.test(I18N.th.city.legend[e.id][1]), `th ${e.id}`);
+  assert.ok(I18N.th.city.privacy.items.length >= 4);
   assert.equal(I18N.en.monitor.agents, 'Agents:');
   assert.equal(I18N.en.mail.read, 'New message');
   assert.equal(I18N.en.talk.task, 'New task');

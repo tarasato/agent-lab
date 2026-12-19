@@ -26,14 +26,31 @@ export interface House extends Rect { aid: string; street: string; color: string
 export interface CityStreet { key: string; label: string; color: string; x: number; y: number; rows: number; lanes: number[]; houses: House[] }
 export interface CityQuarter extends Rect { key: string; kind: QuarterKind; label: string; streets: CityStreet[] }
 export interface Landmark extends Rect { id: string; act: string; base: Point; foot: Rect }
+/** A civic amenity of the city plan (market, temple, garden on the rows; power plant on the plaza). */
+export interface Amenity extends Rect { id: string; body: Rect; door: Point }
+/** A road of the city plan: a smoothed polyline `w` px wide (cum = arc length at each point). */
+export interface Road { kind: 'ring' | 'avenue'; pts: Point[]; w: number; cum: number[]; len: number }
+/** The river: a polyline `w` px wide from the west coast, along the corridor, then south to the sea. */
+export interface River { pts: Point[]; w: number; mouthW: Point; mouthS: Point }
+export interface Bridge { x: number; y: number; ang: number }
+export interface Roundabout { x: number; y: number; r: number }
+/** The outline of a lot (varied block shapes: chamfered, rounded, trapezoid, notched, oval). */
+export interface Lot { id: string; pts: Point[] }
 /** A* search buffers, reused across walks (findPath). */
 export interface AStarBuffers { n: number; gs: Float64Array; prev: Int32Array; seen: Uint32Array; closed: Uint32Array; gen: number }
-/** The walk grid: walk[j * cols + i] === 1 = walkable. */
-export interface Grid { cell: number; cols: number; rows: number; walk: Uint8Array; astar?: AStarBuffers }
+/**
+ * The walk grid: walk[j * cols + i] === 1 = walkable. cost (when present) is the step cost of a
+ * walkable cell: 1 = road / plaza / bridge / lane, 2 = front yard, 3 = open ground, so agents
+ * keep to the roads.
+ */
+export interface Grid { cell: number; cols: number; rows: number; walk: Uint8Array; cost?: Uint8Array; astar?: AStarBuffers }
 /** buildCity() result. */
 export interface City {
   w: number; h: number;
   land: Rect;
+  /** The core (districts + amenity rows), local px. */
+  core: Rect;
+  seed: number;
   buildings: Building[];
   repoBlocks: RepoBlock[];
   repoById: Record<string, RepoBlock>;
@@ -43,6 +60,15 @@ export interface City {
   parks: Rect[];
   plaza: Rect;
   landmarks: Landmark[];
+  amenities: Amenity[];
+  roads: Road[];
+  river: River | null;
+  bridges: Bridge[];
+  roundabouts: Roundabout[];
+  lots: Lot[];
+  /** Fields outside the walls and the landing pad north of the wall (in the margin band). */
+  fields: Rect[];
+  pad: Rect;
   harbour: Point;
   gate: Building;
   portal: Point;
@@ -57,26 +83,40 @@ export const BLOCK_W = 112, BLOCK_H = 96; // one district block
 export const ROAD = 24;                   // road width between blocks
 export const YARD = 32;                   // walkable front yard at the bottom of each block
 export const MARGIN = 32;                 // void around the floating island
-export const CORE_COLS = 4, CORE_ROWS = 3;
-export const CORE_W = ROAD + CORE_COLS * (BLOCK_W + ROAD); // 568
-export const CORE_H = ROAD + CORE_ROWS * (BLOCK_H + ROAD); // 384
+export const CORE_COLS = 4, CORE_ROWS = 3;  // repo districts per row south of the core; rows of the core
+export const EDGE = 28;                    // free band inside the wall (the ring road runs there)
+export const EDGE_E = 56;                  // east side: the ring road west of the river
+export const ROW_GAP = 48;                 // between the north and the middle row
+export const RIVER_GAP = 88;               // between the middle and the south row: the river corridor
+export const JITTER_Y = 8;                 // a lot moves up / down by one walk cell in its row (cell-aligned)
+export const CORE_W = 752;
+export const CORE_H = EDGE + 3 * BLOCK_H + ROW_GAP + RIVER_GAP + 36; // 488
 export const HOUSE_STEP = 24, HOUSE_BAND = 32, LANE = 16, QUARTER_HEAD = 16;
 export const QUARTER_W = 304;             // the quarters column east of the core (keeps the city landscape)
 export const SPOT_DX = 14, SPOT_DY = 12;
 export const ASPECT = 16 / 9;
 export const REPO_BLOCKS_MAX = 6;          // repo districts per country (the home repo is the core)
-export const REPO_ROW = BLOCK_H + ROAD;    // one row of repo districts south of the core
-export const PLAZA_H = 48;                // civic plaza on the south coast: the landmarks stand here
+export const REPO_ROW = BLOCK_H + 40;      // one row of repo districts south of the core
+export const PLAZA_H = 64;                // civic plaza on the south coast: the landmarks stand here
+export const RIVER_W = 10;
 /** Landmarks on the plaza: what tapping them does (btop view, the guide, the side panel, fly here). */
 export const LANDMARKS: { id: string; act: string; dx: number | null; w: number; h: number }[] = [
-  { id: 'rack', act: 'btop', dx: ROAD + 24, w: 18, h: 46 },
-  { id: 'board', act: 'guide', dx: ROAD + 120, w: 40, h: 34 },
-  { id: 'obelisk', act: 'panel', dx: ROAD + 200, w: 14, h: 40 },
+  { id: 'rack', act: 'btop', dx: 32, w: 104, h: 58 },      // the datacenter: this machine, metric by metric
+  { id: 'board', act: 'guide', dx: 150, w: 40, h: 34 },
+  { id: 'obelisk', act: 'panel', dx: 214, w: 14, h: 40 },
   { id: 'flag', act: 'fly', dx: null, w: 26, h: 48 }, // at the harbour (middle of the south coast)
 ];
+/** Amenities of every city: lot size (the body is the top part, like a district's). */
+export const AMENITIES: Record<string, { w: number; h: number; body: number }> = {
+  temple: { w: 64, h: BLOCK_H, body: BLOCK_H - YARD },
+  garden: { w: 88, h: BLOCK_H, body: 0 },     // open ground: only its pond is not walkable
+  market: { w: 96, h: BLOCK_H, body: 40 },    // stalls under awnings, an open square in front
+  power: { w: 64, h: 44, body: 8 },            // on the plaza: only its foot blocks the way
+};
 
 /**
- * Districts (col / row in the 4×3 core grid). `stations` = lab stations that send an agent here.
+ * Districts. `stations` = lab stations that send an agent here. col / row = the classic 4×3 grid
+ * (reference only: each country's seeded plan places the districts, see planRows / buildCity).
  * Stations that are not a place: 'waiting' (stay where you are, beacon), 'talk' (the head walks
  * to its partner; a sub-agent stays at home), 'console' for sub-agents (their own house).
  */
@@ -168,12 +208,6 @@ export function cityMembers(quarters: Quarter[] | null | undefined): string {
   return (quarters || []).map((q) => q.key + ':' + q.streets.map((s) => s.key + '=' + s.members.join(',')).join(';')).join('|');
 }
 
-// ------------------------------------------------------------ city layout
-
-function blockRect(col: number, row: number, span = 1): Rect {
-  return { x: MARGIN + ROAD + col * (BLOCK_W + ROAD), y: MARGIN + ROAD + row * (BLOCK_H + ROAD), w: span * BLOCK_W + (span - 1) * ROAD, h: BLOCK_H };
-}
-
 /** Spot i of a district: rows in the front yard, then rows on the road in front (never inside a building). */
 export function spotAt(b: Rect, i: number): Point {
   const cols = Math.max(1, Math.floor((b.w - 12) / SPOT_DX));
@@ -190,29 +224,186 @@ export function repoDistricts<R extends RepoRef>(repos: R[] | null | undefined):
   return (repos || []).filter((r) => r && r.key && !r.home).slice(0, REPO_BLOCKS_MAX);
 }
 
+// ------------------------------------------------------------ city layout (a seeded city plan)
+//
+// Every country gets its own plan, deterministic for its seed (the country key):
+// - the districts are placed by a small planning heuristic: the citadel at the heart of the
+//   middle row between the gate and the guild hall; skyport and observatory on the open north
+//   edge; the tavern by the market near the harbour plaza; scholars (library) by the observatory,
+//   the crafts (forge, alchemy) side by side; noisy crowds (proving grounds) at the edge. Out of a
+//   few dozen seeded candidates the best-scoring one wins;
+// - lots sit in three rows with seeded gaps and a small vertical jitter (nothing lines up in a
+//   grid), each with its own outline (chamfered, rounded, trapezoid, notched, oval);
+// - a river comes in through the west wall, meanders along the corridor between the middle and
+//   the south row, turns south along the east edge and runs under the plaza to the sea;
+// - roads grow like a real town: a loose ring road inside the wall, then avenues from the
+//   citadel to every door, each one A* over a noisy cost field that prefers the roads already
+//   built (they merge into trunks), with roundabouts where avenues branch off and bridges where
+//   they cross the river;
+// - the walk grid makes roads cheap and open ground dear, so agents walk on the roads.
+
+/** Small seeded PRNG (mulberry32). */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+/** FNV-1a of a string (the plan seed). */
+export function citySeed(key: unknown): number {
+  let h = 2166136261;
+  for (const ch of String(key ?? '')) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function noise2(seed: number, x: number, y: number): number {
+  const lat = (ix: number, iy: number) => { let h = (Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ seed) >>> 0; h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = lat(ix, iy), b = lat(ix + 1, iy), c = lat(ix, iy + 1), d = lat(ix + 1, iy + 1);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+type RowItem = { id: string; kind: 'district' | 'amenity'; w: number };
+const NORTH_SOUTH = ['observatory', 'teleport', 'skyport', 'tavern', 'library', 'forge', 'alchemy', 'colosseum'];
+
+/** Score of a north / south row assignment (the planning heuristic; higher is better). */
+function planScore(north: string[], south: string[]): number {
+  const at = (id: string) => { let i = north.indexOf(id); if (i >= 0) return { row: 0, i, n: north.length }; i = south.indexOf(id); return { row: 2, i, n: south.length }; };
+  const end = (id: string) => { const p = at(id); return p.i === 0 || p.i === p.n - 1; };
+  const mid = (id: string) => { const p = at(id); return Math.abs(p.i - (p.n - 1) / 2) <= 1; };
+  const near = (a: string, b: string) => { const p = at(a), q = at(b); return p.row === q.row && Math.abs(p.i - q.i) === 1; };
+  let s = 0;
+  if (at('skyport').row === 0) s += 3; if (end('skyport')) s += 2;      // airships need the open edge
+  if (at('observatory').row === 0) s += 2;                               // dark sky on the high ground
+  if (near('library', 'observatory')) s += 1.5;                          // the scholars' quarter
+  if (near('forge', 'alchemy')) s += 1.5;                                // the crafts side by side
+  if (at('tavern').row === 2) s += 2; if (near('tavern', 'market')) s += 2; // by the market, near the harbour
+  if (end('colosseum')) s += 1;                                          // crowds at the edge
+  if (mid('temple')) s += 1; if (mid('market')) s += 1;
+  if (at('teleport').row === 0) s += 0.5;
+  return s;
+}
+
+/** Districts in rows (north, middle, south) for a seed: the best of a few dozen seeded candidates. */
+export function planRows(seed: number): RowItem[][] {
+  const R = rng(seed ^ 0x51ed);
+  const D = (id: string): RowItem => ({ id, kind: 'district', w: id === 'citadel' ? 2 * BLOCK_W + ROAD : BLOCK_W });
+  const Am = (id: string): RowItem => ({ id, kind: 'amenity', w: AMENITIES[id].w });
+  let best: { s: number; n: string[]; so: string[] } | null = null;
+  for (let k = 0; k < 48; k++) {
+    const a = NORTH_SOUTH.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    const n = a.slice(0, 4), so = a.slice(4);
+    n.splice(Math.floor(R() * 5), 0, 'temple');
+    so.splice(Math.floor(R() * 5), 0, 'market');
+    const s = planScore(n, so) + R() * 1.5;
+    if (!best || s > best.s) best = { s, n, so };
+  }
+  const mid = R() < 0.5 ? ['gate', 'citadel', 'guild'] : ['guild', 'citadel', 'gate'];
+  if (R() < 0.5) mid.unshift('garden'); else mid.push('garden');
+  const item = (id: string) => (AMENITIES[id] ? Am(id) : D(id));
+  return [best!.n.map(item), mid.map(item), best!.so.map(item)];
+}
+
+/** x positions of a row's items: seeded gaps (at least ROAD + 4) between the lots, EDGE at both ends. */
+function layRow(items: RowItem[], R: () => number): number[] {
+  const inner = CORE_W - EDGE - EDGE_E;
+  const used = items.reduce((a, it) => a + it.w, 0);
+  const minGap = ROAD + 4;
+  const extra = Math.max(0, inner - used - (items.length - 1) * minGap);
+  const wts = Array.from({ length: items.length + 1 }, () => 0.2 + R());
+  const tot = wts.reduce((a, b) => a + b, 0);
+  const share = wts.map((v) => Math.floor((v / tot) * extra));
+  const xs: number[] = [];
+  let x = MARGIN + EDGE + share[0];
+  items.forEach((it, i) => { xs.push(x); x += it.w + minGap + share[i + 1]; });
+  return xs;
+}
+
+/** Lot outline for a block (world px): the shape varies per lot, the body stays a rectangle. */
+function lotShape(id: string, r: Rect, R: () => number): Point[] {
+  const { x, y, w, h } = r;
+  const v = id === 'citadel' ? 'oval' : ['chamfer', 'round', 'trap', 'notch', 'chamfer', 'round'][Math.floor(R() * 6)];
+  if (v === 'oval') {
+    const pts: Point[] = [];
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+      const k = 2 / Math.pow(Math.pow(Math.abs(c), 4) + Math.pow(Math.abs(s), 4), 0.25) / 2; // squircle
+      pts.push({ x: x + w / 2 + (w / 2 + 6) * c * k, y: y + h / 2 + (h / 2 + 4) * s * k });
+    }
+    return pts;
+  }
+  if (v === 'round') {
+    const rad = 10 + Math.floor(R() * 10), pts: Point[] = [];
+    const corner = (cx: number, cy: number, a0: number) => { for (let i = 0; i <= 4; i++) { const a = a0 + (i / 4) * (Math.PI / 2); pts.push({ x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad }); } };
+    corner(x + w - rad, y + rad, -Math.PI / 2); corner(x + w - rad, y + h - rad, 0); corner(x + rad, y + h - rad, Math.PI / 2); corner(x + rad, y + rad, Math.PI);
+    return pts;
+  }
+  if (v === 'trap') {
+    const a = 6 + Math.floor(R() * 10), b = 6 + Math.floor(R() * 10), wide = R() < 0.5;
+    return wide ? [{ x: x + a, y }, { x: x + w - b, y }, { x: x + w + 3, y: y + h }, { x: x - 3, y: y + h }]
+      : [{ x: x - 3, y }, { x: x + w + 3, y }, { x: x + w - b, y: y + h }, { x: x + a, y: y + h }];
+  }
+  if (v === 'notch') {
+    const nw = 18 + Math.floor(R() * 14), nh = 10 + Math.floor(R() * 10), left = R() < 0.5;
+    return left ? [{ x: x + nw, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }, { x, y: y + nh }, { x: x + nw, y: y + nh }]
+      : [{ x, y }, { x: x + w - nw, y }, { x: x + w - nw, y: y + nh }, { x: x + w, y: y + nh }, { x: x + w, y: y + h }, { x, y: y + h }];
+  }
+  const c1 = 8 + Math.floor(R() * 12), c2 = 6 + Math.floor(R() * 14);
+  return [{ x: x + c1, y }, { x: x + w - c2, y }, { x: x + w, y: y + c2 }, { x: x + w, y: y + h - c1 }, { x: x + w - c1, y: y + h }, { x: x + c2, y: y + h }, { x, y: y + h - c2 }, { x, y: y + c1 }];
+}
+
 /**
- * Build the city: districts in the core, a row of repo districts south of it (one per repo the
- * crew works in besides the home repo, labelled `name · branch`), quarters in a column east of
- * the core (one street = rows of houses with a lane in front), the civic plaza with the landmarks
- * on the south coast, parks on land nobody uses. Returns world size, buildings, repo blocks,
- * quarters, houses by agent id, landmarks, parks and the walk grid.
+ * Build the city: a seeded plan (see above) for the core, a row of repo districts south of it
+ * (one per repo the crew works in besides the home repo, labelled `name · branch`), quarters in a
+ * column east of the core (one street = rows of houses with a lane in front), the civic plaza
+ * with the landmarks on the south coast, parks on land nobody uses, fields and a landing pad
+ * outside the walls. Returns world size, buildings, repo blocks, quarters, houses by agent id,
+ * landmarks, amenities, roads, river, bridges, roundabouts, lots and the walk grid.
  */
-export function buildCity(quarters: Quarter[] = [], { repos = [] }: { repos?: RepoRef[] } = {}): City {
-  const buildings = DISTRICTS.map((d): Building => {
-    const b = { ...blockRect(d.col, d.row, d.span || 1), id: d.id, stations: d.stations.slice() } as Building;
-    b.body = { x: b.x, y: b.y, w: b.w, h: b.h - YARD };
-    if (d.id === 'citadel') b.body = { x: b.x + (b.w - 96) / 2, y: b.y, w: 96, h: b.h - YARD }; // open plaza around the tower
-    b.door = { x: b.x + b.w / 2, y: b.y + b.h - YARD + 4 };
-    return b;
+export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '' }: { repos?: RepoRef[]; seed?: string | number } = {}): City {
+  const S = typeof seed === 'number' ? seed >>> 0 : citySeed(seed);
+  const rows = planRows(S);
+  const R = rng(S ^ 0xc17e);
+  const rowY = [MARGIN + EDGE, MARGIN + EDGE + BLOCK_H + ROW_GAP, MARGIN + EDGE + 2 * BLOCK_H + ROW_GAP + RIVER_GAP];
+  const buildings: Building[] = [];
+  const amenities: Amenity[] = [];
+  const lots: Lot[] = [];
+  const rowOf: Record<string, number> = {};
+  rows.forEach((items, ri) => {
+    const xs = layRow(items, R);
+    items.forEach((it, i) => {
+      const y = rowY[ri] + Math.round(R() * 2 - 1) * JITTER_Y;
+      const rect = { x: xs[i], y, w: it.w, h: BLOCK_H };
+      rowOf[it.id] = ri;
+      lots.push({ id: it.id, pts: lotShape(it.id, rect, R) });
+      if (it.kind === 'amenity') {
+        const A0 = AMENITIES[it.id];
+        const body = it.id === 'garden' ? { x: rect.x + it.w / 2 - 14, y: rect.y + 24, w: 28, h: 16 } : { x: rect.x, y: rect.y, w: it.w, h: A0.body };
+        amenities.push({ id: it.id, ...rect, body, door: { x: rect.x + it.w / 2, y: rect.y + (it.id === 'garden' ? 56 : A0.body + 4) } });
+        return;
+      }
+      const d = DISTRICTS.find((q) => q.id === it.id)!;
+      const b = { ...rect, id: d.id, stations: d.stations.slice() } as Building;
+      b.body = { x: b.x, y: b.y, w: b.w, h: b.h - YARD };
+      if (d.id === 'citadel') b.body = { x: b.x + (b.w - 96) / 2, y: b.y, w: 96, h: b.h - YARD }; // open plaza around the tower
+      b.door = { x: b.x + b.w / 2, y: b.y + b.h - YARD + 4 };
+      buildings.push(b);
+    });
   });
+  // keep the DISTRICTS order (the guide and the tests list them that way)
+  buildings.sort((a, b) => DISTRICT_IDS.indexOf(a.id) - DISTRICT_IDS.indexOf(b.id));
   const byId: Record<string, Building> = Object.fromEntries(buildings.map((b) => [b.id, b]));
-  // repo row(s): CORE_COLS blocks per row, under the core
+  // repo row(s): CORE_COLS lots per row under the core, each moved a little inside its slot
+  const slot = (CORE_W - EDGE - EDGE_E) / CORE_COLS;
   const repoBlocks = repoDistricts(repos).map((r, i): RepoBlock => {
-    const b = { ...blockRect(i % CORE_COLS, CORE_ROWS + Math.floor(i / CORE_COLS)), id: 'repo:' + r.key, kind: 'repo', repo: r.key, name: String(r.name || ''), branch: String(r.branch || ''), stations: [] } as unknown as RepoBlock;
+    const k = citySeed(S + ':repo:' + i);
+    const x = Math.round(MARGIN + EDGE + (i % CORE_COLS) * slot + ((k & 255) / 255) * (slot - BLOCK_W - 4));
+    const y = MARGIN + CORE_H + Math.floor(i / CORE_COLS) * REPO_ROW + ((k >>> 8) & 1) * CELL;
+    const b = { x, y, w: BLOCK_W, h: BLOCK_H, id: 'repo:' + r.key, kind: 'repo', repo: r.key, name: String(r.name || ''), branch: String(r.branch || ''), stations: [] } as unknown as RepoBlock;
     b.label = b.branch ? `${b.name} · ${b.branch}` : b.name;
     b.body = { x: b.x + 14, y: b.y, w: b.w - 28, h: b.h - YARD };
     b.door = { x: b.x + b.w / 2, y: b.y + b.h - YARD + 4 };
     byId[b.id] = b;
+    lots.push({ id: b.id, pts: lotShape('repo', b, rng(k)) });
     return b;
   });
   const repoById: Record<string, RepoBlock> = Object.fromEntries(repoBlocks.map((b) => [b.repo, b]));
@@ -225,17 +416,17 @@ export function buildCity(quarters: Quarter[] = [], { repos = [] }: { repos?: Re
     const Q: CityQuarter = { key: q.key, kind: q.kind, label: q.label, x: qx, y, w: qw, h: 0, streets: [] };
     let cy = y + QUARTER_HEAD;
     for (const s of q.streets) {
-      const rows = Math.max(1, Math.ceil(s.members.length / HOUSES_PER_ROW));
-      const S: CityStreet = { key: s.key, label: s.label, color: s.color, x: qx, y: cy, rows, lanes: [], houses: [] };
-      for (let r = 0; r < rows; r++) S.lanes.push(cy + r * (HOUSE_BAND + LANE) + HOUSE_BAND);
+      const nrows = Math.max(1, Math.ceil(s.members.length / HOUSES_PER_ROW));
+      const St: CityStreet = { key: s.key, label: s.label, color: s.color, x: qx, y: cy, rows: nrows, lanes: [], houses: [] };
+      for (let r = 0; r < nrows; r++) St.lanes.push(cy + r * (HOUSE_BAND + LANE) + HOUSE_BAND);
       s.members.forEach((aid, m) => {
         const r = Math.floor(m / HOUSES_PER_ROW), c = m % HOUSES_PER_ROW;
         const hx = qx + 8 + c * HOUSE_STEP, hy = cy + r * (HOUSE_BAND + LANE);
         const h: House = { aid, street: s.key, color: s.color, x: hx, y: hy, w: 20, h: HOUSE_BAND, door: { x: hx + 10, y: hy + HOUSE_BAND + 8 } };
-        S.houses.push(h); houses[aid] = h;
+        St.houses.push(h); houses[aid] = h;
       });
-      cy += rows * (HOUSE_BAND + LANE);
-      Q.streets.push(S);
+      cy += nrows * (HOUSE_BAND + LANE);
+      Q.streets.push(St);
     }
     Q.h = cy - y + 8;
     qs.push(Q);
@@ -246,35 +437,355 @@ export function buildCity(quarters: Quarter[] = [], { repos = [] }: { repos?: Re
   const w = CORE_W + eastW + 2 * MARGIN;
   const h = landH + 2 * MARGIN;
   const land = { x: MARGIN, y: MARGIN, w: CORE_W + eastW, h: landH };
+  const core = { x: MARGIN, y: MARGIN, w: CORE_W, h: CORE_H };
   const plaza = { x: MARGIN, y: MARGIN + landH - PLAZA_H, w: CORE_W, h: PLAZA_H };
   const parks: Rect[] = [];
   if (qs.length && y < MARGIN + landH - ROAD) parks.push({ x: qx, y, w: qw, h: MARGIN + landH - ROAD - y });
-  if (plaza.y - (MARGIN + coreH) >= 16) parks.push({ x: MARGIN + ROAD, y: MARGIN + coreH, w: CORE_W - 2 * ROAD, h: plaza.y - (MARGIN + coreH) - 4 });
+  // empty slots of the last repo row are small parks
+  for (let i = repoBlocks.length; i % CORE_COLS; i++) {
+    const px = Math.round(MARGIN + EDGE + (i % CORE_COLS) * slot) + 8, py = MARGIN + CORE_H + Math.floor(i / CORE_COLS) * REPO_ROW + 8;
+    parks.push({ x: px, y: py, w: Math.round(slot) - 24, h: BLOCK_H - 16 });
+  }
+  if (plaza.y - (MARGIN + coreH) >= 16) parks.push({ x: MARGIN + ROAD, y: MARGIN + coreH, w: CORE_W - 2 * ROAD - 24, h: plaza.y - (MARGIN + coreH) - 4 });
   const harbour = { x: land.x + land.w / 2, y: land.y + land.h };
   const landmarks = LANDMARKS.map((m) => {
     const cx = m.dx === null ? harbour.x : MARGIN + m.dx + m.w / 2;
     const base = plaza.y + PLAZA_H - 10; // feet of the landmark
     return { id: m.id, act: m.act, x: cx - m.w / 2, y: base - m.h, w: m.w, h: m.h, base: { x: cx, y: base }, foot: { x: cx - m.w / 2, y: base - 8, w: m.w, h: 8 } };
   });
-  const city = { w, h, land, buildings, repoBlocks, repoById, byId, quarters: qs, houses, parks, plaza, landmarks, harbour, gate: byId.gate, portal: { x: byId.guild.door.x, y: byId.guild.door.y + 8 } } as Omit<City, 'grid'> as City;
+  // the power plant: on the plaza east of the harbour, clear of the river
+  const pw = AMENITIES.power;
+  const px0 = Math.max(harbour.x + 32, MARGIN + 300), px1 = MARGIN + CORE_W - 40 - pw.w;
+  if (px1 >= px0) {
+    const px = Math.round(px0 + (px1 - px0) * 0.5);
+    const base = plaza.y + PLAZA_H - 10;
+    amenities.push({ id: 'power', x: px, y: base - pw.h, w: pw.w, h: pw.h, body: { x: px, y: base - 8, w: pw.w, h: 8 }, door: { x: px + pw.w / 2, y: base + 4 } });
+  }
+  // fields outside the walls and the landing pad north of the wall (the margin band is always land)
+  const padX = Math.round(MARGIN + EDGE + ((S >>> 5) % 1000) / 1000 * (CORE_W - 2 * EDGE - 56));
+  const pad = { x: padX, y: 3, w: 56, h: MARGIN - 13 };
+  const fields: Rect[] = [];
+  for (let fx = 4; fx < w - 40; fx += 44 + ((citySeed(S + 'f' + fx) & 15))) {
+    const fw = 30 + (citySeed(S + 'fw' + fx) & 15);
+    if (fx + fw > pad.x - 6 && fx < pad.x + pad.w + 6) continue;
+    fields.push({ x: fx, y: 3, w: Math.min(fw, w - 4 - fx), h: MARGIN - 13 });
+  }
+  for (let fy = MARGIN + 8; fy < h - 40; fy += 40 + (citySeed(S + 'g' + fy) & 15)) {
+    const fh = 24 + (citySeed(S + 'gh' + fy) & 15);
+    fields.push({ x: 3, y: fy, w: MARGIN - 13, h: Math.min(fh, h - 4 - fy) });
+    fields.push({ x: w - MARGIN + 10, y: fy, w: MARGIN - 13, h: Math.min(fh, h - 4 - fy) });
+  }
+  const city = {
+    w, h, land, core, seed: S, buildings, repoBlocks, repoById, byId, quarters: qs, houses, parks, plaza, landmarks, amenities, lots, fields, pad,
+    harbour, gate: byId.gate, portal: { x: byId.guild.door.x, y: byId.guild.door.y + 8 }, roads: [], river: null, bridges: [], roundabouts: [],
+  } as unknown as City;
+  const plan = cityPlan(city, rowOf);
+  city.river = plan.river; city.roads = plan.roads; city.bridges = plan.bridges; city.roundabouts = plan.roundabouts;
   city.grid = buildGrid(city);
   return city;
 }
 
+// ------------------------------------------------------------ river + roads (cached per plan)
+
+const PLAN_CACHE = new Map<string, { river: River; roads: Road[]; bridges: Bridge[]; roundabouts: Roundabout[] }>();
+const PG = 16; // planning grid (world px per cell)
+
+function segDist(px: number, py: number, a: Point, b: Point): number {
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / l2)) : 0;
+  return Math.hypot(px - a.x - t * dx, py - a.y - t * dy);
+}
+/** Chaikin corner cutting (endpoints kept). */
+function chaikin(pts: Point[], iters = 2, closed = false): Point[] {
+  let p = pts;
+  for (let k = 0; k < iters; k++) {
+    if (p.length < 3) return p;
+    const out: Point[] = closed ? [] : [p[0]];
+    const n = p.length;
+    for (let i = 0; i < (closed ? n : n - 1); i++) {
+      const a = p[i], b = p[(i + 1) % n];
+      out.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 }, { x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+    }
+    if (!closed) out.push(p[n - 1]);
+    p = out;
+  }
+  return p;
+}
+/** Drop points that lie on the straight line between their neighbours. */
+function simplify(pts: Point[]): Point[] {
+  if (pts.length < 3) return pts;
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = out[out.length - 1], b = pts[i], c = pts[i + 1];
+    if (Math.abs((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)) > 1e-6) out.push(b);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+function withLength(kind: Road['kind'], pts: Point[], w: number): Road {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  return { kind, pts, w, cum, len: cum[cum.length - 1] };
+}
+/** Point at arc length d along a road (wraps around). */
+export function roadPoint(r: Road, d: number): Point & { ang: number } {
+  if (!r.len) return { ...r.pts[0], ang: 0 };
+  d = ((d % r.len) + r.len) % r.len;
+  let i = 1; while (i < r.cum.length - 1 && r.cum[i] < d) i++;
+  const a = r.pts[i - 1], b = r.pts[i], seg = Math.max(1e-6, r.cum[i] - r.cum[i - 1]), u = (d - r.cum[i - 1]) / seg;
+  return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, ang: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+
+/** The river (analytic: guaranteed clear of every lot and the spots in front of it). */
+function planRiver(city: City, S: number): River {
+  const mid = [...city.buildings, ...city.amenities].filter((b) => b.h === BLOCK_H && b.y < MARGIN + EDGE + 2 * BLOCK_H + ROW_GAP);
+  const south = [...city.buildings, ...city.amenities].filter((b) => b.h === BLOCK_H && b.y >= MARGIN + EDGE + 2 * BLOCK_H + ROW_GAP);
+  const midRow = mid.filter((b) => b.y > MARGIN + EDGE + BLOCK_H);
+  const eastX = MARGIN + CORE_W - 14;
+  const pts: Point[] = [];
+  const ph = ((S >>> 3) % 628) / 100;
+  for (let x = 0; x <= eastX - 8; x += 8) {
+    let top = MARGIN + EDGE + 2 * BLOCK_H + ROW_GAP - JITTER_Y + 24, bot = MARGIN + EDGE + 2 * BLOCK_H + ROW_GAP + RIVER_GAP + JITTER_Y - 8;
+    for (const b of midRow) if (x + 12 > b.x && x - 12 < b.x + b.w) top = Math.max(top, b.y + b.h + 24);
+    for (const b of south) if (x + 12 > b.x && x - 12 < b.x + b.w) bot = Math.min(bot, b.y - 8);
+    const lo = top + RIVER_W / 2 + 6, hi = bot - RIVER_W / 2 - 6;
+    const c = (lo + hi) / 2, amp = Math.max(0, (hi - lo) / 2);
+    const yv = c + amp * 0.85 * Math.sin(x / 47 + ph) * (0.6 + 0.4 * noise2(S, x / 90, 3.1));
+    pts.push({ x, y: Math.max(lo, Math.min(hi, yv)) });
+  }
+  const yc = pts[pts.length - 1].y;
+  // the bend south (radius 8), then down the east edge, under the plaza, out through the south wall
+  for (let i = 1; i <= 4; i++) { const a = (i / 4) * (Math.PI / 2); pts.push({ x: eastX - 8 + Math.sin(a) * 8, y: yc + (1 - Math.cos(a)) * 8 }); }
+  for (let yy = yc + 16; yy <= city.h; yy += 8) pts.push({ x: eastX, y: yy });
+  if (pts[pts.length - 1].y < city.h) pts.push({ x: eastX, y: city.h });
+  return { pts, w: RIVER_W, mouthW: pts[0], mouthS: pts[pts.length - 1] };
+}
+
+function cityPlan(city: City, rowOf: Record<string, number>) {
+  const S = city.seed;
+  const qEntry = city.quarters.length ? { x: MARGIN + CORE_W - 4, y: city.quarters[0].y + QUARTER_HEAD + HOUSE_BAND + 8 } : null;
+  const key = [S, city.repoBlocks.length, city.land.h, city.harbour.x, qEntry ? qEntry.y : -1, city.amenities.length].join('|');
+  const hit = PLAN_CACHE.get(key);
+  if (hit) return hit;
+  void rowOf;
+  const river = planRiver(city, S);
+  // planning grid over the core, the repo rows and the plaza (the quarters column has its own lanes)
+  const cols = Math.ceil((MARGIN + CORE_W) / PG), rows = Math.ceil(city.h / PG);
+  const N = cols * rows;
+  const cost = new Float32Array(N);
+  const isRiver = new Uint8Array(N), noRound = new Uint8Array(N), road = new Uint8Array(N);
+  const L = city.land;
+  const lots = [...city.buildings, ...city.repoBlocks, ...city.amenities.filter((a) => a.id !== 'power')];
+  // the cost field, stamped rect by rect (no per-cell search over every lot / river segment)
+  const yard = new Uint8Array(N);
+  const each = (x0: number, y0: number, x1: number, y1: number, fn: (n: number) => void) => {
+    const i0 = Math.max(0, Math.floor(x0 / PG - 0.5) + 1), i1 = Math.min(cols - 1, Math.ceil(x1 / PG - 0.5) - 1);
+    const j0 = Math.max(0, Math.floor(y0 / PG - 0.5) + 1), j1 = Math.min(rows - 1, Math.ceil(y1 / PG - 0.5) - 1);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) fn(j * cols + i); // cell centres strictly inside (x0, x1) × (y0, y1)
+  };
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const x = (i + 0.5) * PG, y = (j + 0.5) * PG;
+    cost[j * cols + i] = x < L.x + 6 || y < L.y + 6 || x > L.x + CORE_W - 4 || y > L.y + L.h - 6 ? Infinity : 1 + 2.4 * noise2(S ^ 0x7a11, x / 70, y / 70);
+  }
+  for (const b of lots) {
+    const bd = b.body;
+    each(b.x, bd.y + bd.h, b.x + b.w, b.y + b.h, (n) => { yard[n] = 1; }); // front yard: only to reach the door
+    each(b.x - 6, b.y - 6, b.x + b.w + 6, b.y + b.h + 30, (n) => { noRound[n] = 1; });
+  }
+  for (let n = 0; n < N; n++) if (yard[n]) cost[n] += 5;
+  for (const b of lots) { const bd = b.body; each(bd.x - 10, bd.y - 10, bd.x + bd.w + 10, bd.y + bd.h + 6, (n) => { cost[n] = Infinity; }); }
+  for (const m of city.landmarks) each(m.foot.x - 10, m.y - 4, m.foot.x + m.foot.w + 10, m.foot.y + m.foot.h + 6, (n) => { cost[n] = Infinity; });
+  for (const a of city.amenities) if (a.id === 'power') each(a.x - 8, a.y, a.x + a.w + 8, a.y + a.h + 4, (n) => { cost[n] = Infinity; });
+  each(-1, city.plaza.y, cols * PG + 1, rows * PG + 1, (n) => { if (Number.isFinite(cost[n]) && cost[n] > 0.8) cost[n] = 0.8; noRound[n] = 1; }); // the paved plaza
+  // distance to the river, stamped segment by segment
+  const rdist = new Float32Array(N).fill(Infinity);
+  for (let k = 1; k < river.pts.length; k++) {
+    const a0 = river.pts[k - 1], b0 = river.pts[k];
+    each(Math.min(a0.x, b0.x) - 23, Math.min(a0.y, b0.y) - 23, Math.max(a0.x, b0.x) + 23, Math.max(a0.y, b0.y) + 23, (n) => {
+      const d = segDist(((n % cols) + 0.5) * PG, (Math.floor(n / cols) + 0.5) * PG, a0, b0);
+      if (d < rdist[n]) rdist[n] = d;
+    });
+  }
+  for (let n = 0; n < N; n++) {
+    const rd = rdist[n];
+    if (rd < 10) { isRiver[n] = 1; cost[n] += 14; noRound[n] = 1; } else if (rd < 22) { cost[n] += 4; if (rd < 18) noRound[n] = 1; }
+  }
+  const cellOfP = (p: Point) => Math.max(0, Math.min(cols - 1, Math.floor(p.x / PG))) + Math.max(0, Math.min(rows - 1, Math.floor(p.y / PG))) * cols;
+  const ctr = (n: number): Point => ({ x: ((n % cols) + 0.5) * PG, y: (Math.floor(n / cols) + 0.5) * PG });
+  const gs = new Float64Array(N), prev = new Int32Array(N), closed = new Uint8Array(N);
+  // a typed binary heap (no allocation per push): f values and cell indices
+  const hf = new Float64Array(N * 8 + 8), hn = new Int32Array(N * 8 + 8);
+  let hs = 0;
+  const hpush = (n: number, f: number) => { let i = hs++; while (i > 0) { const p = (i - 1) >> 1; if (hf[p] <= f) break; hf[i] = hf[p]; hn[i] = hn[p]; i = p; } hf[i] = f; hn[i] = n; };
+  const hpop = (): number => {
+    const top = hn[0]; const f = hf[--hs], n = hn[hs];
+    let i = 0;
+    for (;;) { const l = 2 * i + 1, r = l + 1; let m = -1; if (l < hs) m = l; if (r < hs && hf[r] < hf[l]) m = r; if (m < 0 || hf[m] >= f) break; hf[i] = hf[m]; hn[i] = hn[m]; i = m; }
+    hf[i] = f; hn[i] = n;
+    return top;
+  };
+  const astar = (s: number, e: number): number[] => {
+    gs.fill(Infinity); closed.fill(0);
+    const ei = e % cols, ej = Math.floor(e / cols);
+    const hh = (k: number) => { const dx = Math.abs((k % cols) - ei), dy = Math.abs(Math.floor(k / cols) - ej); return 0.3 * (Math.max(dx, dy) + 0.414 * Math.min(dx, dy)); };
+    hs = 0;
+    gs[s] = 0; prev[s] = -1; hpush(s, hh(s));
+    while (hs) {
+      const k = hpop();
+      if (closed[k]) continue;
+      if (k === e) break;
+      closed[k] = 1;
+      const i = k % cols, j = Math.floor(k / cols);
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        if (!di && !dj) continue;
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= cols || nj >= rows) continue;
+        const nk = nj * cols + ni;
+        const cc = nk === e ? Math.min(cost[nk], 6) : cost[nk];
+        if (!Number.isFinite(cc) || closed[nk]) continue;
+        if (di && dj && (!Number.isFinite(cost[j * cols + ni]) || !Number.isFinite(cost[nj * cols + i]))) continue; // no corner cutting
+        const step = (road[nk] ? 0.3 : cc) * (di && dj ? 1.414 : 1);
+        const ng = gs[k] + step;
+        if (ng < gs[nk]) { gs[nk] = ng; prev[nk] = k; if (hs < hf.length) hpush(nk, ng + hh(nk)); }
+      }
+    }
+    if (!Number.isFinite(gs[e])) return [];
+    const out: number[] = [];
+    for (let k = e; k !== -1; k = prev[k]) out.unshift(k);
+    return out;
+  };
+  const roads: Road[] = [];
+  const junctions: Point[] = [];
+  // ring road: a loose loop just inside the wall, through seeded waypoints on the edges
+  const nudge = (p: Point): number => { // nearest passable planning cell
+    const c = cellOfP(p);
+    if (Number.isFinite(cost[c])) return c;
+    const ci = c % cols, cj = Math.floor(c / cols);
+    for (let rad = 1; rad < 6; rad++) for (let dj = -rad; dj <= rad; dj++) for (let di = -rad; di <= rad; di++) {
+      const i = ci + di, j = cj + dj;
+      if (Math.max(Math.abs(di), Math.abs(dj)) === rad && i >= 0 && j >= 0 && i < cols && j < rows && Number.isFinite(cost[j * cols + i])) return j * cols + i;
+    }
+    return -1;
+  };
+  const x0 = L.x + 14, x1 = L.x + CORE_W - 40, y0 = L.y + 10, y1 = city.plaza.y + 8;
+  const R = rng(S ^ 0x2468);
+  const along = (a: number, b: number, k: number, n: number) => a + ((b - a) * (k + 0.25 + 0.5 * R())) / n;
+  const wp: Point[] = [{ x: x0, y: y0 }];
+  for (let k = 0; k < 3; k++) wp.push({ x: along(x0, x1, k, 3), y: y0 + R() * 6 });
+  wp.push({ x: x1, y: y0 });
+  for (let k = 0; k < 2; k++) wp.push({ x: x1 - R() * 8, y: along(y0, y1, k, 2) });
+  wp.push({ x: x1, y: y1 });
+  for (let k = 2; k >= 0; k--) wp.push({ x: along(x0, x1, k, 3), y: y1 });
+  wp.push({ x: x0, y: y1 });
+  for (let k = 1; k >= 0; k--) wp.push({ x: x0 + R() * 8, y: along(y0, y1, k, 2) });
+  const ringCells: number[] = [];
+  const wc = wp.map(nudge).filter((c) => c >= 0);
+  for (let k = 0; k < wc.length; k++) {
+    const p = astar(wc[k], wc[(k + 1) % wc.length]);
+    if (!p.length) continue;
+    for (const n of (ringCells.length ? p.slice(1) : p)) ringCells.push(n);
+  }
+  if (ringCells.length > 3) {
+    for (const n of ringCells) road[n] = 1;
+    const pts = chaikin(simplify(ringCells.map(ctr)), 3, true);
+    pts.push(pts[0]);
+    roads.push(withLength('ring', pts, 13));
+  }
+  // avenues: from the citadel to every door, nearest first (later ones merge into the trunks)
+  const hub = { x: city.byId.citadel.door.x, y: city.byId.citadel.door.y + 4 };
+  road[cellOfP(hub)] = 1;
+  const targets: Point[] = [
+    ...city.buildings.filter((b) => b.id !== 'citadel').map((b) => b.door),
+    ...city.repoBlocks.map((b) => b.door),
+    ...city.amenities.map((a) => (a.id === 'power' ? { x: a.door.x, y: city.plaza.y + 4 } : a.door)),
+    { x: city.harbour.x, y: city.plaza.y + 4 },
+    { x: city.landmarks[0].base.x, y: city.plaza.y + 4 },
+  ];
+  if (qEntry) targets.push(qEntry);
+  targets.sort((a, b) => Math.hypot(a.x - hub.x, a.y - hub.y) - Math.hypot(b.x - hub.x, b.y - hub.y));
+  for (const t of targets) {
+    const e = cellOfP(t);
+    const p = astar(cellOfP(hub), e);
+    if (!p.length) continue;
+    let j = 0;
+    for (let i = 0; i < p.length; i++) if (road[p[i]]) j = i;
+    const seg = p.slice(j);
+    if (j > 0 && seg.length > 1) junctions.push(ctr(p[j]));
+    for (const n of seg) road[n] = 1;
+    const pts = seg.map(ctr);
+    pts.push({ x: t.x, y: t.y });
+    roads.push(withLength('avenue', chaikin(simplify(pts), 2), 10));
+  }
+  // roundabouts where an avenue branches off (clear ground around, not too close to each other)
+  const roundabouts: Roundabout[] = [];
+  for (const q of junctions) {
+    const n = cellOfP(q), i = n % cols, j = Math.floor(n / cols);
+    let ok = true;
+    for (const [di, dj] of [[0, 0]]) { const k = (j + dj) * cols + i + di; if (!(k >= 0 && k < N) || noRound[k] || !Number.isFinite(cost[k])) { ok = false; break; } }
+    if (!ok || roundabouts.some((r) => Math.hypot(r.x - q.x, r.y - q.y) < 72)) continue;
+    roundabouts.push({ x: q.x, y: q.y, r: 11 });
+    if (roundabouts.length >= 4) break;
+  }
+  // bridges: where a road crosses the river
+  const bridges: Bridge[] = [];
+  for (const rd of roads) {
+    for (let i = 1; i < rd.pts.length; i++) {
+      const a = rd.pts[i - 1], b = rd.pts[i];
+      for (let k = 1; k < river.pts.length; k++) {
+        const c = river.pts[k - 1], d = river.pts[k];
+        const den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+        if (Math.abs(den) < 1e-9) continue;
+        const u = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den, v = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+        if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+        const x = a.x + u * (b.x - a.x), y = a.y + u * (b.y - a.y);
+        if (y > city.plaza.y - 4) continue; // the plaza is one wide bridge already
+        if (bridges.some((q) => Math.hypot(q.x - x, q.y - y) < 14)) continue;
+        bridges.push({ x, y, ang: Math.atan2(b.y - a.y, b.x - a.x) });
+      }
+    }
+  }
+  const plan = { river, roads, bridges, roundabouts };
+  if (PLAN_CACHE.size > 96) PLAN_CACHE.delete(PLAN_CACHE.keys().next().value as string);
+  PLAN_CACHE.set(key, plan);
+  return plan;
+}
+
+/** Cells whose centre lies within `rad` of a polyline get `v` (or pass the test `put`). */
+function stampPoly(cols: number, rows: number, pts: Point[], rad: number, put: (n: number) => void) {
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - rad) / CELL)), i1 = Math.min(cols - 1, Math.floor((Math.max(a.x, b.x) + rad) / CELL));
+    const j0 = Math.max(0, Math.floor((Math.min(a.y, b.y) - rad) / CELL)), j1 = Math.min(rows - 1, Math.floor((Math.max(a.y, b.y) + rad) / CELL));
+    for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) if (segDist((ii + 0.5) * CELL, (j + 0.5) * CELL, a, b) <= rad) put(j * cols + ii);
+  }
+}
+
 function buildGrid(city: Omit<City, 'grid'>): Grid {
   const cols = Math.ceil(city.w / CELL), rows = Math.ceil(city.h / CELL);
-  const walk = new Uint8Array(cols * rows);
+  const cost = new Uint8Array(cols * rows);
   const fill = (r: Rect, v: number) => {
     const c0 = Math.max(0, Math.floor(r.x / CELL)), c1 = Math.min(cols, Math.ceil((r.x + r.w) / CELL));
     const r0 = Math.max(0, Math.floor(r.y / CELL)), r1 = Math.min(rows, Math.ceil((r.y + r.h) / CELL));
-    for (let j = r0; j < r1; j++) for (let i = c0; i < c1; i++) walk[j * cols + i] = v;
+    for (let j = r0; j < r1; j++) for (let i = c0; i < c1; i++) cost[j * cols + i] = v;
   };
-  fill(city.land, 1);
+  fill(city.land, 3);
+  for (const b of [...city.buildings, ...(city.repoBlocks || [])]) fill({ x: b.x, y: b.body.y + b.body.h, w: b.w, h: b.y + b.h - b.body.y - b.body.h }, 2);
+  // the river is water (land cells only: it also runs through the margin outside the wall)
+  if (city.river) stampPoly(cols, rows, city.river.pts, city.river.w / 2, (n) => { if (cost[n]) cost[n] = 0; });
+  // roads (over the river they are bridges), the plaza (one wide bridge), quarter lanes
+  for (const r of city.roads || []) stampPoly(cols, rows, r.pts, r.w / 2 + 1, (n) => { const i = n % cols, j = Math.floor(n / cols); const x = (i + 0.5) * CELL, y = (j + 0.5) * CELL; const L = city.land; if (x > L.x && y > L.y && x < L.x + L.w && y < L.y + L.h) cost[n] = 1; });
+  fill(city.plaza, 1);
+  for (const q of city.quarters) for (const s of q.streets) for (const ly of s.lanes) fill({ x: q.x, y: ly, w: q.w, h: LANE }, 1);
   for (const b of city.buildings) fill(b.body, 0);
   for (const b of city.repoBlocks || []) fill(b.body, 0);
+  for (const a of city.amenities || []) fill(a.body, 0);
   for (const m of city.landmarks || []) fill(m.foot, 0);
   for (const q of city.quarters) for (const s of q.streets) for (const hs of s.houses) fill({ x: hs.x, y: hs.y, w: hs.w, h: hs.h }, 0);
-  return { cell: CELL, cols, rows, walk };
+  for (const r of city.roundabouts || []) fill({ x: r.x - 3, y: r.y - 3, w: 6, h: 6 }, 0); // the fountain in the middle
+  const walk = new Uint8Array(cols * rows);
+  for (let n = 0; n < walk.length; n++) walk[n] = cost[n] ? 1 : 0;
+  return { cell: CELL, cols, rows, walk, cost };
 }
 
 // ------------------------------------------------------------ walking (A* on the grid)
@@ -311,6 +822,20 @@ export function lineClear(g: Grid, a: Cell, b: Cell): boolean {
   return true;
 }
 
+/** Summed cell cost along the segment a→b, without a (same walk as lineClear). */
+function lineCost(g: Grid, a: Cell, b: Cell): number {
+  const cost = g.cost!;
+  let x0 = a.i, y0 = a.j, sum = 0;
+  const dx = Math.abs(b.i - a.i), dy = Math.abs(b.j - a.j), sx = Math.sign(b.i - a.i), sy = Math.sign(b.j - a.j);
+  let nx = 0, ny = 0;
+  while (nx < dx || ny < dy) {
+    const t = (0.5 + nx) * dy - (0.5 + ny) * dx;
+    if (t === 0) { x0 += sx; y0 += sy; nx++; ny++; } else if (t < 0) { x0 += sx; nx++; } else { y0 += sy; ny++; }
+    sum += cost[y0 * g.cols + x0];
+  }
+  return sum;
+}
+
 class Heap {
   declare a: [number, number][];
   constructor() { this.a = []; }
@@ -324,8 +849,10 @@ class Heap {
 }
 
 /**
- * Walking path from `from` to `to` (world px): A* over the 4-connected grid, then string-pulled
- * (a waypoint is dropped when the straight line skipping it stays on walkable cells).
+ * Walking path from `from` to `to` (world px): A* over the 4-connected grid (each step costs the
+ * cell's cost: roads are cheap, open ground dear, so agents keep to the roads), then string-pulled
+ * (a waypoint is dropped when the straight line skipping it stays on walkable cells and costs no
+ * more than the cells it replaces, so the pulled walk does not leave the road).
  * Returns waypoints ending exactly at `to` ([] when already there). Unreachable: straight to `to`.
  */
 export function findPath(g: Grid, from: Point, to: Point): Point[] {
@@ -341,6 +868,7 @@ export function findPath(g: Grid, from: Point, to: Point): Point[] {
   if (++B.gen === 0xffffffff) { B.seen.fill(0); B.closed.fill(0); B.gen = 1; }
   const { gs, prev, seen, closed, gen } = B;
   const gOf = (k: number) => (seen[k] === gen ? gs[k] : Infinity);
+  const cost = g.cost;
   const h = (k: number) => Math.abs((k % C) - e.i) + Math.abs(Math.floor(k / C) - e.j);
   const open = new Heap();
   gs[sk] = 0; prev[sk] = -1; seen[sk] = gen; open.push(sk, h(sk));
@@ -356,7 +884,7 @@ export function findPath(g: Grid, from: Point, to: Point): Point[] {
       if (!walkable(g, ni, nj)) continue;
       const nk = nj * C + ni;
       if (closed[nk] === gen) continue;
-      const ng = gs[k] + 1;
+      const ng = gs[k] + (cost ? cost[nk] : 1);
       if (ng < gOf(nk)) { gs[nk] = ng; prev[nk] = k; seen[nk] = gen; open.push(nk, ng + h(nk) * 1.001); }
     }
   }
@@ -365,7 +893,11 @@ export function findPath(g: Grid, from: Point, to: Point): Point[] {
   for (let k = ek; k !== -1; k = prev[k]) cells.unshift({ i: k % C, j: Math.floor(k / C) });
   const keep = [cells[0]];
   let a = 0;
-  for (let k = 2; k < cells.length; k++) if (!lineClear(g, cells[a], cells[k])) { keep.push(cells[k - 1]); a = k - 1; }
+  // prefix sums of the path's cell costs: a shortcut must not cost more than the cells it skips
+  const pc = new Float64Array(cells.length);
+  for (let k = 0; k < cells.length; k++) pc[k] = (k ? pc[k - 1] : 0) + (cost ? cost[cells[k].j * C + cells[k].i] : 1);
+  const ok = (x: number, y: number) => lineClear(g, cells[x], cells[y]) && (!cost || lineCost(g, cells[x], cells[y]) <= pc[y] - pc[x] + 1e-9);
+  for (let k = 2; k < cells.length; k++) if (!ok(a, k)) { keep.push(cells[k - 1]); a = k - 1; }
   keep.push(cells[cells.length - 1]);
   const pts = keep.slice(1, -1).map((c) => ({ x: (c.i + 0.5) * g.cell, y: (c.j + 0.5) * g.cell }));
   // last leg: from the last waypoint (or the start) straight to the exact target
@@ -523,7 +1055,7 @@ export function touchSlop(e: { w: number; h: number }, touchPx: number): { sx: n
  * Returns the entity or null.
  */
 export function hitTest<E extends HitBox>(entities: Iterable<E>, wx: number, wy: number, { slop = 0, touchPx = 0 }: { slop?: number; touchPx?: number } = {}): E | null {
-  const rank: Record<string, number> = { agent: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, repo: 1, quarter: 1 };
+  const rank: Record<string, number> = { agent: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1 };
   let best: E | null = null, bestD = 0;
   for (const e of entities) {
     const a = e.kind === 'agent' ? slop : 0;

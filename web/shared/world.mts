@@ -146,14 +146,15 @@ export function shelfPack(sizes: { w: number; h: number }[], { sea = SEA, aspect
 }
 
 /**
- * Lay out the world: one city per country (`build(country)`, default buildCity(quarters, {repos})),
+ * Lay out the world: one city per country (`build(country)`, default buildCity(quarters, {repos,
+ * seed: country key}): every country keeps its own city plan),
  * shelf-packed toward 16:9 with SEA between coasts. Each country keeps its own local city
  * (walk grid, A*) plus an offset {x, y} and a harbour (world coords, middle of its south coast).
  * Returns {w, h, countries: [...{city, x, y, w, h, harbour}], bySid, signature}.
  */
 export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'> = Country, K extends CityShape = City>(
   list: C[] | null | undefined,
-  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
+  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
   const packed = shelfPack(cs.map((c) => ({ w: c.city.w, h: c.city.h })), { sea, aspect });

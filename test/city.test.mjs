@@ -110,7 +110,9 @@ test('buildCity: districts never overlap, doors / spots / houses are on walkable
   }
   // quarters sit east of the core (landscape); a long workflow grows the city south, with parks on the spare land
   const empty = buildCity([]);
-  assert.ok(city.w > empty.w && city.h > empty.h);
+  assert.ok(city.w > empty.w);
+  const big = buildCity(cityQuarters(ses(Array.from({ length: 160 }, (_, i) => ({ id: 'b' + i, startedAt: i, phase: ['Build', 'Review', 'Fix', 'Verify'][i % 4], batch: 'wf' })))));
+  assert.ok(big.w > empty.w && big.h > empty.h, 'a long workflow grows the city south');
   for (const q of city.quarters) for (const b of city.buildings) assert.ok(q.x >= b.x + b.w, 'quarters are east of every district');
   assert.ok(city.parks.length >= 1);
   const small = buildCity(cityQuarters(ses([{ id: 'a', startedAt: 1 }])));

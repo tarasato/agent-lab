@@ -177,3 +177,33 @@ export function phaseRows(groups: AgentGroup[] | null | undefined, session: Pick
   }
   return rows.slice(0, max);
 }
+
+/** One country's own status (its banner on the map): the herald board's key numbers in short. */
+export interface CountryStatus {
+  ctx: number | null; ctxEst: boolean;
+  cost: number | null; costEst: boolean;
+  branch: string;
+  working: number; idle: number; waiting: number; total: number;
+}
+/**
+ * The status a country's banner shows, from that session only: context use, cost, the branch of
+ * its home repo, agents working / idle / waiting for approval. Unknown values are null / '' (shown
+ * as "—"), estimates are flagged (≈) the same way the herald board does.
+ */
+export function countryStatus(s: Session | null | undefined, nowMs: number, idleAfterMs = 75 * 1000): CountryStatus {
+  if (!s) return { ctx: null, ctxEst: false, cost: null, costEst: false, branch: '', working: 0, idle: 0, waiting: 0, total: 0 };
+  const head = (s.agents && s.agents.main) || null;
+  const c = ctxInfo(s, head, nowMs);
+  const sl = freshSl(s, nowMs), known = lastSl(s);
+  const hasCost = !!(known && Number.isFinite(known.cost));
+  const n = agentCounts(s, nowMs, idleAfterMs);
+  let waiting = 0;
+  for (const a of Object.values<Agent>(s.agents || {})) if (a.status === 'waiting') waiting++;
+  const home = s.homeRepo && s.repos && s.repos[s.homeRepo];
+  const branch = (s.status && s.status.branch) || (home && home.branch) || '';
+  return {
+    ctx: Number.isFinite(c.pct) ? Math.round(c.pct!) : null, ctxEst: c.est,
+    cost: hasCost ? known!.cost! : null, costEst: hasCost && !sl,
+    branch, working: n.working - Math.min(n.working, waiting), idle: n.idle, waiting, total: n.total,
+  };
+}
