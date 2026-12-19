@@ -71,7 +71,7 @@ How it works: the server reads `/proc` and `/sys` (read-only, no dependencies) a
 
 ## Run
 
-Node.js 18+, no dependencies to install.
+Node.js 18+, no dependencies to install for running it (the compiled page is committed; TypeScript is only needed to change it — see *Working on the page (TypeScript)*).
 
 ```bash
 npm start          # receive hook events → http://localhost:6767
@@ -83,6 +83,7 @@ node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
 node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
 npm test           # unit tests (node:test)
 npm run dev        # for working on Agent Lab: auto restart + live reload (see Dev mode below)
+npm run build:web  # after editing web/: type check + compile to public/*.js and lib/*.mjs (needs npm install)
 ```
 
 Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks.
@@ -130,6 +131,7 @@ npm run dev -- --port 6831 --tail   # any server option passes through
 | `server.mjs`, `lib/**`, `hooks/**` | the server restarts; the state (sessions, countries, repos, links, agents, workflow phases / groups, the event log) is handed to the new server **in memory over IPC** — never written to disk — so open pages carry on where they were |
 | `public/*.css` | open pages swap the stylesheet in place (no reload) |
 | `public/**` (other), shared `lib/*.mjs` | open pages reload and keep the UI state: focused session, panel hidden / shown, guide open, collapsed phase groups, expanded rows, panel scroll, the world camera (position, zoom, manual / auto) |
+| `web/src/*.ts`, `web/shared/*.mts` | `tsc --watch` re-emits `public/*.js` / `lib/*.mjs` (rows above take over); type errors are printed as `[web] check: …` but never block the reload (`--no-web` turns this off) |
 | tests, docs, `*.md`, editor temp / swap files | nothing |
 
 With `--tail` the transcript read positions go along with the state, so the new server carries on from where the old one stopped (no backlog replayed on top, nothing counted twice). The demo (`dev:demo`, `dev:swarm`) is not handed over: it simply starts its scenario again.
@@ -138,6 +140,20 @@ With `--tail` the transcript read positions go along with the state, so the new 
 - If the new server crashes (syntax error, port in use) the supervisor prints the error and waits for the next save — no restart loop. The last handed-over state is kept, so fixing the error brings the world back as it was.
 - Ctrl+C stops both. If the supervisor dies, the server exits too (it does not hold the port).
 - Pure logic (change classification, debounce, crash policy, reload gating, UI-state encoding) lives in `lib/live.mjs` with tests in `test/live.test.mjs`.
+
+### Working on the page (TypeScript)
+
+The browser code is TypeScript (strict), compiled by `tsc` (the only devDependency: `npm install` once) to the plain ES modules the servers have always served — no bundler, no framework, no runtime change:
+
+| Source (edit this) | Compiled to (committed, served) | |
+|---|---|---|
+| `web/src/*.ts` | `public/*.js` | the page: app, world renderer (city), art, btop, thought log, i18n |
+| `web/shared/*.mts` | `lib/*.mjs` | modules shared with the Node server and the tests (reducer, mapping, redaction, city / world layout, …): the `SHARED` list both servers serve |
+| `web/shared/types.d.mts` | — | wire types: snapshot / events / sessions / agents / links, btop samples, thought-log pages |
+
+- `npm run build:web` type checks (`tsconfig.json`) and emits (`web/tsconfig.shared.json`, `web/tsconfig.web.json`); `npm run check:web` / `npx tsc --noEmit` only checks; `npm run dev` (or `npm run dev:web` alone) rebuilds on save.
+- The compiled files are committed so `npm start`, the Rust server and `npm test` work from a plain clone with no build step. `test/web-build.test.mjs` fails when they are stale (when TypeScript is installed) — run `npm run build:web` and commit both.
+- Never edit `public/*.js` or the shared `lib/*.mjs` by hand; the server-only `lib/*.mjs` (transcript, workflow, sysmon, thoughts, repos, xsession, meta, demo) stay plain JavaScript.
 
 **Server restarts in every mode.** Each server process sends a `boot` id with its snapshot. When the page reconnects to a *restarted* server that came back empty (nothing to backfill from recent transcripts yet, or a dev crash), it does not blank the world: it keeps the last known world on screen, dimmed, with a *Rebuilding* pill and banner, until the new server has seen a session again (or 60 s pass). While the connection is down the page shows *Reconnecting to the Agent Lab server…* and the rack beacon blinks red. `npm start` itself is unchanged (no watching, no restarts); its snapshot only gains the `boot` field.
 
@@ -186,6 +202,8 @@ $s.Save()
 ```
 server.mjs                  HTTP + SSE (no dependencies): hook / tail / demo modes, the thought-log route
 hooks/agent-lab-hook.mjs    Claude Code hook → posts event summaries to the server
+web/src/*.ts                TypeScript source of public/*.js (the page)
+web/shared/*.mts            TypeScript source of the shared lib/*.mjs below (+ types.d.mts: wire types)
 lib/mapping.mjs             events → stations / animations, tool-input summaries, trigger tables
 lib/redact.mjs              secret redaction
 lib/state.mjs               reducer shared by the server and the browser (sessions, countries, repos, links)
@@ -203,7 +221,7 @@ lib/workflow.mjs            sub-agent liveness from files: workflow journal / ru
 lib/ambience.mjs            status line → city ambience (fog, runes, vault, rings, sky, golems, ley lines)
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic, swarm, world)
-public/                     web page: pixel art drawn in code (no image assets); city.js = the world renderer,
+public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, thoughts.js = the thought-log panel, i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the herald board
@@ -214,6 +232,6 @@ test/                       unit tests
 
 ## ภาษาไทย (สรุป)
 
-Agent Lab แสดงการทำงานของ Claude Code เป็นโลกพิกเซลอาร์ตแบบสด: หนึ่ง session = หนึ่งประเทศ (เกาะลอยฟ้า สูงสุด 12 ประเทศ) · Archmage = เอเจนต์หลัก, sub-agent ทำงานในย่านตามเครื่องมือที่ใช้ · repo อื่นที่แตะ = ย่าน `folder · branch` · ข้อความข้าม session = เรือเหาะส่งสาร (ไม่แสดงเนื้อหา) · session ที่จบ / เงียบ 10 นาที = ประเทศหลับ · แตะเอเจนต์เพื่อดู thought log (อ่านได้เฉพาะเครื่องนี้ (localhost) ซ่อนความลับก่อนแสดง ไม่ส่งผ่าน LAN หรือ live stream) · รัน `npm start` (hook) / `npm run demo` / `npm run demo:world` / `npm run tail` แล้วเปิด http://localhost:6767 · แก้โค้ดเอง: `npm run dev` · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง · event / feed / การ์ด / tooltip ไม่มีเนื้อหาข้อความ · repo ส่งแค่ชื่อโฟลเดอร์ + branch + key ที่ hash แล้ว
+Agent Lab แสดงการทำงานของ Claude Code เป็นโลกพิกเซลอาร์ตแบบสด: หนึ่ง session = หนึ่งประเทศ (เกาะลอยฟ้า สูงสุด 12 ประเทศ) · Archmage = เอเจนต์หลัก, sub-agent ทำงานในย่านตามเครื่องมือที่ใช้ · repo อื่นที่แตะ = ย่าน `folder · branch` · ข้อความข้าม session = เรือเหาะส่งสาร (ไม่แสดงเนื้อหา) · session ที่จบ / เงียบ 10 นาที = ประเทศหลับ · แตะเอเจนต์เพื่อดู thought log (อ่านได้เฉพาะเครื่องนี้ (localhost) ซ่อนความลับก่อนแสดง ไม่ส่งผ่าน LAN หรือ live stream) · รัน `npm start` (hook) / `npm run demo` / `npm run demo:world` / `npm run tail` แล้วเปิด http://localhost:6767 · แก้โค้ดเอง: `npm run dev` (หน้าเว็บเขียนด้วย TypeScript ใน `web/` → `npm install` ครั้งเดียว แล้ว `npm run build:web` คอมไพล์เป็น `public/*.js` + `lib/*.mjs` ที่ commit ไว้) · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง · event / feed / การ์ด / tooltip ไม่มีเนื้อหาข้อความ · repo ส่งแค่ชื่อโฟลเดอร์ + branch + key ที่ hash แล้ว
 
 License: MIT

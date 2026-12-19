@@ -1,0 +1,15 @@
+# Compiled from web/ by `npm run build:web` (committed so `npm start` needs no build step)
+/public/*.js linguist-generated=true
+/lib/state.mjs linguist-generated=true
+/lib/mapping.mjs linguist-generated=true
+/lib/redact.mjs linguist-generated=true
+/lib/legend.mjs linguist-generated=true
+/lib/statusline.mjs linguist-generated=true
+/lib/layout.mjs linguist-generated=true
+/lib/groups.mjs linguist-generated=true
+/lib/live.mjs linguist-generated=true
+/lib/ambience.mjs linguist-generated=true
+/lib/sysparse.mjs linguist-generated=true
+/lib/touch.mjs linguist-generated=true
+/lib/city.mjs linguist-generated=true
+/lib/world.mjs linguist-generated=true

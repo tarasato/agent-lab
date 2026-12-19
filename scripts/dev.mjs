@@ -5,19 +5,24 @@
 // Saves are debounced into one batch; a crashed server waits for the next change (no restart loop).
 // --rust: runs the Rust port (rust/target/release/agent-lab --dev) instead, with the same IPC
 //   handoff; rust/src/** → cargo build --release, then restart (a failed build keeps the old server).
-// No dependencies: fs.watch per directory + child_process.fork / spawn.
+// web/** (TypeScript) → tsc --watch (scripts/web-build.mjs) re-emits public/*.js + lib/*.mjs, which
+//   the watcher above then picks up like a hand edit; --no-web skips it (typescript not needed then).
+// No dependencies: fs.watch per directory + child_process.fork / spawn (+ tsc from node_modules).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fork, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { planBatch, createDebouncer, onChildExit } from '../lib/live.mjs';
 import { RUST_BIN, binaryState } from './run.mjs';
+import { watchWeb } from './web-build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER = path.join(ROOT, 'server.mjs');
 const RUST = process.argv.includes('--rust');
 const WATCH_DIRS = RUST ? ['lib', 'public', 'rust/src'] : ['', 'lib', 'hooks', 'public'];
-const args = process.argv.slice(2).filter((a) => a !== '--dev' && a !== '--rust');
+const WEB = !process.argv.includes('--no-web');
+const args = process.argv.slice(2).filter((a) => a !== '--dev' && a !== '--rust' && a !== '--no-web');
 const log = (m) => console.log(`[dev] ${m}`);
 
 let child = null;
@@ -77,7 +82,7 @@ function cargoBuild(done) {
 }
 
 function apply(batch) {
-  const plan = planBatch(batch);
+  const plan = planBatch([...new Set(batch)].filter(changed)); // compared once the batch is quiet (no half-written files)
   if (!plan.files.length) return;
   const shown = plan.files.slice(0, 3).join(', ') + (plan.files.length > 3 ? ` +${plan.files.length - 3}` : '');
   // the Rust server reads no lib/*.mjs: only rust/ changes restart it
@@ -100,16 +105,37 @@ function apply(batch) {
 
 const debounce = createDebouncer(apply, { wait: 150, maxWait: 1000 });
 
+// Content of every watched file: a save that leaves the bytes as they were (tsc --watch rewrites
+// all its outputs on start, editors touch files) is not a change — no restart, no reload.
+const seen = new Map();
+const digest = (f) => { try { return crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+function changed(rel) {
+  const f = path.join(ROOT, rel);
+  const h = digest(f);
+  if (h !== null && seen.get(f) === h) return false;
+  if (h === null) seen.delete(f); else seen.set(f, h);
+  return true;
+}
+
 function watchDir(rel) {
   const dir = path.join(ROOT, rel);
   let w;
-  try { w = fs.watch(dir, (ev, name) => { if (name) debounce.push(path.posix.join(rel.split(path.sep).join('/'), String(name).split(path.sep).join('/'))); }); } catch { return; }
+  try {
+    w = fs.watch(dir, (ev, name) => {
+      if (!name) return;
+      const p = path.posix.join(rel.split(path.sep).join('/'), String(name).split(path.sep).join('/'));
+      debounce.push(p);
+    });
+  } catch { return; }
   w.on('error', () => {});
+  const list = fs.readdirSync(dir, { withFileTypes: true });
+  for (const d of list) if (d.isFile()) { const h = digest(path.join(dir, d.name)); if (h) seen.set(path.join(dir, d.name), h); }
   if (!rel) return; // the repo root itself: only server.mjs matters, no subfolders
-  for (const d of fs.readdirSync(dir, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith('.')) watchDir(path.join(rel, d.name));
+  for (const d of list) if (d.isDirectory() && !d.name.startsWith('.')) watchDir(path.join(rel, d.name));
 }
 
 for (const d of WATCH_DIRS) watchDir(d);
+const web = WEB ? watchWeb() : null;
 if (RUST) {
   log('watching rust/src/, lib/, public/ (Rust server) — Ctrl+C to stop');
   if (binaryState() === 'fresh') start();
@@ -123,6 +149,7 @@ const bye = () => {
   if (shuttingDown) return;
   shuttingDown = true;
   debounce.cancel();
+  if (web) web.stop();
   if (!stop()) process.exit(0);
 };
 process.on('SIGINT', bye);

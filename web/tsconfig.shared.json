@@ -1,0 +1,14 @@
+{
+  // Emit only (no type check: that is the root tsconfig.json): web/shared/*.mts → lib/*.mjs,
+  // served to the browser AND imported by server.mjs, scripts/ and test/.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noCheck": true,
+    "rootDir": "shared",
+    "outDir": "../lib",
+    "newLine": "lf",
+    "removeComments": false
+  },
+  "include": ["shared/**/*.mts"]
+}

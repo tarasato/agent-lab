@@ -1,0 +1,179 @@
+// Wall monitor content: the user's Claude Code status line, rebuilt from Agent Lab data.
+// Pure ES module (browser + tests).
+// Same fields, order and labels as the user's Claude Code status line. Exact values come from
+// the status line JSON when scripts/statusline-tee.mjs posts it; otherwise Agent Lab derives what
+// it can (≈ = estimated) and shows "—" for what only Claude Code knows.
+import { sessionRepos } from './state.mjs';
+import type { AgentGroup } from './groups.mjs';
+import type { Agent, RateLimit, Session, StatusLine } from './types.mjs';
+
+/** One coloured run of text: [text, colour]. */
+export type Seg = [string, string];
+export type SlStamped = StatusLine & { at: number };
+export interface PhaseRow { label: string; color: string; done: number; total: number; working: number; waiting: number }
+
+export const SL_FRESH_MS = 2 * 60 * 1000;
+const CRT = { fg: '#7dff9a', dim: '#3f8f57', cyan: '#7ff0e0', magenta: '#e59cff', yellow: '#ffe066', red: '#ff6b6b' };
+
+export function prettyModel(id: string | null | undefined): string {
+  if (!id) return '';
+  const m = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/i.exec(id);
+  if (!m) return id;
+  const name = m[1][0].toUpperCase() + m[1].slice(1);
+  return `${name} ${m[2]}${m[3] ? '.' + m[3] : ''}${/\[1m\]/i.test(id) ? ' (1M context)' : ''}`;
+}
+const tok = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+/** The status line JSON of a session if it is fresh enough to trust, else null. */
+export const freshSl = (s: Pick<Session, 'sl'> | null | undefined, nowMs: number): SlStamped | null => (s && s.sl && nowMs - s.sl.at < SL_FRESH_MS ? s.sl : null);
+/**
+ * The last status line JSON of a session, however old, else null. Claude Code only re-runs the
+ * status line when the conversation updates, so during a pause the last values (limits, cost,
+ * effort) are still the current ones: freshness only decides whether they count as exact.
+ */
+export const lastSl = (s: Pick<Session, 'sl'> | null | undefined): SlStamped | null => (s && s.sl ? s.sl : null);
+/** A 5h / 7d limit window from the last status line, unless its reset time has already passed. */
+export function liveWindow(w: RateLimit | null | undefined, nowMs: number): RateLimit | null {
+  if (!w || !Number.isFinite(w.pct)) return null;
+  if (Number.isFinite(w.resets) && w.resets! * 1000 <= nowMs) return null;
+  return w;
+}
+export interface CtxInfo { pct: number | undefined; used: number | undefined; size: number | undefined; est: boolean }
+
+/**
+ * Context window use: exact from a fresh status line, else estimated from the head's last usage,
+ * else the last (stale) status line value. { pct, used, size, est } (pct undefined = unknown).
+ */
+export function ctxInfo(s: Pick<Session, 'sl' | 'status'> | null | undefined, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): CtxInfo {
+  const sl = freshSl(s, nowMs);
+  if (sl && Number.isFinite(sl.ctxPct)) return { pct: sl.ctxPct, used: sl.ctxUsed, size: sl.ctxSize, est: false };
+  if (head && head.tokens && head.tokens.ctx) {
+    const used = head.tokens.ctx;
+    const size = /\[1m\]/i.test((s && s.status && s.status.model) || '') || used > 200000 ? 1000000 : 200000;
+    return { pct: (used / size) * 100, used, size, est: true };
+  }
+  const old = lastSl(s);
+  if (old && Number.isFinite(old.ctxPct)) return { pct: old.ctxPct, used: old.ctxUsed, size: old.ctxSize, est: true };
+  return { pct: undefined, used: undefined, size: undefined, est: false };
+}
+/**
+ * Session duration: exact from a fresh status line; with a stale one, its duration plus the time
+ * since it was posted (the lab may have read only the tail of a long transcript, so its own
+ * first-seen time is far too late); else since the lab first saw the session.
+ */
+export function durationInfo(s: Pick<Session, 'sl' | 'startedAt'> | null | undefined, nowMs: number): { ms: number; est: boolean } {
+  const sl = freshSl(s, nowMs);
+  if (sl && Number.isFinite(sl.durationMs)) return { ms: sl.durationMs!, est: false };
+  const lab = Math.max(0, nowMs - ((s && s.startedAt) || nowMs));
+  const old = lastSl(s);
+  if (old && Number.isFinite(old.durationMs) && Number.isFinite(old.at)) return { ms: Math.max(lab, old.durationMs! + Math.max(0, nowMs - old.at)), est: true };
+  return { ms: lab, est: true };
+}
+const pctColor = (p: number): string => (p < 50 ? CRT.fg : p < 80 ? CRT.yellow : CRT.red);
+function countdown(secs: number): string {
+  secs = Math.max(0, Math.floor(secs));
+  const d = Math.floor(secs / 86400); secs %= 86400;
+  const h = Math.floor(secs / 3600); secs %= 3600;
+  const m = Math.floor(secs / 60); const s = secs % 60;
+  const p2 = (x: number) => String(x).padStart(2, '0');
+  if (d) return `${d}d ${p2(h)}h ${p2(m)}m ${p2(s)}s`;
+  if (h) return `${h}h ${p2(m)}m ${p2(s)}s`;
+  return `${m}m ${p2(s)}s`;
+}
+function resetLabel(label: string, resetsAt: number): string {
+  const d = new Date(resetsAt * 1000);
+  if (label === '5h') return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Build the status lines as arrays of [text, colour] segments. */
+export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
+  const sl = freshSl(s, nowMs);
+  const known = lastSl(s);                    // last values; marked ≈ once stale
+  const st: Partial<Session['status']> = s.status || {};
+  const SEP: Seg = [' · ', CRT.dim];
+  const dash = '—';
+  // line 1: folder · branch
+  const l1: Seg[] = [[sl && sl.folder ? sl.folder : s.label || dash, CRT.cyan]];
+  if (st.branch) l1.push(SEP, [st.branch, CRT.magenta]);
+  // line 2: model (effort) · fast · agent · vim
+  const model = (sl && sl.model) || prettyModel(st.model) || dash;
+  const l2: Seg[] = [[model, CRT.fg]];
+  if (known && known.effort) l2.push([` (${known.effort})`, CRT.dim]);
+  if (known && known.fast) l2.push(SEP, ['fast', CRT.yellow]);
+  if (sl && sl.agent) l2.push(SEP, [`agent:${sl.agent}`, CRT.fg]);
+  if (sl && sl.vim) l2.push(SEP, [sl.vim, CRT.fg]);
+  // line 3: ctx bar
+  const { pct, used, size, est } = ctxInfo(s, head, nowMs);
+  const l3: Seg[] = [['ctx ', CRT.fg]];
+  if (Number.isFinite(pct)) {
+    const filled = Math.round(Math.max(0, Math.min(100, pct!)) / 10);
+    l3.push(['▓'.repeat(filled), pctColor(pct!)], ['░'.repeat(10 - filled), CRT.dim], [` ${est ? '≈' : ''}${Math.round(pct!)}%`, CRT.fg]);
+    if (used && size) l3.push([` (${tok(used)}/${tok(size)})`, CRT.dim]);
+  } else l3.push([dash, CRT.dim]);
+  // line 4: 5h · 7d limits
+  const l4: Seg[] = [];
+  for (const [label, w0] of [['5h', known && known.five], ['7d', known && known.seven]] as [string, RateLimit | null | undefined][]) {
+    if (l4.length) l4.push(SEP);
+    const w = liveWindow(w0, nowMs);
+    if (w) {
+      l4.push([`${label} `, CRT.fg], [`${sl ? '' : '≈'}${Math.round(w.pct)}%`, pctColor(w.pct)]);
+      if (w.resets) l4.push([` ↻ ${resetLabel(label, w.resets)} (${countdown(w.resets - nowMs / 1000)})`, CRT.dim]);
+    } else l4.push([`${label} ${dash}`, CRT.dim]);
+  }
+  // line 5: cost · duration · +added/-removed
+  const hasCost = !!(known && Number.isFinite(known.cost));
+  const cost = hasCost ? `${sl ? '' : '≈'}$${known!.cost!.toFixed(2)}` : `$${dash}`;
+  const dI = durationInfo(s, nowMs);
+  const mins = Math.floor(dI.ms / 60000);
+  const dur = `${dI.est ? '≈' : ''}${mins >= 60 ? `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m` : `${mins}m`}`;
+  const add = known && Number.isFinite(known.added) ? known.added : st.add || 0;
+  const del = known && Number.isFinite(known.removed) ? known.removed : st.del || 0;
+  const l5: Seg[] = [[cost, hasCost ? CRT.fg : CRT.dim], SEP, [dur, CRT.fg]];
+  if (add || del) l5.push(SEP, [`+${add}`, CRT.fg], ['/', CRT.dim], [`-${del}`, CRT.red]);
+  // repo rows: folder · branch for each repo the session works in (home first, at most 4, then +n)
+  const { list, more } = sessionRepos(s, 4);
+  const rows = list.map((r) => {
+    const row: Seg[] = [[(r.home ? '⌂ ' : '  ') + (r.name || dash), CRT.cyan]];
+    if (r.branch) row.push(SEP, [r.branch, CRT.magenta]);
+    return row;
+  });
+  if (more && rows.length) rows[rows.length - 1].push([` +${more}`, CRT.dim]);
+  return { lines: [l1, l2, l3, l4, l5, ...rows], exact: !!sl, repoRows: rows.length };
+}
+
+/**
+ * Agents in the session that have not finished: the lab head plus sub-agents.
+ * idle = coffee break (turn done, or nothing happened for idleAfterMs).
+ */
+export function agentCounts(session: Pick<Session, 'agents'> | null | undefined, nowMs: number, idleAfterMs = 75 * 1000): { working: number; idle: number; total: number } {
+  let working = 0, idle = 0;
+  for (const a of Object.values<Agent>((session && session.agents) || {})) {
+    if (a.status === 'done') continue;
+    const isIdle = a.status === 'idle' || (a.status === 'working' && nowMs - a.lastAt > idleAfterMs);
+    if (isIdle) idle++; else working++;
+  }
+  return { working, idle, total: working + idle };
+}
+
+/**
+ * Rows for the phase board: one per labelled group (in start order), at most `max`.
+ * idle agents count as working (they are still on the job, just between steps).
+ */
+export function phaseRows(groups: AgentGroup[] | null | undefined, session: Pick<Session, 'agents'> | null | undefined, max = 4): PhaseRow[] {
+  const agents: Record<string, Agent> = (session && session.agents) || {};
+  const rows: PhaseRow[] = [];
+  for (const g of groups || []) {
+    if (!g.label) continue;
+    const r: PhaseRow = { label: g.label, color: g.color, done: 0, total: 0, working: 0, waiting: 0 };
+    for (const id of g.members) {
+      const a = agents[id];
+      if (!a) continue;
+      r.total++;
+      if (a.status === 'done') r.done++;
+      else if (a.status === 'waiting') r.waiting++;
+      else r.working++;
+    }
+    if (r.total) rows.push(r);
+  }
+  return rows.slice(0, max);
+}

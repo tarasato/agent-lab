@@ -11,10 +11,8 @@ import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
 import { flagFor, stickyFocus } from '/lib/world.mjs';
-
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
-
 // ------------------------------------------------------------ state
 const T = I18N.en;
 let state = createState();
@@ -27,36 +25,42 @@ let btopOn = false;
 const SYS_STALE_MS = 5000;
 const now = () => Date.now() + clockOffset;
 let autoSid = null; // autoFocus(): the country shown when nobody picked one
-const namesFor = (sid) => displayNames(state.sessions[sid], T.researcher);
-
+const namesFor = (sid) => displayNames(sid ? state.sessions[sid] : undefined, T.researcher);
 // ------------------------------------------------------------ canvas: one blended world
 // Every session is a country of the world (public/city.js); the side panel shows the focused one.
 const view = document.getElementById('lab');
 const vctx = view.getContext('2d');
 const world = createWorld({
-  view, T, now, looks: (k) => looks(k), idleAfter: IDLE_AFTER,
-  getState: () => state,
-  getSession: (sid) => state.sessions[sid] || null,
-  getNames: (sid) => namesFor(sid),
-  defaultSid: () => autoFocus(),
-  effectiveStation: (ag) => effectiveStation(ag),
-  sysInfo: () => rackInfo(),
-  showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
-  hideTip: () => hideTip(),
-  onFocus: () => renderPanel(true),
-  onAct: (act) => landmarkAct(act),
-  openThoughts: (sid, aid) => openThoughts(sid, aid),
-  // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
-  boardInfo: () => ({ subtitle: T.subtitle, mode: modes.map((m) => T.modes[m] || m).join(' + ') }),
-  connState: () => (!connected ? 'bad' : pending ? 'warn' : 'ok'),
-  controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
+    view, T, now, looks: (k) => looks(k), idleAfter: IDLE_AFTER,
+    getState: () => state,
+    getSession: (sid) => state.sessions[sid] || null,
+    getNames: (sid) => namesFor(sid),
+    defaultSid: () => autoFocus(),
+    effectiveStation: (ag) => effectiveStation(ag),
+    sysInfo: () => rackInfo(),
+    showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
+    hideTip: () => hideTip(),
+    onFocus: () => renderPanel(true),
+    onAct: (act) => landmarkAct(act),
+    openThoughts: (sid, aid) => openThoughts(sid, aid),
+    // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
+    boardInfo: () => ({ subtitle: T.subtitle, mode: modes.map((m) => T.modes[m] || m).join(' + ') }),
+    connState: () => (!connected ? 'bad' : pending ? 'warn' : 'ok'),
+    controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
 /** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act) {
-  if (act === 'btop') setBtop(!btopOn);
-  else if (act === 'guide') { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); }
-  else if (act === 'panel') setLogHidden(!$('main').classList.contains('log-hidden'));
-  btopKey = ''; // the compass on the btop view shows the new state
+    if (act === 'btop')
+        setBtop(!btopOn);
+    else if (act === 'guide') {
+        const g = $('guide');
+        g.hidden = !g.hidden;
+        if (!g.hidden)
+            renderGuide();
+    }
+    else if (act === 'panel')
+        setLogHidden(!$('main').classList.contains('log-hidden'));
+    btopKey = ''; // the compass on the btop view shows the new state
 }
 // btop covers the canvas (the world is inactive): the holo-compass drawn on top still works
 // (only presses that began on the btop view: the world's own tap that just opened btop is not one)
@@ -65,398 +69,582 @@ function landmarkAct(act) {
 let btopPress = null, btopHover = '';
 const compassTip = (act) => (act && T.city.actTips && T.city.actTips[act]) || '';
 view.addEventListener('pointerdown', (e) => {
-  const act = btopOn ? world.compassAtEvent(e) : null;
-  btopPress = act ? { act, x: e.clientX, y: e.clientY, long: false, timer: null } : null;
-  if (btopPress && e.pointerType !== 'mouse') {
-    const pr = btopPress;
-    pr.timer = setTimeout(() => { if (btopPress === pr) { pr.long = true; showTip(compassTip(pr.act), pr.x, pr.y); } }, LONG_PRESS_MS);
-  }
+    const act = btopOn ? world.compassAtEvent(e) : null;
+    btopPress = act ? { act, x: e.clientX, y: e.clientY, long: false, timer: undefined } : null;
+    if (btopPress && e.pointerType !== 'mouse') {
+        const pr = btopPress;
+        pr.timer = setTimeout(() => { if (btopPress === pr) {
+            pr.long = true;
+            showTip(compassTip(pr.act), pr.x, pr.y);
+        } }, LONG_PRESS_MS);
+    }
 });
 view.addEventListener('pointerup', (e) => {
-  const pr = btopPress; btopPress = null;
-  if (!pr) return;
-  clearTimeout(pr.timer);
-  if (btopOn && !pr.long && world.compassAtEvent(e) === pr.act) landmarkAct(pr.act);
+    const pr = btopPress;
+    btopPress = null;
+    if (!pr)
+        return;
+    clearTimeout(pr.timer);
+    if (btopOn && !pr.long && world.compassAtEvent(e) === pr.act)
+        landmarkAct(pr.act);
 });
-view.addEventListener('pointercancel', () => { if (btopPress) clearTimeout(btopPress.timer); btopPress = null; });
+view.addEventListener('pointercancel', () => { if (btopPress)
+    clearTimeout(btopPress.timer); btopPress = null; });
 view.addEventListener('pointermove', (e) => {
-  if (btopPress && longPress({ x: btopPress.x, y: btopPress.y, t: 0 }, { x: e.clientX, y: e.clientY, t: 0 }, { slop: TAP_SLOP }) === 'cancel') { clearTimeout(btopPress.timer); btopPress = null; }
-  if (!btopOn || e.pointerType !== 'mouse') return;
-  const act = world.compassAtEvent(e) || '';
-  view.style.cursor = act ? 'pointer' : '';
-  if (act !== btopHover) { btopHover = act; if (act) showTip(compassTip(act), e.clientX, e.clientY); else hideTip(); }
+    if (btopPress && longPress({ x: btopPress.x, y: btopPress.y, t: 0 }, { x: e.clientX, y: e.clientY, t: 0 }, { slop: TAP_SLOP }) === 'cancel') {
+        clearTimeout(btopPress.timer);
+        btopPress = null;
+    }
+    if (!btopOn || e.pointerType !== 'mouse')
+        return;
+    const act = world.compassAtEvent(e) || '';
+    view.style.cursor = act ? 'pointer' : '';
+    if (act !== btopHover) {
+        btopHover = act;
+        if (act)
+            showTip(compassTip(act), e.clientX, e.clientY);
+        else
+            hideTip();
+    }
 });
-view.addEventListener('pointerleave', () => { if (btopOn && btopHover) { btopHover = ''; hideTip(); } });
-
+view.addEventListener('pointerleave', () => { if (btopOn && btopHover) {
+    btopHover = '';
+    hideTip();
+} });
 const phoneMQ = window.matchMedia(`(max-width: ${PHONE_MAX_W}px)`);
 const THOUGHTS_SHEET = 0.6; // phone: the thought log tab opens the sheet to 60 % of the screen
 function setCanvasSize(cssW, cssH) {
-  const dpr = window.devicePixelRatio || 1;
-  view.style.width = cssW + 'px';
-  view.style.height = cssH + 'px';
-  view.width = Math.round(cssW * dpr);
-  view.height = Math.round(cssH * dpr);
+    const dpr = window.devicePixelRatio || 1;
+    view.style.width = cssW + 'px';
+    view.style.height = cssH + 'px';
+    view.width = Math.round(cssW * dpr);
+    view.height = Math.round(cssH * dpr);
 }
 function resize() {
-  const stage = view.parentElement.parentElement;
-  const main = document.getElementById('main');
-  if (phoneMQ.matches) {
-    // phone: the panel is a bottom sheet; the world (or the btop view) takes the space above it
-    const handle = document.getElementById('sheet-handle');
-    const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn, fill: true, frac: sheetTab === 'thoughts' ? THOUGHTS_SHEET : null });
-    main.style.setProperty('--stage-h', lay.stageH + 'px');
-    main.style.setProperty('--sheet-h', lay.sheetH + 'px');
-    setCanvasSize(Math.max(120, lay.canvasW - 2), Math.max(68, lay.canvasH - 2));
-    return;
-  }
-  main.style.removeProperty('--stage-h'); main.style.removeProperty('--sheet-h');
-  const cs = getComputedStyle(stage);
-  const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
-  const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
-  // the whole stage (no header any more): the world camera handles any aspect, so no empty bands
-  setCanvasSize(Math.max(120, Math.floor(availW)), Math.max(68, Math.floor(availH)));
+    const stage = view.parentElement.parentElement;
+    const main = document.getElementById('main');
+    if (phoneMQ.matches) {
+        // phone: the panel is a bottom sheet; the world (or the btop view) takes the space above it
+        const handle = document.getElementById('sheet-handle');
+        const lay = phoneLayout({ w: main.clientWidth, h: main.clientHeight, peek: (handle && handle.offsetHeight) || 52, open: !main.classList.contains('log-hidden'), btop: btopOn, fill: true, frac: sheetTab === 'thoughts' ? THOUGHTS_SHEET : null });
+        main.style.setProperty('--stage-h', lay.stageH + 'px');
+        main.style.setProperty('--sheet-h', lay.sheetH + 'px');
+        setCanvasSize(Math.max(120, lay.canvasW - 2), Math.max(68, lay.canvasH - 2));
+        return;
+    }
+    main.style.removeProperty('--stage-h');
+    main.style.removeProperty('--sheet-h');
+    const cs = getComputedStyle(stage);
+    const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+    const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
+    // the whole stage (no header any more): the world camera handles any aspect, so no empty bands
+    setCanvasSize(Math.max(120, Math.floor(availW)), Math.max(68, Math.floor(availH)));
 }
 window.addEventListener('resize', resize);
-if (phoneMQ.addEventListener) phoneMQ.addEventListener('change', resize);
+if (phoneMQ.addEventListener)
+    phoneMQ.addEventListener('change', resize);
 // watch <main>, not the stage: on a phone the stage height is ours to set
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => resize()).observe(document.getElementById('main'));
-
+if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => resize()).observe(document.getElementById('main'));
 // ------------------------------------------------------------ data
 // Server restarts: each server process has its own `boot` id. When a restarted server comes back
 // empty (it could not rebuild the lab) we keep showing the last lab, dimmed, under "rebuilding"
 // until the new server has seen a session (or STALE_MAX_MS passes) — never a blank lab.
 const STALE_MAX_MS = 60 * 1000;
 let boot = null;
-let pending = null;          // fresh server state collected while the stale lab is still shown
+let pending = null; // fresh server state collected while the stale lab is still shown
 let staleSince = 0;
-let assets = null;           // dev mode: { css, js } versions of the browser files
+let assets = null; // dev mode: { css, js } versions of the browser files
 const sessionCount = (st) => Object.keys((st && st.sessions) || {}).length;
 function adopt(next) {
-  // the world keeps its walking crowds: actors whose agent is gone leave on the next frame
-  state = next; state.lastFeed = null;
-  if (!Array.isArray(state.links)) state.links = [];
-  pending = null;
-  renderPanel(true);
+    // the world keeps its walking crowds: actors whose agent is gone leave on the next frame
+    state = next;
+    state.lastFeed = null;
+    if (!Array.isArray(state.links))
+        state.links = [];
+    pending = null;
+    renderPanel(true);
 }
 function connect() {
-  const es = new EventSource('/stream');
-  es.addEventListener('snapshot', (e) => {
-    const d = JSON.parse(e.data);
-    // state = the lab on screen (the stale one while rebuilding), so a reconnect keeps it too
-    const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
-    boot = d.boot || null;
-    modes = d.modes || [];
-    clockOffset = d.serverNow - Date.now();
-    connected = true;
-    if (d.dev && d.assets) onAssets(d.assets);
-    if (stale) { if (!pending) staleSince = Date.now(); pending = d.state; renderPanel(true); } // 60 s counts from the first restart
-    else adopt(d.state);
-  });
-  es.addEventListener('sys', (e) => { try { pushSample(sysHist, JSON.parse(e.data)); } catch { /* ignore a bad sample */ } });
-  es.addEventListener('ev', (e) => {
-    const target = pending || state;
-    const evs = JSON.parse(e.data);
-    for (const ev of evs) applyEvent(target, ev);
-    thoughts.onEvents(evs); // the shown agent did something: refetch its new entries (debounced)
-    const ids = Object.values(target.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
-    for (const id of ids) delete target.sessions[id];
-    if (pending && sessionCount(pending)) { adopt(pending); return; }
-    schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
-  });
-  es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
-  es.onerror = () => { connected = false; renderPanel(true); };
-  es.onopen = () => { connected = true; };
+    const es = new EventSource('/stream');
+    es.addEventListener('snapshot', (e) => {
+        const d = JSON.parse(e.data);
+        // state = the lab on screen (the stale one while rebuilding), so a reconnect keeps it too
+        const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
+        boot = d.boot || null;
+        modes = d.modes || [];
+        clockOffset = d.serverNow - Date.now();
+        connected = true;
+        if (d.dev && d.assets)
+            onAssets(d.assets);
+        if (stale) {
+            if (!pending)
+                staleSince = Date.now();
+            pending = d.state;
+            renderPanel(true);
+        } // 60 s counts from the first restart
+        else
+            adopt(d.state);
+    });
+    es.addEventListener('sys', (e) => { try {
+        pushSample(sysHist, JSON.parse(e.data));
+    }
+    catch { /* ignore a bad sample */ } });
+    es.addEventListener('ev', (e) => {
+        const target = pending || state;
+        const evs = JSON.parse(e.data);
+        for (const ev of evs)
+            applyEvent(target, ev);
+        thoughts.onEvents(evs); // the shown agent did something: refetch its new entries (debounced)
+        const ids = Object.values(target.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
+        for (const id of ids)
+            delete target.sessions[id];
+        if (pending && sessionCount(pending)) {
+            adopt(pending);
+            return;
+        }
+        schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
+    });
+    es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
+    es.onerror = () => { connected = false; renderPanel(true); };
+    es.onopen = () => { connected = true; };
 }
-setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS) adopt(pending); }, 1000);
-
+setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS)
+    adopt(pending); }, 1000);
 // ------------------------------------------------------------ dev mode: live reload (npm run dev)
 const UI_KEY = 'agentlab.dev.ui';
 const RELOAD_KEY = 'agentlab.dev.reloadAt';
-let assetTimer = null;
+let assetTimer;
 function onAssets(next) {
-  const prev = assets;
-  assets = next;
-  const act = assetAction(prev, next);
-  if (act === 'none') return;
-  clearTimeout(assetTimer); // a burst of saves → one action
-  assetTimer = setTimeout(() => (act === 'css' ? swapStyles(next.css) : devReload()), 120);
+    const prev = assets;
+    assets = next;
+    const act = assetAction(prev, next);
+    if (act === 'none')
+        return;
+    clearTimeout(assetTimer); // a burst of saves → one action
+    assetTimer = setTimeout(() => (act === 'css' ? swapStyles(next.css) : devReload()), 120);
 }
 function swapStyles(v) {
-  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
-    const u = new URL(l.href, location.href); u.searchParams.set('v', v); l.href = u.pathname + u.search;
-  }
-  setTimeout(resize, 50);
+    for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
+        const u = new URL(l.href, location.href);
+        u.searchParams.set('v', v);
+        l.href = u.pathname + u.search;
+    }
+    setTimeout(resize, 50);
 }
 function devReload() {
-  let last = 0;
-  try { last = Number(sessionStorage.getItem(RELOAD_KEY)) || 0; } catch { /* ignore */ }
-  const t = Date.now();
-  if (!reloadAllowed(last, t)) { clearTimeout(assetTimer); assetTimer = setTimeout(devReload, 2000 - (t - last)); return; }
-  try {
-    sessionStorage.setItem(RELOAD_KEY, String(t));
-    sessionStorage.setItem(UI_KEY, encodeUiState({
-      focus: world.focusSid || 'auto', guide: !$('guide').hidden, closedGroups: [...closedGroups], expandedAgents: [...expandedAgents],
-      showAllDone: [...showAllDone], expanded: [...expanded], allExpanded, scroll: document.querySelector('aside').scrollTop,
-      city: world.view,
-    }, t));
-  } catch { /* private mode: reload anyway */ }
-  location.reload();
+    let last = 0;
+    try {
+        last = Number(sessionStorage.getItem(RELOAD_KEY)) || 0;
+    }
+    catch { /* ignore */ }
+    const t = Date.now();
+    if (!reloadAllowed(last, t)) {
+        clearTimeout(assetTimer);
+        assetTimer = setTimeout(devReload, 2000 - (t - last));
+        return;
+    }
+    try {
+        sessionStorage.setItem(RELOAD_KEY, String(t));
+        sessionStorage.setItem(UI_KEY, encodeUiState({
+            focus: world.focusSid || 'auto', guide: !$('guide').hidden, closedGroups: [...closedGroups], expandedAgents: [...expandedAgents],
+            showAllDone: [...showAllDone], expanded: [...expanded], allExpanded, scroll: document.querySelector('aside').scrollTop,
+            city: world.view,
+        }, t));
+    }
+    catch { /* private mode: reload anyway */ }
+    location.reload();
 }
 function restoreUi() {
-  let ui = null;
-  try { ui = decodeUiState(sessionStorage.getItem(UI_KEY), Date.now()); sessionStorage.removeItem(UI_KEY); } catch { /* ignore */ }
-  if (!ui) return;
-  if (ui.focus !== 'auto') restoreFocus = ui.focus;
-  ui.closedGroups.forEach((k) => closedGroups.add(k));
-  ui.expandedAgents.forEach((k) => expandedAgents.add(k));
-  ui.showAllDone.forEach((k) => showAllDone.add(k));
-  ui.expanded.forEach((n) => expanded.add(n));
-  allExpanded = ui.allExpanded;
-  if (ui.guide) $('guide').hidden = false;
-  if (ui.city) world.view = ui.city;
-  if (ui.scroll) { const aside = document.querySelector('aside'); let n = 0; const go = () => { aside.scrollTop = ui.scroll; if (aside.scrollTop < ui.scroll && ++n < 20) setTimeout(go, 100); }; setTimeout(go, 100); }
+    let ui = null;
+    try {
+        ui = decodeUiState(sessionStorage.getItem(UI_KEY), Date.now());
+        sessionStorage.removeItem(UI_KEY);
+    }
+    catch { /* ignore */ }
+    if (!ui)
+        return;
+    if (ui.focus !== 'auto')
+        restoreFocus = ui.focus;
+    ui.closedGroups.forEach((k) => closedGroups.add(k));
+    ui.expandedAgents.forEach((k) => expandedAgents.add(k));
+    ui.showAllDone.forEach((k) => showAllDone.add(k));
+    ui.expanded.forEach((n) => expanded.add(n));
+    allExpanded = ui.allExpanded;
+    if (ui.guide)
+        $('guide').hidden = false;
+    if (ui.city)
+        world.view = ui.city;
+    if (ui.scroll) {
+        const aside = document.querySelector('aside');
+        let n = 0;
+        const go = () => { aside.scrollTop = ui.scroll; if (aside.scrollTop < ui.scroll && ++n < 20)
+            setTimeout(go, 100); };
+        setTimeout(go, 100);
+    }
 }
-
 let restoreFocus = null; // a dev reload remembers the focused country until it is back
 function focusId() {
-  const f = world.focusSid || restoreFocus;
-  if (f && state.sessions[f]) return f;
-  return autoFocus();
+    const f = world.focusSid || restoreFocus;
+    if (f && state.sessions[f])
+        return f;
+    return autoFocus();
 }
 // Nobody picked a country: the newest session, kept while it stays busy (lib/world.mjs stickyFocus).
 // The plain newest one swapped on every event when two sessions were busy: the herald board, the
 // side panel and the camera's top margin (the board's height) swapped with it, the world flickered.
 function autoFocus() { autoSid = stickyFocus(state, autoSid, now()); return autoSid; }
 function effectiveStation(agent) {
-  if (agent.status === 'idle') return 'coffee';
-  if (agent.status === 'waiting') return 'waiting';
-  if (agent.status === 'working' && now() - agent.lastAt > IDLE_AFTER && agent.station !== 'waiting') return 'coffee';
-  return agent.station === 'robotarm' ? 'tube' : agent.station || 'console';
+    if (agent.status === 'idle')
+        return 'coffee';
+    if (agent.status === 'waiting')
+        return 'waiting';
+    if (agent.status === 'working' && now() - agent.lastAt > IDLE_AFTER && agent.station !== 'waiting')
+        return 'coffee';
+    return agent.station === 'robotarm' ? 'tube' : agent.station || 'console';
 }
-
 function looks(key) {
-  const h = A.hash(key);
-  return {
-    coat: A.COATS[h % A.COATS.length], skin: A.SKINS[(h >> 3) % A.SKINS.length], hair: A.HAIRS[(h >> 6) % A.HAIRS.length], phase: (h % 100) / 10,
-    hairStyle: A.HAIR_STYLES[(h >> 9) % A.HAIR_STYLES.length], goggles: (h >> 12) % 3 === 0 ? 'up' : null,
-  };
+    const h = A.hash(key);
+    return {
+        coat: A.COATS[h % A.COATS.length], skin: A.SKINS[(h >> 3) % A.SKINS.length], hair: A.HAIRS[(h >> 6) % A.HAIRS.length], phase: (h % 100) / 10,
+        hairStyle: A.HAIR_STYLES[(h >> 9) % A.HAIR_STYLES.length], goggles: (h >> 12) % 3 === 0 ? 'up' : null,
+    };
 }
-
 // ------------------------------------------------------------ frame
 let last = performance.now();
 // labelled groups of the focused session (btop tags processes with their phase)
 let frameGroups = [];
 function refreshGroups() {
-  const s = state.sessions[focusId()];
-  frameGroups = s ? groupAgents(s).filter((g) => g.label) : [];
+    const fid = focusId();
+    const s = fid ? state.sessions[fid] : undefined;
+    frameGroups = s ? groupAgents(s).filter((g) => g.label) : [];
 }
 function frame(ts) {
-  const dt = Math.min(0.05, (ts - last) / 1000);
-  last = ts;
-  if (restoreFocus && state.sessions[restoreFocus]) { world.flyTo(restoreFocus); restoreFocus = null; }
-  // btop covers the canvas; the world keeps walking underneath (no hidden render)
-  if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else world.frame(dt);
-  requestAnimationFrame(frame);
+    const dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts;
+    if (restoreFocus && state.sessions[restoreFocus]) {
+        world.flyTo(restoreFocus);
+        restoreFocus = null;
+    }
+    // btop covers the canvas; the world keeps walking underneath (no hidden render)
+    if (btopOn) {
+        world.step(dt);
+        refreshGroups();
+        drawBtopView();
+    }
+    else
+        world.frame(dt);
+    requestAnimationFrame(frame);
 }
-
 // The monitor only changes with a new sample (about once a second): redraw it then, on a
 // resize / focus change, and once a second for names and phases; the canvas keeps the picture.
 let btopKey = '', btopAt = -1e9;
 function drawBtopView() {
-  const dpr = window.devicePixelRatio || 1;
-  const key = `${sysHist.at}|${view.width}x${view.height}|${dpr}|${focusId()}|${frameGroups.length}`;
-  const nowP = performance.now();
-  if (key === btopKey && nowP - btopAt < 1000) return;
-  btopKey = key; btopAt = nowP;
-  vctx.clearRect(0, 0, view.width, view.height);
-  // the holo-compass sits top left: btop starts below it, so its first panel title stays visible
-  const top = Math.min(Math.round(view.height * 0.3), world.compassBottom() + Math.round(4 * dpr));
-  vctx.fillStyle = '#04060c'; vctx.fillRect(0, 0, view.width, top); // btop's own background
-  drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups });
-  world.drawCompass(); // the way back (and to the guide / panel) without a header
+    const dpr = window.devicePixelRatio || 1;
+    const key = `${sysHist.at}|${view.width}x${view.height}|${dpr}|${focusId()}|${frameGroups.length}`;
+    const nowP = performance.now();
+    if (key === btopKey && nowP - btopAt < 1000)
+        return;
+    btopKey = key;
+    btopAt = nowP;
+    vctx.clearRect(0, 0, view.width, view.height);
+    // the holo-compass sits top left: btop starts below it, so its first panel title stays visible
+    const top = Math.min(Math.round(view.height * 0.3), world.compassBottom() + Math.round(4 * dpr));
+    vctx.fillStyle = '#04060c';
+    vctx.fillRect(0, 0, view.width, top); // btop's own background
+    drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups });
+    world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
-
 // ------------------------------------------------------------ btop links
 const sysFresh = () => sysHist.last && Date.now() - sysHist.at < SYS_STALE_MS;
 /** Who started a process: { name, color, group } for the focused session, a grey tag for other sessions. */
 function linkOf(link) {
-  if (!link) return null;
-  const sid = focusId();
-  if (link.sid !== sid) return { name: 'other session', color: '#8892b5', group: null };
-  const ses = state.sessions[sid]; if (!ses) return null;
-  if (link.aid === 'main') return { name: T.head, color: PAL.cyan, group: null };
-  const ag = ses.agents[link.aid]; if (!ag) return null;
-  const g = frameGroups.find((x) => x.members.includes(link.aid)) || null;
-  return { name: namesFor(sid)[link.aid] || ag.label || T.researcher, color: looks(`${sid}/${link.aid}`).coat, group: g ? { label: g.label, color: g.color } : null };
+    if (!link)
+        return null;
+    const sid = focusId();
+    if (link.sid !== sid)
+        return { name: 'other session', color: '#8892b5', group: null };
+    const ses = state.sessions[sid];
+    if (!ses)
+        return null;
+    if (link.aid === 'main')
+        return { name: T.head, color: PAL.cyan, group: null };
+    const ag = ses.agents[link.aid];
+    if (!ag)
+        return null;
+    const g = frameGroups.find((x) => x.members.includes(link.aid)) || null;
+    return { name: namesFor(sid)[link.aid] || ag.label || T.researcher, color: looks(`${sid}/${link.aid}`).coat, group: g ? { label: g.label, color: g.color } : null };
 }
 /** Linked processes of the focused session per agent: aid → { cpu, name, test }. */
 function agentProcs() {
-  const out = new Map();
-  if (!sysFresh()) return out;
-  const sid = focusId();
-  for (const p of sysHist.last.procs || []) {
-    if (!p.link || p.link.sid !== sid || p.role === 'claude') continue; // Claude Code itself: btop view only
-    let e = out.get(p.link.aid);
-    if (!e) { e = { cpu: 0, name: p.name, top: -1, test: false }; out.set(p.link.aid, e); }
-    e.cpu += p.cpu; e.test = e.test || p.test;
-    if (p.cpu > e.top) { e.top = p.cpu; e.name = p.name; }
-  }
-  return out;
+    const out = new Map();
+    if (!sysFresh())
+        return out;
+    const sid = focusId();
+    for (const p of sysHist.last.procs || []) {
+        if (!p.link || p.link.sid !== sid || p.role === 'claude')
+            continue; // Claude Code itself: btop view only
+        let e = out.get(p.link.aid);
+        if (!e) {
+            e = { cpu: 0, name: p.name, top: -1, test: false };
+            out.set(p.link.aid, e);
+        }
+        e.cpu += p.cpu;
+        e.test = e.test || p.test;
+        if (p.cpu > e.top) {
+            e.top = p.cpu;
+            e.name = p.name;
+        }
+    }
+    return out;
 }
 function rackInfo() {
-  const on = !!sysFresh();
-  const units = [];
-  for (const [aid, e] of agentProcs()) {
-    const who = linkOf({ sid: focusId(), aid });
-    if (who) units.push({ color: who.group ? who.group.color : who.color, level: Math.min(1, e.cpu / 100) });
-  }
-  const d = sysHist.last;
-  const io = on && d.disk ? Math.min(0.9, (d.disk.read + d.disk.write) / (50 * 1024 * 1024)) : 0;
-  return { on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io };
+    const on = !!sysFresh();
+    const units = [];
+    for (const [aid, e] of agentProcs()) {
+        const who = linkOf({ sid: focusId(), aid });
+        if (who)
+            units.push({ color: who.group ? who.group.color : who.color, level: Math.min(1, e.cpu / 100) });
+    }
+    const d = sysHist.last;
+    const io = on && d.disk ? Math.min(0.9, (d.disk.read + d.disk.write) / (50 * 1024 * 1024)) : 0;
+    return { on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io };
 }
 function setBtop(on) {
-  btopOn = on; btopKey = '';
-  world.setActive(!on); // the world toolbar / card / gestures step aside for btop
-  $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
-  if (phoneMQ.matches) resize(); // portrait phone: btop takes the full height above the sheet
-  try { localStorage.setItem('agentlab.btop', on ? '1' : '0'); } catch { /* private mode */ }
+    btopOn = on;
+    btopKey = '';
+    world.setActive(!on); // the world toolbar / card / gestures step aside for btop
+    $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (phoneMQ.matches)
+        resize(); // portrait phone: btop takes the full height above the sheet
+    try {
+        localStorage.setItem('agentlab.btop', on ? '1' : '0');
+    }
+    catch { /* private mode */ }
 }
-
 // ------------------------------------------------------------ guide (one legend: the world + its ambience)
 const ICON_W = 40, ICON_H = 32;
 /** Ambience icons (art.js pieces) for the env-* legend entries. */
 function drawEnvIcon(id, cnv) {
-  const g = cnv.getContext('2d');
-  g.imageSmoothingEnabled = false;
-  const small = document.createElement('canvas');
-  small.width = ICON_W; small.height = ICON_H;
-  const sc = small.getContext('2d');
-  sc.fillStyle = '#121a2e'; sc.fillRect(0, 0, ICON_W, ICON_H);
-  A.setCtx(sc); CA.setCtx(sc);
-  const t = 1.3;
-  switch (id) {
-    case 'env-ctx': A.propCoolantTank(12, 30, t, { level: 0.3, tone: 'ok' }, null); A.propCoolantTank(28, 30, t, { level: 0.9, tone: 'crit' }, null); sc.fillStyle = 'rgba(170,184,210,0.14)'; sc.fillRect(0, 22, 40, 10); break;
-    case 'env-limits': CA.drawLandmark({ id: 'obelisk', w: 14, h: 40, base: { x: 20, y: 31 } }, t, { alarm: 'crit' }); break;
-    case 'env-cost': CA.drawVault({ x: 0, y: 4, w: 38, h: 40 }, t, { coins: 8, fill: 0.6 }); break;
-    case 'env-reactor': A.propReactor(11, 30, t, { level: 0.2 }, null); A.propReactor(29, 30, t, { level: 1 }, null); break;
-    case 'env-sky': A.drawWindow(t, 0, 6, { night: 0 }); A.drawWindow(t, 20, 6, { night: 1 }); break;
-    case 'env-clean': CA.drawGolem(12, 28, t, 1); CA.drawGolem(30, 24, t + 0.5, -1); break;
-    case 'env-hum': {
-      sc.fillStyle = '#20253f'; sc.fillRect(0, 12, 40, 8);
-      PHASE_COLORS.slice(0, 3).forEach((c, i) => { sc.fillStyle = c; sc.fillRect(3 + i * 13, 15, 6, 2); });
-      break;
+    const g = cnv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    const small = document.createElement('canvas');
+    small.width = ICON_W;
+    small.height = ICON_H;
+    const sc = small.getContext('2d');
+    sc.fillStyle = '#121a2e';
+    sc.fillRect(0, 0, ICON_W, ICON_H);
+    A.setCtx(sc);
+    CA.setCtx(sc);
+    const t = 1.3;
+    switch (id) {
+        case 'env-ctx':
+            A.propCoolantTank(12, 30, t, { level: 0.3, tone: 'ok' }, null);
+            A.propCoolantTank(28, 30, t, { level: 0.9, tone: 'crit' }, null);
+            sc.fillStyle = 'rgba(170,184,210,0.14)';
+            sc.fillRect(0, 22, 40, 10);
+            break;
+        case 'env-limits':
+            CA.drawLandmark({ id: 'obelisk', w: 14, h: 40, base: { x: 20, y: 31 } }, t, { alarm: 'crit' });
+            break;
+        case 'env-cost':
+            CA.drawVault({ x: 0, y: 4, w: 38, h: 40 }, t, { coins: 8, fill: 0.6 });
+            break;
+        case 'env-reactor':
+            A.propReactor(11, 30, t, { level: 0.2 }, null);
+            A.propReactor(29, 30, t, { level: 1 }, null);
+            break;
+        case 'env-sky':
+            A.drawWindow(t, 0, 6, { night: 0 });
+            A.drawWindow(t, 20, 6, { night: 1 });
+            break;
+        case 'env-clean':
+            CA.drawGolem(12, 28, t, 1);
+            CA.drawGolem(30, 24, t + 0.5, -1);
+            break;
+        case 'env-hum': {
+            sc.fillStyle = '#20253f';
+            sc.fillRect(0, 12, 40, 8);
+            PHASE_COLORS.slice(0, 3).forEach((c, i) => { sc.fillStyle = c; sc.fillRect(3 + i * 13, 15, 6, 2); });
+            break;
+        }
+        default: break;
     }
-    default: break;
-  }
-  g.clearRect(0, 0, cnv.width, cnv.height);
-  g.drawImage(small, 0, 0, cnv.width, cnv.height);
+    g.clearRect(0, 0, cnv.width, cnv.height);
+    g.drawImage(small, 0, 0, cnv.width, cnv.height);
 }
-
 // Guide icons: the district / landmark drawn small (from the same art as the world)
 const LANDMARK_ICON = { rack: 'rack', board: 'board', obelisk: 'obelisk', flagpole: 'flag' };
 const ICON_CITY = buildCity([]);
 function drawCityIcon(id, cnv) {
-  const g = cnv.getContext('2d');
-  g.imageSmoothingEnabled = false;
-  const small = document.createElement('canvas');
-  small.width = 120; small.height = 96;
-  const sc = small.getContext('2d');
-  sc.fillStyle = '#121a2e'; sc.fillRect(0, 0, 120, 96);
-  CA.setCtx(sc); A.setCtx(sc);
-  const t = 1.3;
-  const fakeFx = { spawn() {} };
-  try {
-    const b = ICON_CITY.byId[id];
-    if (b) {
-      const ox = b.x + b.w / 2 - 60, oy = b.y + b.h - 92;
-      sc.translate(-ox, -oy);
-      CA.drawDistrict(b);
-      CA.drawBuildingFx(b, t, { n: 1, res: id === 'colosseum' ? { ok: true, at: 0 } : null, now: 600, mail: id === 'gate' ? { age: 400, source: 'telegram', opened: false } : null, summon: true, recycle: true }, fakeFx);
-      if (id === 'skyport') CA.drawAirship(b, t, null, 0, fakeFx);
-      const p = { x: b.door.x, y: b.door.y + 10 };
-      A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], visor: CA.CPAL.cyan });
-    } else if (id === 'country') {
-      // a small island with its flag
-      sc.fillStyle = '#04050d'; sc.fillRect(0, 0, 120, 96);
-      sc.fillStyle = '#1a1430'; sc.fillRect(16, 58, 88, 14); sc.fillStyle = '#2a2148'; sc.fillRect(12, 40, 96, 22);
-      sc.fillStyle = '#20253f'; sc.fillRect(14, 42, 92, 18); sc.fillStyle = 'rgba(62,240,255,0.5)'; sc.fillRect(12, 40, 96, 1);
-      const f = flagFor('demo', '#3ef0ff');
-      sc.fillStyle = '#c9d4ff'; sc.fillRect(58, 12, 2, 32);
-      f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(60, 12 + i * 5, 24, 5); });
-    } else if (id === 'quarter') {
-      sc.fillStyle = '#1b1f38'; sc.fillRect(0, 30, 120, 66);
-      [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
-      A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
-    } else if (id === 'portal') {
-      A.drawPerson(60, 80, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], clipboard: true, alpha: 0.7 });
-      CA.drawPortalFlash(60, 80, 0.3);
-    } else if (id === 'beacon') {
-      A.drawPerson(60, 84, { t, pose: 'raise', coat: A.COATS[3], skin: A.SKINS[1], hair: A.HAIRS[2] }); CA.drawBeacon(60, 84, t);
-    } else if (id === 'hud') {
-      sc.fillStyle = 'rgba(3,12,10,0.9)'; sc.fillRect(10, 18, 100, 60); sc.fillStyle = '#7dff9a'; [70, 54, 80, 40, 62].forEach((w, i) => sc.fillRect(16, 26 + i * 10, w, 3)); sc.fillStyle = '#ffe066'; sc.fillRect(16, 66, 6, 3);
-    } else if (id === 'repo') {
-      const b = { x: 4, y: 0, w: 112, h: 96, repo: 'demo', body: { x: 18, y: 0, w: 84, h: 64 } };
-      CA.drawRepoBlock(b); CA.drawRepoFx(b, t, 1);
-      A.drawPerson(60, 88, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0], visor: CA.CPAL.cyan });
-    } else if (id === 'messenger') {
-      CA.drawCourierShip(60, 50, t, 1); CA.drawCourierWalker(24, 88, t, 1);
-    } else if (id === 'sleep') {
-      sc.fillStyle = '#0b0f1c'; sc.fillRect(0, 0, 120, 96);
-      const c = ICON_CITY.byId.citadel; sc.translate(-(c.x + c.w / 2 - 60), -(c.y + c.h - 92)); CA.drawDistrict(c); sc.setTransform(1, 0, 0, 1, 0, 0);
-      sc.fillStyle = 'rgba(3,4,14,0.55)'; sc.fillRect(0, 0, 120, 96);
-      sc.fillStyle = '#c9d4ff'; sc.font = '800 22px sans-serif'; sc.fillText('Zzz', 40, 50);
-    } else if (id === 'compass') {
-      COMPASS_ACTS.forEach((act, i) => {
-        const cx = 22 + i * 38, cy = 48;
-        sc.strokeStyle = ['#7dff6a', '#ff9bea', '#3ef0ff'][i]; sc.lineWidth = 2;
-        sc.beginPath(); sc.arc(cx, cy, 16, 0, Math.PI * 2); sc.stroke();
-        drawGlyph(sc, ['tool', 'text', 'mail'][i], sc.strokeStyle, cx - 8, cy - 8, 2);
-      });
-    } else if (id === 'thoughts') {
-      [['thinking', '#b9a7ff'], ['text', '#e8ecff'], ['tool', '#ffc247'], ['ok', '#7dff6a'], ['mail', '#3ef0ff']].forEach(([g, c], i) => {
-        sc.fillStyle = 'rgba(255,255,255,0.06)'; sc.fillRect(8, 6 + i * 17, 104, 15);
-        drawGlyph(sc, g, c, 12, 9 + i * 17, 1.25);
-        sc.fillStyle = c; sc.globalAlpha = 0.6; sc.fillRect(28, 11 + i * 17, 40 + ((i * 23) % 40), 3); sc.globalAlpha = 1;
-      });
-    } else if (LANDMARK_ICON[id]) {
-      const m = { ...ICON_CITY.landmarks.find((x) => x.id === LANDMARK_ICON[id]) };
-      m.base = { x: 60, y: 84 };
-      CA.drawLandmark(m, t, { sys: { on: true, cpu: 62 }, alarm: 'warn', flag: flagFor('demo', '#3ef0ff') });
+    const g = cnv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    const small = document.createElement('canvas');
+    small.width = 120;
+    small.height = 96;
+    const sc = small.getContext('2d');
+    sc.fillStyle = '#121a2e';
+    sc.fillRect(0, 0, 120, 96);
+    CA.setCtx(sc);
+    A.setCtx(sc);
+    const t = 1.3;
+    const fakeFx = { spawn() { } };
+    try {
+        const b = ICON_CITY.byId[id];
+        if (b) {
+            const ox = b.x + b.w / 2 - 60, oy = b.y + b.h - 92;
+            sc.translate(-ox, -oy);
+            CA.drawDistrict(b);
+            CA.drawBuildingFx(b, t, { n: 1, res: id === 'colosseum' ? { ok: true, at: 0 } : null, now: 600, mail: id === 'gate' ? { age: 400, source: 'telegram', opened: false } : null, summon: true, recycle: true }, fakeFx);
+            if (id === 'skyport')
+                CA.drawAirship(b, t, null, 0, fakeFx);
+            const p = { x: b.door.x, y: b.door.y + 10 };
+            A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], visor: CA.CPAL.cyan });
+        }
+        else if (id === 'country') {
+            // a small island with its flag
+            sc.fillStyle = '#04050d';
+            sc.fillRect(0, 0, 120, 96);
+            sc.fillStyle = '#1a1430';
+            sc.fillRect(16, 58, 88, 14);
+            sc.fillStyle = '#2a2148';
+            sc.fillRect(12, 40, 96, 22);
+            sc.fillStyle = '#20253f';
+            sc.fillRect(14, 42, 92, 18);
+            sc.fillStyle = 'rgba(62,240,255,0.5)';
+            sc.fillRect(12, 40, 96, 1);
+            const f = flagFor('demo', '#3ef0ff');
+            sc.fillStyle = '#c9d4ff';
+            sc.fillRect(58, 12, 2, 32);
+            f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(60, 12 + i * 5, 24, 5); });
+        }
+        else if (id === 'quarter') {
+            sc.fillStyle = '#1b1f38';
+            sc.fillRect(0, 30, 120, 66);
+            [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
+            A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
+        }
+        else if (id === 'portal') {
+            A.drawPerson(60, 80, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], clipboard: true, alpha: 0.7 });
+            CA.drawPortalFlash(60, 80, 0.3);
+        }
+        else if (id === 'beacon') {
+            A.drawPerson(60, 84, { t, pose: 'raise', coat: A.COATS[3], skin: A.SKINS[1], hair: A.HAIRS[2] });
+            CA.drawBeacon(60, 84, t);
+        }
+        else if (id === 'hud') {
+            sc.fillStyle = 'rgba(3,12,10,0.9)';
+            sc.fillRect(10, 18, 100, 60);
+            sc.fillStyle = '#7dff9a';
+            [70, 54, 80, 40, 62].forEach((w, i) => sc.fillRect(16, 26 + i * 10, w, 3));
+            sc.fillStyle = '#ffe066';
+            sc.fillRect(16, 66, 6, 3);
+        }
+        else if (id === 'repo') {
+            const b = { x: 4, y: 0, w: 112, h: 96, repo: 'demo', body: { x: 18, y: 0, w: 84, h: 64 } };
+            CA.drawRepoBlock(b);
+            CA.drawRepoFx(b, t, 1);
+            A.drawPerson(60, 88, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0], visor: CA.CPAL.cyan });
+        }
+        else if (id === 'messenger') {
+            CA.drawCourierShip(60, 50, t, 1);
+            CA.drawCourierWalker(24, 88, t, 1);
+        }
+        else if (id === 'sleep') {
+            sc.fillStyle = '#0b0f1c';
+            sc.fillRect(0, 0, 120, 96);
+            const c = ICON_CITY.byId.citadel;
+            sc.translate(-(c.x + c.w / 2 - 60), -(c.y + c.h - 92));
+            CA.drawDistrict(c);
+            sc.setTransform(1, 0, 0, 1, 0, 0);
+            sc.fillStyle = 'rgba(3,4,14,0.55)';
+            sc.fillRect(0, 0, 120, 96);
+            sc.fillStyle = '#c9d4ff';
+            sc.font = '800 22px sans-serif';
+            sc.fillText('Zzz', 40, 50);
+        }
+        else if (id === 'compass') {
+            COMPASS_ACTS.forEach((act, i) => {
+                const cx = 22 + i * 38, cy = 48;
+                sc.strokeStyle = ['#7dff6a', '#ff9bea', '#3ef0ff'][i];
+                sc.lineWidth = 2;
+                sc.beginPath();
+                sc.arc(cx, cy, 16, 0, Math.PI * 2);
+                sc.stroke();
+                drawGlyph(sc, ['tool', 'text', 'mail'][i], sc.strokeStyle, cx - 8, cy - 8, 2);
+            });
+        }
+        else if (id === 'thoughts') {
+            [['thinking', '#b9a7ff'], ['text', '#e8ecff'], ['tool', '#ffc247'], ['ok', '#7dff6a'], ['mail', '#3ef0ff']].forEach(([g, c], i) => {
+                sc.fillStyle = 'rgba(255,255,255,0.06)';
+                sc.fillRect(8, 6 + i * 17, 104, 15);
+                drawGlyph(sc, g, c, 12, 9 + i * 17, 1.25);
+                sc.fillStyle = c;
+                sc.globalAlpha = 0.6;
+                sc.fillRect(28, 11 + i * 17, 40 + ((i * 23) % 40), 3);
+                sc.globalAlpha = 1;
+            });
+        }
+        else if (LANDMARK_ICON[id]) {
+            const m = { ...ICON_CITY.landmarks.find((x) => x.id === LANDMARK_ICON[id]) };
+            m.base = { x: 60, y: 84 };
+            CA.drawLandmark(m, t, { sys: { on: true, cpu: 62 }, alarm: 'warn', flag: flagFor('demo', '#3ef0ff') });
+        }
     }
-  } finally { sc.setTransform(1, 0, 0, 1, 0, 0); }
-  g.clearRect(0, 0, cnv.width, cnv.height);
-  g.drawImage(small, 0, 0, cnv.width, cnv.height);
+    finally {
+        sc.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    g.clearRect(0, 0, cnv.width, cnv.height);
+    g.drawImage(small, 0, 0, cnv.width, cnv.height);
 }
-
 function renderGuide() {
-  const box = $('guide-list');
-  $('guide-title').textContent = T.city.title;
-  $('guide-close').textContent = T.guide.close;
-  $('guide-note').textContent = `${T.city.note} · ${T.city.hint}`;
-  box.innerHTML = '';
-  let envHead = false;
-  for (const e of buildCityLegend()) {
-    const [name, meaning] = T.city.legend[e.id] || [e.id, ''];
-    if (e.env && !envHead) {
-      envHead = true;
-      const h = document.createElement('li'); h.className = 'section'; h.textContent = T.city.env; box.appendChild(h);
+    const box = $('guide-list');
+    $('guide-title').textContent = T.city.title;
+    $('guide-close').textContent = T.guide.close;
+    $('guide-note').textContent = `${T.city.note} · ${T.city.hint}`;
+    box.innerHTML = '';
+    let envHead = false;
+    for (const e of buildCityLegend()) {
+        const [name, meaning] = T.city.legend[e.id] || [e.id, ''];
+        if (e.env && !envHead) {
+            envHead = true;
+            const h = document.createElement('li');
+            h.className = 'section';
+            h.textContent = T.city.env;
+            box.appendChild(h);
+        }
+        const li = document.createElement('li');
+        const cnv = document.createElement('canvas');
+        cnv.className = 'icon';
+        if (e.env) {
+            cnv.width = ICON_W * 2;
+            cnv.height = ICON_H * 2;
+            drawEnvIcon(e.id, cnv);
+        }
+        else {
+            cnv.width = 120;
+            cnv.height = 96;
+            drawCityIcon(e.id, cnv);
+        }
+        const body = document.createElement('div');
+        const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? T.guide.source : T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+        const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? T.guide.levels : T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+        body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
+        li.append(cnv, body);
+        box.appendChild(li);
     }
-    const li = document.createElement('li');
-    const cnv = document.createElement('canvas');
-    cnv.className = 'icon';
-    if (e.env) { cnv.width = ICON_W * 2; cnv.height = ICON_H * 2; drawEnvIcon(e.id, cnv); } else { cnv.width = 120; cnv.height = 96; drawCityIcon(e.id, cnv); }
-    const body = document.createElement('div');
-    const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? T.guide.source : T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
-    const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? T.guide.levels : T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
-    body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
-    li.append(cnv, body);
-    box.appendChild(li);
-  }
-  // privacy: what the page can and cannot show (plain text only)
-  const ph = document.createElement('li'); ph.className = 'section'; ph.textContent = T.city.privacy.title; box.appendChild(ph);
-  for (const text of T.city.privacy.items) { const li = document.createElement('li'); li.className = 'privacy'; li.textContent = text; box.appendChild(li); }
+    // privacy: what the page can and cannot show (plain text only)
+    const ph = document.createElement('li');
+    ph.className = 'section';
+    ph.textContent = T.city.privacy.title;
+    box.appendChild(ph);
+    for (const text of T.city.privacy.items) {
+        const li = document.createElement('li');
+        li.className = 'privacy';
+        li.textContent = text;
+        box.appendChild(li);
+    }
 }
-
 // ------------------------------------------------------------ panel
 const $ = (id) => document.getElementById(id);
 let lastPanel = 0;
@@ -464,144 +652,194 @@ let panelTimer = null;
 const PANEL_MS = 250;
 /** Rebuild the side panel at most every PANEL_MS, always including the latest event. */
 function schedulePanel() {
-  if (panelTimer) return;
-  panelTimer = setTimeout(() => { panelTimer = null; renderPanel(true); }, Math.max(0, PANEL_MS - (Date.now() - lastPanel)));
+    if (panelTimer)
+        return;
+    panelTimer = setTimeout(() => { panelTimer = null; renderPanel(true); }, Math.max(0, PANEL_MS - (Date.now() - lastPanel)));
 }
 function renderPanel(force) {
-  const t = Date.now();
-  if (!force && t - lastPanel < PANEL_MS) return;
-  lastPanel = t;
-  $('guide-btn').textContent = T.guide.button;
-  const fsid = focusId();
-  const fses = fsid && state.sessions[fsid];
-  $('agents-h').textContent = fses ? `${T.agents} · ${(fses.country && fses.country.name) || fses.label || fsid.slice(0, 8)}` : T.agents;
-  $('feed-h').textContent = T.feed;
-  const banner = !connected ? T.reconnecting : pending ? T.rebuildingLong : '';
-  $('conn-banner').textContent = banner; $('conn-banner').hidden = !banner;
-  $('main').classList.toggle('stale', !connected || !!pending);
-
-  const sid = focusId();
-  const s = sid && state.sessions[sid];
-  const names = namesFor(sid);
-  const list = $('agents');
-  list.innerHTML = '';
-  if (s) {
-    const ags = Object.values(s.agents).sort((a, b) => (a.kind === 'head' ? -1 : b.kind === 'head' ? 1 : (a.status === 'done') - (b.status === 'done') || b.startedAt - a.startedAt));
-    const compact = ags.filter((a) => a.kind !== 'head' && a.status !== 'done').length > 12;
-    const row = (ag) => {
-      const li = document.createElement('li');
-      const st = effectiveStation(ag);
-      const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
-      li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
-      li.dataset.aid = ag.id;
-      const color = ag.kind === 'head' ? PAL.cyan : looks(`${sid}/${ag.id}`).coat;
-      const elapsed = (ag.endedAt || now()) - ag.startedAt;
-      const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
-      const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
-      li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
+    const t = Date.now();
+    if (!force && t - lastPanel < PANEL_MS)
+        return;
+    lastPanel = t;
+    $('guide-btn').textContent = T.guide.button;
+    const fsid = focusId();
+    const fses = fsid && state.sessions[fsid];
+    $('agents-h').textContent = fses ? `${T.agents} · ${(fses.country && fses.country.name) || fses.label || fsid.slice(0, 8)}` : T.agents;
+    $('feed-h').textContent = T.feed;
+    const banner = !connected ? T.reconnecting : pending ? T.rebuildingLong : '';
+    $('conn-banner').textContent = banner;
+    $('conn-banner').hidden = !banner;
+    $('main').classList.toggle('stale', !connected || !!pending);
+    const sid = focusId();
+    const s = sid && state.sessions[sid];
+    const names = namesFor(sid);
+    const list = $('agents');
+    list.innerHTML = '';
+    if (s) {
+        const ags = Object.values(s.agents).sort((a, b) => (a.kind === 'head' ? -1 : b.kind === 'head' ? 1 : (a.status === 'done') - (b.status === 'done') || b.startedAt - a.startedAt));
+        const compact = ags.filter((a) => a.kind !== 'head' && a.status !== 'done').length > 12;
+        const row = (ag) => {
+            const li = document.createElement('li');
+            const st = effectiveStation(ag);
+            const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
+            li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
+            li.dataset.aid = ag.id;
+            const color = ag.kind === 'head' ? PAL.cyan : looks(`${sid}/${ag.id}`).coat;
+            const elapsed = (ag.endedAt || now()) - ag.startedAt;
+            const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
+            const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
+            li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${tools}${tok}</div>`;
-      return li;
-    };
-    // done agents beyond the 10 newest fold into one "N done" line (click to show them)
-    const fill = (ul, members, key) => {
-      let done = 0; const hidden = [];
-      for (const ag of members) {
-        if (ag.status === 'done' && ++done > 10 && !showAllDone.has(key)) { hidden.push(ag); continue; }
-        ul.appendChild(row(ag));
-      }
-      if (hidden.length) { const li = document.createElement('li'); li.className = 'more'; li.dataset.key = key; li.textContent = `+${hidden.length} ${T.groups.done}`; ul.appendChild(li); }
-    };
-    const head = ags.find((a) => a.kind === 'head');
-    if (head) list.appendChild(row(head));
-    const groups = groupAgents(s).filter((g) => g.label);
-    const inGroup = new Set();
-    for (const g of groups) {
-      const members = ags.filter((a) => g.members.includes(a.id));
-      if (!members.length) continue;
-      members.forEach((a) => inGroup.add(a.id));
-      const c = { working: 0, waiting: 0, done: 0 };
-      for (const a of members) c[a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
-      const wrap = document.createElement('li'); wrap.className = 'group-wrap';
-      const det = document.createElement('details'); det.className = 'group'; det.open = !closedGroups.has(g.key);
-      det.addEventListener('toggle', () => { if (det.open) closedGroups.delete(g.key); else closedGroups.add(g.key); });
-      const parts = [`${c.working} ${T.groups.working}`]; if (c.waiting) parts.push(`${c.waiting} ${T.groups.waiting}`); parts.push(`${c.done} ${T.groups.done}`);
-      det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
-      const ul = document.createElement('ul');
-      fill(ul, members, g.key);
-      det.appendChild(ul); wrap.appendChild(det); list.appendChild(wrap);
+            return li;
+        };
+        // done agents beyond the 10 newest fold into one "N done" line (click to show them)
+        const fill = (ul, members, key) => {
+            let done = 0;
+            const hidden = [];
+            for (const ag of members) {
+                if (ag.status === 'done' && ++done > 10 && !showAllDone.has(key)) {
+                    hidden.push(ag);
+                    continue;
+                }
+                ul.appendChild(row(ag));
+            }
+            if (hidden.length) {
+                const li = document.createElement('li');
+                li.className = 'more';
+                li.dataset.key = key;
+                li.textContent = `+${hidden.length} ${T.groups.done}`;
+                ul.appendChild(li);
+            }
+        };
+        const head = ags.find((a) => a.kind === 'head');
+        if (head)
+            list.appendChild(row(head));
+        const groups = groupAgents(s).filter((g) => g.label);
+        const inGroup = new Set();
+        for (const g of groups) {
+            const members = ags.filter((a) => g.members.includes(a.id));
+            if (!members.length)
+                continue;
+            members.forEach((a) => inGroup.add(a.id));
+            const c = { working: 0, waiting: 0, done: 0 };
+            for (const a of members)
+                c[a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
+            const wrap = document.createElement('li');
+            wrap.className = 'group-wrap';
+            const det = document.createElement('details');
+            det.className = 'group';
+            det.open = !closedGroups.has(g.key);
+            det.addEventListener('toggle', () => { if (det.open)
+                closedGroups.delete(g.key);
+            else
+                closedGroups.add(g.key); });
+            const parts = [`${c.working} ${T.groups.working}`];
+            if (c.waiting)
+                parts.push(`${c.waiting} ${T.groups.waiting}`);
+            parts.push(`${c.done} ${T.groups.done}`);
+            det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
+            const ul = document.createElement('ul');
+            fill(ul, members, g.key);
+            det.appendChild(ul);
+            wrap.appendChild(det);
+            list.appendChild(wrap);
+        }
+        fill(list, ags.filter((a) => a.kind !== 'head' && !inGroup.has(a.id)), '');
     }
-    fill(list, ags.filter((a) => a.kind !== 'head' && !inGroup.has(a.id)), '');
-  }
-
-  const feed = $('feed');
-  feed.innerHTML = '';
-  const items = state.feed.filter((f) => !sid || f.sid === sid).slice(-60).reverse();
-  if (!items.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = T.empty; feed.appendChild(li); }
-  for (const f of items) {
-    const li = document.createElement('li');
-    const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
-    let what;
-    if (f.type === 'tool_start' && f.station === 'talk') what = T.talk[f.aid === 'main' ? 'task' : 'report'];
-    else if (f.type === 'tool_start') what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
-    else if (f.type === 'tool_end') { what = `${T.ev.fail} · ${f.summary || f.tool}`; li.className = 'bad'; }
-    else if (f.type === 'wait') { what = `${T.ev.wait}${f.summary ? ' · ' + f.summary : ''}`; li.className = 'warn'; }
-    else what = T.ev[f.type] || f.type;
-    const open = allExpanded || expanded.has(f.n);
-    li.classList.add('entry'); if (open) li.classList.add('open');
-    li.dataset.n = f.n;
-    li.title = open ? '' : T.log.more;
-    li.setAttribute('aria-expanded', open ? 'true' : 'false');
-    li.innerHTML = `<span class="txt"><time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}</span>${open ? `<button class="less" type="button" aria-label="collapse">${T.log.less}</button>` : ''}`;
-    feed.appendChild(li);
-  }
-  $('expand-all').textContent = allExpanded ? T.log.collapseAll : T.log.expandAll;
-  const live = s ? Object.values(s.agents).filter((a) => a.status !== 'done').length : 0;
-  $('tab-crew').textContent = `${T.agents}${live ? ' · ' + live : ''}`;
-  $('tab-log').textContent = T.feed;
-  $('tab-thoughts').textContent = T.thoughts.tab;
-  $('log-toggle').textContent = T.sheet.closeLabel;
-  $('log-show').textContent = T.sheet.openLabel;
-  $('thoughts-h').textContent = T.thoughts.title;
-  $('thoughts-close').textContent = '×';
-  $('thoughts-close').setAttribute('aria-label', T.thoughts.close); $('thoughts-close').title = T.thoughts.close;
-  thoughtsWho();
-  if (!$('guide').hidden) renderGuide();
+    const feed = $('feed');
+    feed.innerHTML = '';
+    const items = state.feed.filter((f) => !sid || f.sid === sid).slice(-60).reverse();
+    if (!items.length) {
+        const li = document.createElement('li');
+        li.className = 'empty';
+        li.textContent = T.empty;
+        feed.appendChild(li);
+    }
+    for (const f of items) {
+        const li = document.createElement('li');
+        const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
+        let what;
+        if (f.type === 'tool_start' && f.station === 'talk')
+            what = T.talk[f.aid === 'main' ? 'task' : 'report'];
+        else if (f.type === 'tool_start')
+            what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
+        else if (f.type === 'tool_end') {
+            what = `${T.ev.fail} · ${f.summary || f.tool}`;
+            li.className = 'bad';
+        }
+        else if (f.type === 'wait') {
+            what = `${T.ev.wait}${f.summary ? ' · ' + f.summary : ''}`;
+            li.className = 'warn';
+        }
+        else
+            what = T.ev[f.type] || f.type;
+        const open = allExpanded || expanded.has(f.n);
+        li.classList.add('entry');
+        if (open)
+            li.classList.add('open');
+        li.dataset.n = String(f.n);
+        li.title = open ? '' : T.log.more;
+        li.setAttribute('aria-expanded', open ? 'true' : 'false');
+        li.innerHTML = `<span class="txt"><time>${fmtClock(f.ts)}</time> <b>${esc(who)}</b> ${esc(what)}</span>${open ? `<button class="less" type="button" aria-label="collapse">${T.log.less}</button>` : ''}`;
+        feed.appendChild(li);
+    }
+    $('expand-all').textContent = allExpanded ? T.log.collapseAll : T.log.expandAll;
+    const live = s ? Object.values(s.agents).filter((a) => a.status !== 'done').length : 0;
+    $('tab-crew').textContent = `${T.agents}${live ? ' · ' + live : ''}`;
+    $('tab-log').textContent = T.feed;
+    $('tab-thoughts').textContent = T.thoughts.tab;
+    $('log-toggle').textContent = T.sheet.closeLabel;
+    $('log-show').textContent = T.sheet.openLabel;
+    $('thoughts-h').textContent = T.thoughts.title;
+    $('thoughts-close').textContent = '×';
+    $('thoughts-close').setAttribute('aria-label', T.thoughts.close);
+    $('thoughts-close').title = T.thoughts.close;
+    thoughtsWho();
+    if (!$('guide').hidden)
+        renderGuide();
 }
-
-const closedGroups = new Set();   // collapsed phase groups (kept across re-renders)
+const closedGroups = new Set(); // collapsed phase groups (kept across re-renders)
 const expandedAgents = new Set(); // compact rows opened by a click
-const showAllDone = new Set();    // lists whose older done agents are shown
-
+const showAllDone = new Set(); // lists whose older done agents are shown
 // ------------------------------------------------------------ event log: hide / expand
 const expanded = new Set();
 let allExpanded = false;
 function setLogHidden(hidden) {
-  $('main').classList.toggle('log-hidden', hidden);
-  $('log-show').hidden = !hidden;
-  $('log-toggle').hidden = hidden;
-  $('sheet-toggle').textContent = hidden ? T.sheet.open : T.sheet.close;
-  $('sheet-toggle').setAttribute('aria-expanded', hidden ? 'false' : 'true');
-  $('sheet-toggle').setAttribute('aria-label', hidden ? T.sheet.openLabel : T.sheet.closeLabel);
-  $('sheet-toggle').title = (hidden ? T.sheet.openLabel : T.sheet.closeLabel) + ' (L)';
-  try { localStorage.setItem('agentlab.logHidden', hidden ? '1' : '0'); } catch { /* private mode */ }
-  thoughts.setActive(thoughtsShown());
-  resize();
+    $('main').classList.toggle('log-hidden', hidden);
+    $('log-show').hidden = !hidden;
+    $('log-toggle').hidden = hidden;
+    $('sheet-toggle').textContent = hidden ? T.sheet.open : T.sheet.close;
+    $('sheet-toggle').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    $('sheet-toggle').setAttribute('aria-label', hidden ? T.sheet.openLabel : T.sheet.closeLabel);
+    $('sheet-toggle').title = (hidden ? T.sheet.openLabel : T.sheet.closeLabel) + ' (L)';
+    try {
+        localStorage.setItem('agentlab.logHidden', hidden ? '1' : '0');
+    }
+    catch { /* private mode */ }
+    thoughts.setActive(thoughtsShown());
+    resize();
 }
 /** Phone sheet tab: 'crew' (agents), 'log' (event log) or 'thoughts' (thought log). Desktop shows crew + log (or the thought log). */
 let sheetTab = 'crew';
 function setSheetTab(tab) {
-  sheetTab = tab === 'log' || tab === 'thoughts' ? tab : 'crew';
-  $('main').classList.toggle('tab-log', sheetTab === 'log');
-  $('main').classList.toggle('tab-th', sheetTab === 'thoughts');
-  for (const [id, t] of [['tab-crew', 'crew'], ['tab-log', 'log'], ['tab-thoughts', 'thoughts']]) {
-    $(id).classList.toggle('on', sheetTab === t); $(id).setAttribute('aria-pressed', sheetTab === t ? 'true' : 'false');
-  }
-  if (sheetTab !== 'thoughts') { try { localStorage.setItem('agentlab.sheetTab', sheetTab); } catch { /* private mode */ } }
-  thoughts.setActive(thoughtsShown());
-  if (phoneMQ.matches) resize(); // the thought log takes 60 % of the screen
+    sheetTab = tab === 'log' || tab === 'thoughts' ? tab : 'crew';
+    $('main').classList.toggle('tab-log', sheetTab === 'log');
+    $('main').classList.toggle('tab-th', sheetTab === 'thoughts');
+    for (const [id, t] of [['tab-crew', 'crew'], ['tab-log', 'log'], ['tab-thoughts', 'thoughts']]) {
+        $(id).classList.toggle('on', sheetTab === t);
+        $(id).setAttribute('aria-pressed', sheetTab === t ? 'true' : 'false');
+    }
+    if (sheetTab !== 'thoughts') {
+        try {
+            localStorage.setItem('agentlab.sheetTab', sheetTab);
+        }
+        catch { /* private mode */ }
+    }
+    thoughts.setActive(thoughtsShown());
+    if (phoneMQ.matches)
+        resize(); // the thought log takes 60 % of the screen
 }
-
 // ------------------------------------------------------------ thought log (side panel / third sheet tab)
 // Tapping an agent in the world opens its thought log: newest first, older pages as you scroll,
 // new entries on top (refetched when the agent's events arrive, plus a slow poll). Local-only:
@@ -609,97 +847,138 @@ function setSheetTab(tab) {
 let thoughtsOn = false; // desktop: the side panel shows the thought log instead of the crew / log
 const thoughtView = createThoughtView({ list: $('thoughts'), note: $('thoughts-note'), T, scroller: () => thoughtScroller() });
 const thoughts = createThoughtLog({
-  fetch: (url, o) => fetch(url, o),
-  onUpdate: (ch) => { thoughtView.update(ch); fillThoughts(); },
-  reading: () => { const sc = thoughtScroller(); return !!sc && sc.scrollTop > 400; }, // scrolled down: keep what they read
+    fetch: (url, o) => fetch(url, o),
+    onUpdate: (ch) => { thoughtView.update(ch); fillThoughts(); },
+    reading: () => { const sc = thoughtScroller(); return !!sc && sc.scrollTop > 400; }, // scrolled down: keep what they read
 });
 const thoughtScroller = () => (phoneMQ.matches ? $('sheet-body') : document.querySelector('aside'));
 /** Shown right now (and so polling): desktop = opened + panel visible; phone = its tab + sheet open. */
 function thoughtsShown() {
-  if ($('main').classList.contains('log-hidden')) return false;
-  return phoneMQ.matches ? sheetTab === 'thoughts' : thoughtsOn;
+    if ($('main').classList.contains('log-hidden'))
+        return false;
+    return phoneMQ.matches ? sheetTab === 'thoughts' : thoughtsOn;
 }
 function thoughtsWho() {
-  const { sid, aid } = thoughts.state;
-  const ses = sid && state.sessions[sid];
-  const name = !sid ? '' : aid === 'main' ? T.head : namesFor(sid)[aid] || (ses && ses.agents[aid] && ses.agents[aid].label) || T.researcher;
-  const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
-  $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
+    const { sid, aid } = thoughts.state;
+    const ses = sid && state.sessions[sid];
+    const name = !sid ? '' : aid === 'main' ? T.head : namesFor(sid)[aid] || (ses && ses.agents[aid] && ses.agents[aid].label) || T.researcher;
+    const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
+    $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
 }
 function openThoughts(sid, aid) {
-  thoughtsOn = true;
-  $('main').classList.add('th-open');
-  thoughts.open(sid, aid);
-  thoughtsWho();
-  if (phoneMQ.matches) setSheetTab('thoughts');
-  if ($('main').classList.contains('log-hidden')) setLogHidden(false);
-  else { thoughts.setActive(thoughtsShown()); if (phoneMQ.matches) resize(); }
-  const sc = thoughtScroller(); if (sc) sc.scrollTop = 0;
+    thoughtsOn = true;
+    $('main').classList.add('th-open');
+    thoughts.open(sid, aid);
+    thoughtsWho();
+    if (phoneMQ.matches)
+        setSheetTab('thoughts');
+    if ($('main').classList.contains('log-hidden'))
+        setLogHidden(false);
+    else {
+        thoughts.setActive(thoughtsShown());
+        if (phoneMQ.matches)
+            resize();
+    }
+    const sc = thoughtScroller();
+    if (sc)
+        sc.scrollTop = 0;
 }
 function closeThoughts() {
-  thoughtsOn = false;
-  $('main').classList.remove('th-open');
-  if (sheetTab === 'thoughts') setSheetTab('crew');
-  thoughts.setActive(false);
+    thoughtsOn = false;
+    $('main').classList.remove('th-open');
+    if (sheetTab === 'thoughts')
+        setSheetTab('crew');
+    thoughts.setActive(false);
 }
 /** Infinite scroll: near the bottom (or a list too short to scroll) → the next older page. */
 function fillThoughts() {
-  requestAnimationFrame(() => {
-    const sc = thoughtScroller();
-    if (thoughtsShown() && thoughts.state.next !== null && nearBottom(sc)) thoughts.more();
-  });
+    requestAnimationFrame(() => {
+        const sc = thoughtScroller();
+        if (thoughtsShown() && thoughts.state.next !== null && nearBottom(sc))
+            thoughts.more();
+    });
 }
-for (const el of [document.querySelector('aside'), $('sheet-body')]) el.addEventListener('scroll', () => { if (thoughtsShown() && nearBottom(el)) thoughts.more(); }, { passive: true });
+for (const el of [document.querySelector('aside'), $('sheet-body')])
+    el.addEventListener('scroll', () => { if (thoughtsShown() && nearBottom(el))
+        thoughts.more(); }, { passive: true });
 $('thoughts-close').addEventListener('click', closeThoughts);
-$('thoughts').addEventListener('click', (e) => { const li = e.target.closest('li.thought'); if (li && !String(window.getSelection && window.getSelection()).length) li.classList.toggle('open'); });
-
+$('thoughts').addEventListener('click', (e) => { const li = e.target.closest('li.thought'); if (li && !String(window.getSelection && window.getSelection()).length)
+    li.classList.toggle('open'); });
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
-function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]); }
-function fmtTok(n) { if (!n) return '0'; return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+function fmtTok(n) { if (!n)
+    return '0'; return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); }
 function fmtDur(ms) { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; }
 function fmtClock(ts) { const d = new Date(ts); return d.toTimeString().slice(0, 8); }
-
 setInterval(() => {
-  for (const el of document.querySelectorAll('.time[data-start]')) {
-    const st = Number(el.dataset.start); const en = el.dataset.end ? Number(el.dataset.end) : now();
-    el.textContent = fmtDur(en - st);
-  }
+    for (const el of document.querySelectorAll('.time[data-start]')) {
+        const st = Number(el.dataset.start);
+        const en = el.dataset.end ? Number(el.dataset.end) : now();
+        el.textContent = fmtDur(en - st);
+    }
 }, 1000);
 setInterval(() => renderPanel(true), 5000);
-
 $('feed').addEventListener('click', (e) => {
-  const li = e.target.closest('li.entry'); if (!li) return;
-  const n = Number(li.dataset.n);
-  if (allExpanded) { allExpanded = false; for (const x of state.feed) expanded.add(x.n); }
-  if (expanded.has(n)) expanded.delete(n); else expanded.add(n);
-  renderPanel(true);
+    const li = e.target.closest('li.entry');
+    if (!li)
+        return;
+    const n = Number(li.dataset.n);
+    if (allExpanded) {
+        allExpanded = false;
+        for (const x of state.feed)
+            expanded.add(x.n);
+    }
+    if (expanded.has(n))
+        expanded.delete(n);
+    else
+        expanded.add(n);
+    renderPanel(true);
 });
 $('agents').addEventListener('click', (e) => {
-  const more = e.target.closest('li.more');
-  if (more) { showAllDone.add(more.dataset.key); renderPanel(true); return; }
-  const li = e.target.closest('li.agent'); if (!li) return;
-  world.focusAgent(li.dataset.aid, focusId());
-  if (expandedAgents.has(li.dataset.aid)) expandedAgents.delete(li.dataset.aid); else expandedAgents.add(li.dataset.aid);
-  li.classList.toggle('expanded');
+    const more = e.target.closest('li.more');
+    if (more) {
+        showAllDone.add(more.dataset.key);
+        renderPanel(true);
+        return;
+    }
+    const li = e.target.closest('li.agent');
+    if (!li)
+        return;
+    const aid = li.dataset.aid;
+    world.focusAgent(aid, focusId());
+    if (expandedAgents.has(aid))
+        expandedAgents.delete(aid);
+    else
+        expandedAgents.add(aid);
+    li.classList.toggle('expanded');
 });
 $('expand-all').addEventListener('click', () => { allExpanded = !allExpanded; expanded.clear(); renderPanel(true); });
 $('log-toggle').addEventListener('click', () => setLogHidden(true));
 $('log-show').addEventListener('click', () => setLogHidden(false));
 window.addEventListener('keydown', (e) => {
-  if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setLogHidden(!$('main').classList.contains('log-hidden'));
+    if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName)))
+        setLogHidden(!$('main').classList.contains('log-hidden'));
 });
 $('btop-btn').addEventListener('click', () => setBtop(!btopOn));
 window.addEventListener('keydown', (e) => {
-  if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) setBtop(!btopOn);
+    if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName)))
+        setBtop(!btopOn);
 });
-$('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden) renderGuide(); });
+$('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden)
+    renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
-$('guide').addEventListener('click', (e) => { if (e.target.id === 'guide') $('guide').hidden = true; });
+$('guide').addEventListener('click', (e) => { if (e.target.id === 'guide')
+    $('guide').hidden = true; });
 window.addEventListener('keydown', (e) => {
-  if ($('guide').hidden && world.onKey(e)) { e.preventDefault(); return; }
-  if (e.key === 'Escape') { $('guide').hidden = true; hideTip(); }
+    if ($('guide').hidden && world.onKey(e)) {
+        e.preventDefault();
+        return;
+    }
+    if (e.key === 'Escape') {
+        $('guide').hidden = true;
+        hideTip();
+    }
 });
-
 // ------------------------------------------------------------ touch: bottom sheet + long-press tooltips
 // Sheet handle: tap = open / close, drag or flick up / down, tabs pick the section (and open it).
 $('tab-crew').addEventListener('click', () => { setSheetTab('crew'); setLogHidden(false); });
@@ -707,80 +986,125 @@ $('tab-log').addEventListener('click', () => { setSheetTab('log'); setLogHidden(
 $('tab-thoughts').addEventListener('click', () => { setSheetTab('thoughts'); setLogHidden(false); });
 $('sheet-toggle').addEventListener('click', () => setLogHidden(!$('main').classList.contains('log-hidden')));
 {
-  const handle = $('sheet-handle');
-  let drag = null;
-  handle.addEventListener('pointerdown', (e) => { // drag anywhere on the handle, tabs included
-    if (!phoneMQ.matches) return;
-    drag = { id: e.pointerId, captured: false, onButton: !!e.target.closest('button'), y: e.clientY, t: performance.now(), lastY: e.clientY, lastT: performance.now(), vy: 0, h: $('sheet').offsetHeight };
-  });
-  handle.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    // capture only once it is a real drag, so a plain tap still clicks the tab / toggle under it
-    if (!drag.captured && Math.abs(e.clientY - drag.y) > TAP_SLOP) { drag.captured = true; try { handle.setPointerCapture(drag.id); } catch { /* ignore */ } }
-    const t = performance.now();
-    if (t > drag.lastT) drag.vy = (e.clientY - drag.lastY) / (t - drag.lastT);
-    drag.lastY = e.clientY; drag.lastT = t;
-  });
-  const end = (e) => {
-    if (!drag) return;
-    const open = !$('main').classList.contains('log-hidden');
-    const dy = e.clientY - drag.y, { onButton } = drag;
-    const next = sheetSnap({ open, dy, vy: drag.vy, h: drag.h });
-    drag = null;
-    if (onButton && Math.abs(dy) <= TAP_SLOP) return; // a tap on a tab / the toggle: its click handles it
-    if (onButton) swallowClick = true;                 // a drag that began on a tab is not a tap on it
-    if (next !== open) setLogHidden(!next);
-  };
-  handle.addEventListener('pointerup', end);
-  handle.addEventListener('pointercancel', () => { drag = null; });
+    const handle = $('sheet-handle');
+    let drag = null;
+    // drag anywhere on the handle, tabs included
+    handle.addEventListener('pointerdown', (e) => {
+        if (!phoneMQ.matches)
+            return;
+        drag = { id: e.pointerId, captured: false, onButton: !!e.target.closest('button'), y: e.clientY, t: performance.now(), lastY: e.clientY, lastT: performance.now(), vy: 0, h: $('sheet').offsetHeight };
+    });
+    handle.addEventListener('pointermove', (e) => {
+        if (!drag)
+            return;
+        // capture only once it is a real drag, so a plain tap still clicks the tab / toggle under it
+        if (!drag.captured && Math.abs(e.clientY - drag.y) > TAP_SLOP) {
+            drag.captured = true;
+            try {
+                handle.setPointerCapture(drag.id);
+            }
+            catch { /* ignore */ }
+        }
+        const t = performance.now();
+        if (t > drag.lastT)
+            drag.vy = (e.clientY - drag.lastY) / (t - drag.lastT);
+        drag.lastY = e.clientY;
+        drag.lastT = t;
+    });
+    const end = (e) => {
+        if (!drag)
+            return;
+        const open = !$('main').classList.contains('log-hidden');
+        const dy = e.clientY - drag.y, { onButton } = drag;
+        const next = sheetSnap({ open, dy, vy: drag.vy, h: drag.h });
+        drag = null;
+        if (onButton && Math.abs(dy) <= TAP_SLOP)
+            return; // a tap on a tab / the toggle: its click handles it
+        if (onButton)
+            swallowClick = true; // a drag that began on a tab is not a tap on it
+        if (next !== open)
+            setLogHidden(!next);
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', () => { drag = null; });
 }
-
 // Long-press (touch) shows what a mouse would see on hover: the element's title, or the full text
 // of a truncated name / activity / log line. A tap elsewhere (or Escape) hides it.
 let swallowClick = false, tipTimer = null, press = null;
-function hideTip() { $('tip').hidden = true; clearTimeout(tipTimer); tipTimer = null; }
+function hideTip() { $('tip').hidden = true; clearTimeout(tipTimer ?? undefined); tipTimer = null; }
 function tipText(el) {
-  const titled = el.closest('[title], [data-tip]');
-  const trunc = el.closest('.row b, .act, #feed li .txt, .type, .chip');
-  if (trunc && trunc.scrollWidth > trunc.clientWidth + 1) return trunc.textContent;
-  if (titled) return titled.getAttribute('data-tip') || titled.getAttribute('title') || '';
-  return '';
+    const titled = el.closest('[title], [data-tip]');
+    const trunc = el.closest('.row b, .act, #feed li .txt, .type, .chip');
+    if (trunc && trunc.scrollWidth > trunc.clientWidth + 1)
+        return trunc.textContent || '';
+    if (titled)
+        return titled.getAttribute('data-tip') || titled.getAttribute('title') || '';
+    return '';
 }
 function showTip(text, x, y) {
-  const tip = $('tip');
-  tip.textContent = text; tip.hidden = false;
-  const r = tip.getBoundingClientRect();
-  tip.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x - r.width / 2)) + 'px';
-  tip.style.top = (y - r.height - 18 > 8 ? y - r.height - 18 : y + 22) + 'px';
-  clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, 4000);
+    const tip = $('tip');
+    tip.textContent = text;
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x - r.width / 2)) + 'px';
+    tip.style.top = (y - r.height - 18 > 8 ? y - r.height - 18 : y + 22) + 'px';
+    clearTimeout(tipTimer ?? undefined);
+    tipTimer = setTimeout(hideTip, 4000);
 }
 document.addEventListener('pointerdown', (e) => {
-  if (!$('tip').hidden) hideTip();
-  swallowClick = false;
-  if (e.pointerType !== 'touch' || !e.isPrimary) return;
-  const text = tipText(e.target);
-  if (!text) return;
-  const start = { x: e.clientX, y: e.clientY, t: performance.now() };
-  press = { start, timer: setTimeout(() => { if (press && press.start === start) { showTip(text, start.x, start.y); swallowClick = true; press = null; } }, LONG_PRESS_MS) };
+    if (!$('tip').hidden)
+        hideTip();
+    swallowClick = false;
+    if (e.pointerType !== 'touch' || !e.isPrimary)
+        return;
+    const text = tipText(e.target);
+    if (!text)
+        return;
+    const start = { x: e.clientX, y: e.clientY, t: performance.now() };
+    press = { start, timer: setTimeout(() => { if (press && press.start === start) {
+            showTip(text, start.x, start.y);
+            swallowClick = true;
+            press = null;
+        } }, LONG_PRESS_MS) };
 }, { passive: true });
 document.addEventListener('pointermove', (e) => {
-  if (press && longPress(press.start, { x: e.clientX, y: e.clientY, t: performance.now() }, { slop: TAP_SLOP }) === 'cancel') { clearTimeout(press.timer); press = null; }
+    if (press && longPress(press.start, { x: e.clientX, y: e.clientY, t: performance.now() }, { slop: TAP_SLOP }) === 'cancel') {
+        clearTimeout(press.timer);
+        press = null;
+    }
 }, { passive: true });
-for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { if (press) { clearTimeout(press.timer); press = null; } }, { passive: true });
+for (const ev of ['pointerup', 'pointercancel'])
+    document.addEventListener(ev, () => { if (press) {
+        clearTimeout(press.timer);
+        press = null;
+    } }, { passive: true });
 // the finger lifting after a long-press is not a tap: swallow that one click (capture phase)
-document.addEventListener('click', (e) => { if (swallowClick) { e.preventDefault(); e.stopPropagation(); swallowClick = false; } }, true);
+document.addEventListener('click', (e) => { if (swallowClick) {
+    e.preventDefault();
+    e.stopPropagation();
+    swallowClick = false;
+} }, true);
 // a long-press must not open the browser's context menu or select text on top of our tooltip
-document.addEventListener('contextmenu', (e) => { if (e.pointerType === 'touch' || swallowClick || press) e.preventDefault(); });
-
+document.addEventListener('contextmenu', (e) => { if (e.pointerType === 'touch' || swallowClick || press)
+    e.preventDefault(); });
 {
-  let hidden = false, tab = 'crew';
-  try { hidden = localStorage.getItem('agentlab.logHidden') === '1'; tab = localStorage.getItem('agentlab.sheetTab') === 'log' ? 'log' : 'crew'; } catch { /* private mode */ }
-  thoughtView.update({ type: 'reset', entries: [], state: thoughts.state }); // "tap an agent…" until one is picked
-  setSheetTab(tab); setLogHidden(hidden);
+    let hidden = false, tab = 'crew';
+    try {
+        hidden = localStorage.getItem('agentlab.logHidden') === '1';
+        tab = localStorage.getItem('agentlab.sheetTab') === 'log' ? 'log' : 'crew';
+    }
+    catch { /* private mode */ }
+    thoughtView.update({ type: 'reset', entries: [], state: thoughts.state }); // "tap an agent…" until one is picked
+    setSheetTab(tab);
+    setLogHidden(hidden);
 }
 world.setActive(true);
 restoreUi();
-try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch { /* ignore */ }
+try {
+    if (localStorage.getItem('agentlab.btop') === '1')
+        setBtop(true);
+}
+catch { /* ignore */ }
 resize();
 connect();
 requestAnimationFrame(frame);
