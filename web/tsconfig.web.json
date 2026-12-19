@@ -1,0 +1,16 @@
+{
+  // Emit only (no type check: that is the root tsconfig.json): web/src/*.ts → public/*.js.
+  // noResolve keeps the shared sources (/lib/*.mjs) out of this program: each file is only
+  // stripped of its types (isolatedModules + verbatimModuleSyntax make that safe).
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noCheck": true,
+    "noResolve": true,
+    "rootDir": "src",
+    "outDir": "../public",
+    "newLine": "lf",
+    "removeComments": false
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,436 @@
+// Event -> lab animation mapping and tool-input summaries.
+// Pure ES module (no Node imports) so the hook script, server, browser (guide) and tests share it.
+import { short, redact } from './redact.mjs';
+import type { LabEvent, PromptSource, StatusLine, TalkKind } from './types.mjs';
+
+// Raw JSON from Claude Code (hook payloads, statusline stdin, tool inputs): read field by field,
+// every value converted / checked before it is kept, so loosely typed on purpose.
+type Json = Record<string, any>;
+/** A rocket / centrifuge trigger: an example for the guide and a regex source. */
+export interface Trigger { example: string; re: string }
+/** Events normalizeHook() builds before sanitizeEvent (the server-only `_xto` included). */
+export type HookEvent = Partial<LabEvent> & { ts: number; sid: string; aid: string; type: LabEvent['type']; _xto?: string };
+/** Sub-agent meta (readMeta). */
+export interface AgentMeta { description?: string; agentType?: string; toolUseId?: string; phase?: string; batch?: string }
+
+export const STATIONS = [
+  'microscope', // read / search files
+  'computer',   // edit files
+  'flask',      // run a shell command
+  'centrifuge', // test / build commands
+  'antenna',    // web search / fetch
+  'rocket',     // push / deploy / publish commands
+  'tube',       // MCP tools: pneumatic document tube
+  'summon',     // launch a sub-agent (Agent / Task)
+  'talk',       // agents talking (SendMessage / final report)
+  'console',    // thinking / other tools
+  'coffee',     // idle: coffee corner
+  'waiting',    // waiting for permission / approval
+  'recycle',    // context compaction
+];
+
+// Tool name tables (exported so the in-app guide is generated from the same data).
+export const TOOL_TABLE: Record<string, string[]> = {
+  microscope: ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'LSP'],
+  computer: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
+  flask: ['Bash', 'PowerShell', 'BashOutput', 'Monitor'],
+  antenna: ['WebSearch', 'WebFetch'],
+  tube: ['mcp__*'],
+  summon: ['Agent', 'Task'],
+  talk: ['SendMessage', 'SubagentHandback'],
+};
+const READ_TOOLS = new Set(TOOL_TABLE.microscope);
+const WRITE_TOOLS = new Set(TOOL_TABLE.computer);
+const SHELL_TOOLS = new Set(TOOL_TABLE.flask);
+const WEB_TOOLS = new Set(TOOL_TABLE.antenna);
+const AGENT_TOOLS = new Set(TOOL_TABLE.summon);
+const TALK_TOOLS = new Set(TOOL_TABLE.talk);
+
+const PFX = String.raw`(?:(?:npx|bunx|pnpm\s+exec|pnpm\s+dlx)\s+)?`;
+const NOT_VIEWER = String.raw`(?!(?:echo|cat|printf|grep|rg|less|head|tail|type|more)\s)`;
+
+/**
+ * Commands that launch the rocket. Each entry: an example (shown in the guide and
+ * checked by the tests) and a pattern matched at the start of a command segment.
+ */
+export const ROCKET_TRIGGERS: Trigger[] = [
+  { example: 'git push', re: String.raw`git\s+(?:-C\s+\S+\s+)?push\b` },
+  { example: 'gh pr merge', re: String.raw`gh\s+pr\s+merge\b` },
+  { example: 'gh release create', re: String.raw`gh\s+release\s+create\b` },
+  { example: 'npm publish', re: String.raw`(?:npm|pnpm|yarn)\s+publish\b` },
+  { example: 'firebase deploy', re: String.raw`firebase\s+deploy\b` },
+  { example: 'supabase functions deploy', re: String.raw`supabase\s+functions\s+deploy\b` },
+  { example: 'supabase db push', re: String.raw`supabase\s+db\s+push\b` },
+  { example: 'vercel --prod', re: String.raw`vercel\b` },
+  { example: 'netlify deploy', re: String.raw`netlify\s+deploy\b` },
+  { example: 'fly deploy', re: String.raw`(?:fly|flyctl)\s+deploy\b` },
+  { example: 'wrangler deploy', re: String.raw`wrangler\s+(?:deploy|publish)\b` },
+  { example: 'docker push', re: String.raw`docker\s+push\b` },
+  { example: 'kubectl apply', re: String.raw`kubectl\s+apply\b` },
+  { example: 'helm upgrade', re: String.raw`helm\s+(?:install|upgrade)\b` },
+  { example: 'terraform apply', re: String.raw`terraform\s+apply\b` },
+  { example: 'mytool deploy', re: NOT_VIEWER + String.raw`[\w.-]+\s+deploy(?:\s|$)` },
+  { example: 'bash deploy.sh', re: String.raw`(?:(?:bash|sh|zsh|pwsh|powershell|node|python3?|deno\s+run)\s+(?:-\S+\s+)*)?[\w./\\-]*deploy[\w-]*\.(?:sh|ps1|mjs|js|py)\b` },
+];
+
+/** Commands that spin the centrifuge (test / build). */
+export const TEST_TRIGGERS: Trigger[] = [
+  { example: 'npm test', re: String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|typecheck|check)\b` },
+  { example: 'vitest', re: String.raw`(?:jest|vitest|mocha|pytest|tsc|eslint|playwright\s+test)\b` },
+  { example: 'node --test', re: String.raw`node\s+--test\b` },
+  { example: 'cargo test', re: String.raw`(?:deno|go|cargo|dotnet|mvn|gradle|flutter|swift)\s+(?:test|build)\b` },
+  { example: './gradlew build', re: String.raw`\.?\/?gradlew\b` },
+  { example: 'make', re: String.raw`make(?:\s|$)` },
+  { example: 'docker build .', re: String.raw`docker\s+(?:compose\s+)?build\b` },
+  { example: 'python -m pytest', re: String.raw`python3?\s+-m\s+(?:pytest|unittest)\b` },
+];
+
+const anchored = (list: Trigger[]): RegExp => new RegExp('^' + PFX + '(?:' + list.map((t) => t.re).join('|') + ')', 'i');
+const DEPLOY_RE = anchored(ROCKET_TRIGGERS);
+const TEST_RE = anchored(TEST_TRIGGERS);
+const SKIP_HEAD = /^(cd|pushd|popd|set|export|source|\.|echo|sleep|true)$/i;
+
+/** Split a shell command into segments (rough, good enough for classification). */
+export function segments(command: unknown): string[] {
+  return String(command || '').split(/&&|\|\||;|\||\n/).map((x) => x.trim().replace(/^\(+/, '')).filter(Boolean);
+}
+
+/** Classify a shell command into flask / centrifuge / rocket. */
+export function bashStation(command: unknown): string {
+  const segs = segments(command);
+  if (segs.some((x) => DEPLOY_RE.test(x))) return 'rocket';
+  if (segs.some((x) => TEST_RE.test(x))) return 'centrifuge';
+  return 'flask';
+}
+
+/** Which lab station does a tool call go to? */
+export function stationFor(tool: unknown, input: Json | null = {}): string {
+  const t = String(tool || '');
+  if (READ_TOOLS.has(t)) return 'microscope';
+  if (WRITE_TOOLS.has(t)) return 'computer';
+  if (SHELL_TOOLS.has(t)) return t === 'Bash' || t === 'PowerShell' ? bashStation(input && input.command) : 'flask';
+  if (WEB_TOOLS.has(t)) return 'antenna';
+  if (AGENT_TOOLS.has(t)) return 'summon';
+  if (TALK_TOOLS.has(t)) return 'talk';
+  if (t.startsWith('mcp__')) return 'tube';
+  return 'console';
+}
+
+/**
+ * Where a user turn came from, judged only from the wrapper markup (the text itself is
+ * never kept): 'telegram' for Telegram channel messages, 'channel' for other channels,
+ * 'terminal' otherwise.
+ */
+export function promptSource(text: unknown): PromptSource {
+  const s = String(text || '').slice(0, 400);
+  if (/<channel\b[^>]*source="(?:plugin:)?telegram/i.test(s)) return 'telegram';
+  if (/<channel\b/i.test(s)) return 'channel';
+  return 'terminal';
+}
+
+export const PROMPT_SOURCES: PromptSource[] = ['telegram', 'terminal', 'channel'];
+
+/** Who is being talked to, and what kind of talk. Message content is never kept. */
+export function talkInfo(tool: unknown, input: Json | null = {}, fromAid = 'main'): { talkTo: string; talkKind: TalkKind } | null {
+  if (!TALK_TOOLS.has(String(tool || ''))) return null;
+  if (fromAid === 'main') {
+    const i: Json = input && typeof input === 'object' ? input : {};
+    const to = i.to || i.recipient || i.agent_id || i.agentId || '';
+    return { talkTo: to ? short(String(to), 64) : '', talkKind: 'task' };
+  }
+  return { talkTo: 'main', talkKind: 'report' };
+}
+
+function baseName(p: unknown): string {
+  const s = String(p || '').replace(/[\\/]+$/, '');
+  const parts = s.split(/[\\/]/);
+  return parts[parts.length - 1] || s;
+}
+
+const MULTI_WORD = new Set(['git', 'npm', 'pnpm', 'yarn', 'npx', 'bun', 'docker', 'supabase', 'deno', 'cargo', 'go', 'gh', 'kubectl', 'dotnet', 'pip', 'uv']);
+
+/** First word(s) of a shell command, never arguments that could hold data. */
+export function commandHead(command: unknown): string {
+  const segs = segments(command);
+  const seg = segs.find((x) => !SKIP_HEAD.test(x.split(/\s+/)[0])) || segs[0] || '';
+  const words = seg.split(/\s+/).filter(Boolean);
+  const safe = (w: string) => /^[A-Za-z][\w:.+-]{0,30}$/.test(w) && !/[=]/.test(w);
+  const out: string[] = [];
+  let i = 0;
+  // skip env assignments like FOO=bar
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  if (/^(npx|bunx|pnpx)$/i.test(words[i] || '') && words[i + 1] && !words[i + 1].startsWith('-')) i++;
+  let first = words[i] || '';
+  const q = /^["']/.exec(first);
+  if (q) { const whole = words.slice(i).join(' '); const end = whole.indexOf(q[0], 1); first = end > 0 ? whole.slice(1, end) : first; }
+  first = baseName(first.replace(/^["']|["']$/g, '')).replace(/\.exe$/i, '');
+  if (!safe(first)) return 'shell';
+  out.push(first);
+  if (MULTI_WORD.has(first.toLowerCase())) {
+    // allow "git -C x push" -> "git push"
+    for (let j = i + 1; j < words.length && out.length < 3; j++) {
+      const w = words[j];
+      if (w === '-C') { j++; continue; }
+      if (w.startsWith('-')) continue;
+      if (!safe(w) || w.includes('/') || w.includes('\\')) break;
+      out.push(w);
+      if (!['run', 'functions', 'release', 'db', 'repo', 'pr'].includes(w)) break;
+    }
+  }
+  return out.join(' ');
+}
+
+function hostOf(url: unknown): string {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]*@)?([^/:?#\s]+)/i.exec(String(url || ''));
+  return m ? m[1] : 'web';
+}
+
+/** Short, redacted, human-readable summary of a tool call. */
+export function summarize(tool: unknown, input: Json | null = {}): string {
+  const t = String(tool || '');
+  const i: Json = input && typeof input === 'object' ? input : {};
+  switch (t) {
+    case 'Read': case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit': case 'NotebookRead':
+      return short(baseName(i.file_path || i.notebook_path || i.path || ''), 32) || t;
+    case 'Grep':
+      return short(`/${String(i.pattern || '').slice(0, 24)}/`, 30);
+    case 'Glob':
+      return short(String(i.pattern || ''), 30);
+    case 'LS':
+      return short(baseName(i.path || ''), 30);
+    case 'Bash': case 'PowerShell':
+      return commandHead(i.command);
+    case 'BashOutput': case 'Monitor':
+      return 'output';
+    case 'WebSearch':
+      return short(i.query || 'search', 32);
+    case 'WebFetch':
+      return hostOf(i.url);
+    case 'Agent': case 'Task':
+      return short(i.description || i.subagent_type || 'sub-agent', 40);
+    case 'TodoWrite':
+      return 'todo';
+    case 'SendMessage': case 'SubagentHandback':
+      return '';
+    case 'Skill':
+      return short(i.skill || 'skill', 30);
+    default:
+      if (t.startsWith('mcp__')) {
+        const parts = t.split('__');
+        const server = (parts[1] || '').replace(/^claude_ai_|^plugin_/i, '');
+        return short(`${server}:${parts.slice(2).join('_')}`, 40);
+      }
+      return short(t, 30);
+  }
+}
+
+const countLines = (s: unknown): number => (typeof s === 'string' && s.length ? s.split('\n').length : 0);
+
+/** Approximate lines added / removed by an edit tool call (numbers only, no content kept). */
+export function lineDelta(tool: unknown, input: Json | null = {}): { add: number; del: number } | null {
+  const i: Json = input && typeof input === 'object' ? input : {};
+  switch (String(tool || '')) {
+    case 'Write': return { add: countLines(i.content), del: 0 };
+    case 'Edit': return { add: countLines(i.new_string), del: countLines(i.old_string) };
+    case 'MultiEdit': {
+      let add = 0, del = 0;
+      for (const e of Array.isArray(i.edits) ? i.edits : []) { add += countLines(e && e.new_string); del += countLines(e && e.old_string); }
+      return { add, del };
+    }
+    default: return null;
+  }
+}
+
+/** Helper: is this tool the sub-agent launcher? */
+export function isAgentTool(tool: unknown): boolean { return AGENT_TOOLS.has(String(tool || '')); }
+
+/**
+ * Turn a Claude Code hook payload (stdin JSON) into zero or more lab events.
+ * Raw tool inputs never leave this function: only summaries do.
+ * `readMeta(agentId)` (optional) returns sub-agent meta {description, agentType, toolUseId, phase, batch}.
+ */
+export function normalizeHook(p: Json | null | undefined, opts: { now?: number; readMeta?: (agentId: string, p: Json) => AgentMeta | null | undefined } = {}): HookEvent[] {
+  const evs = normalizeHookRaw(p, opts);
+  // Events from inside a sub-agent carry its name too, so an agent first seen
+  // through a tool call (e.g. it started before the lab was running) is not anonymous.
+  if (p && p.agent_id && evs.length) {
+    let meta: AgentMeta | null | undefined = null;
+    if (opts.readMeta && evs.some((e) => e.type !== 'agent_start' || !e.label)) {
+      try { meta = opts.readMeta(String(p.agent_id), p); } catch { meta = null; }
+    }
+    for (const e of evs) {
+      if (e.aid === 'main') continue;
+      if (!e.label && meta && meta.description) e.label = short(meta.description, 40);
+      if (!e.agentType && (p.agent_type || (meta && meta.agentType))) e.agentType = short(p.agent_type || meta!.agentType, 30);
+      if (meta && meta.toolUseId && !e.parentToolUseId) e.parentToolUseId = short(meta.toolUseId, 80);
+      // workflow sub-agents: script-authored phase name + run folder (never message text)
+      if (!e.phase && meta && meta.phase) e.phase = short(meta.phase, 24);
+      if (!e.batch && meta && meta.phase && meta.batch) e.batch = short(meta.batch, 24);
+    }
+  }
+  return evs;
+}
+
+function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMeta }: { now?: number; readMeta?: (agentId: string, p: Json) => AgentMeta | null | undefined } = {}): HookEvent[] {
+  if (!p || typeof p !== 'object') return [];
+  const sid = String(p.session_id || 'session');
+  const name = String(p.hook_event_name || '');
+  const aid = p.agent_id ? String(p.agent_id) : 'main';
+  const base: Omit<HookEvent, 'type'> = { ts: now, sid, aid, cwd: p.cwd ? baseName(p.cwd) : undefined };
+  const tool = p.tool_name ? String(p.tool_name) : undefined;
+  switch (name) {
+    case 'SessionStart':
+      return [{ ...base, aid: 'main', type: 'session', summary: short(p.source || 'start', 20) }];
+    case 'UserPromptSubmit':
+      return [{ ...base, aid: 'main', type: 'prompt', summary: '', source: promptSource(p.prompt) }];
+    case 'PreToolUse': {
+      const ev: HookEvent = { ...base, type: 'tool_start', tool, station: stationFor(tool, p.tool_input), summary: summarize(tool, p.tool_input), toolUseId: p.tool_use_id };
+      if (isAgentTool(tool)) { ev.spawnLabel = summarize(tool, p.tool_input); if (p.tool_input && p.tool_input.subagent_type) ev.spawnType = short(p.tool_input.subagent_type, 30); }
+      const ld = lineDelta(tool, p.tool_input);
+      if (ld) ev.lines = ld;
+      const talk = talkInfo(tool, p.tool_input, aid);
+      if (talk) Object.assign(ev, talk);
+      // a sub-agent's SendMessage target (talkTo is always 'main' for it): only used by the server
+      // to spot messages to other sessions, dropped by sanitizeEvent
+      const xto = talk && aid !== 'main' && p.tool_input && typeof p.tool_input === 'object' ? (p.tool_input.to || p.tool_input.recipient) : '';
+      if (xto && typeof xto === 'string' && xto !== 'main') ev._xto = short(xto, 64);
+      return [ev];
+    }
+    case 'PostToolUse': {
+      let ok = true;
+      const r = p.tool_response;
+      if (r && typeof r === 'object' && (r.is_error === true || r.isError === true || r.success === false || (typeof r.exit_code === 'number' && r.exit_code !== 0) || r.interrupted === true)) ok = false;
+      return [{ ...base, type: 'tool_end', tool, station: stationFor(tool, p.tool_input), summary: summarize(tool, p.tool_input), ok, toolUseId: p.tool_use_id }];
+    }
+    case 'PostToolUseFailure':
+      return [{ ...base, type: 'tool_end', tool, station: stationFor(tool, p.tool_input), summary: summarize(tool, p.tool_input), ok: false, toolUseId: p.tool_use_id }];
+    case 'PermissionRequest':
+      return [{ ...base, type: 'wait', tool, summary: tool ? summarize(tool, p.tool_input) : '' }];
+    case 'Notification': {
+      const nt = String(p.notification_type || '');
+      const msg = String(p.message || '');
+      if (nt === 'idle_prompt' || /waiting for your input/i.test(msg)) return [{ ...base, aid: 'main', type: 'stop', summary: '' }];
+      return [{ ...base, aid: 'main', type: 'wait', summary: short(msg, 48) }];
+    }
+    case 'SubagentStart': {
+      const id = String(p.agent_id || 'agent');
+      let label: string | undefined; let phase: string | undefined; let batch: string | undefined; let agentType = p.agent_type ? String(p.agent_type) : undefined;
+      if (readMeta) {
+        try { const m = readMeta(id, p); if (m) { label = m.description; agentType = agentType || m.agentType; if (m.phase) { phase = m.phase; batch = m.batch; } } } catch { /* ignore */ }
+      }
+      return [{ ...base, aid: id, type: 'agent_start', label: label ? short(label, 40) : undefined, agentType: agentType ? short(agentType, 30) : undefined, phase: phase ? short(phase, 24) : undefined, batch: batch ? short(batch, 24) : undefined }];
+    }
+    case 'SubagentStop':
+      return [{ ...base, aid: String(p.agent_id || 'agent'), type: 'agent_stop' }];
+    case 'Stop':
+      return [{ ...base, aid: 'main', type: 'stop' }];
+    case 'PreCompact':
+      return [{ ...base, aid: 'main', type: 'compact', summary: short(p.trigger || '', 12) }];
+    case 'SessionEnd':
+      return [{ ...base, aid: 'main', type: 'session_end', summary: short(p.reason || '', 20) }];
+    default:
+      return [];
+  }
+}
+
+const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg']);
+const XMSG_KINDS = ['send', 'handback', 'xsession'];
+const SAFE_KEY = /^[\w-]{1,64}$/;
+const REPO_KINDS = ['repo', 'submodule', 'worktree'];
+
+/**
+ * Keep only the status-line fields Agent Lab shows (same as the user's status line script):
+ * folder, model, effort, fast mode, agent, vim mode, context window, 5h / 7d limits, cost,
+ * duration, lines added / removed. Accepts Claude Code's statusline stdin JSON, or an
+ * already-reduced object. Paths are cut to the last folder name.
+ */
+export function statuslineFields(d: Json | null | undefined): StatusLine {
+  if (!d || typeof d !== 'object') return {};
+  const g = (o: Json, ...ks: string[]) => ks.reduce<any>((v, k) => (v && typeof v === 'object' ? v[k] : undefined), o); // any: walks raw JSON
+  const num = (x: unknown): number | undefined => (Number.isFinite(x) ? x as number : undefined);
+  const str = (x: unknown, n = 40): string | undefined => (typeof x === 'string' && x ? short(x, n) : undefined);
+  const cwd = g(d, 'workspace', 'current_dir') || d.cwd || d.folder;
+  const lim = (w: Json | null | undefined) => (w && typeof w === 'object' && Number.isFinite(w.used_percentage) ? { pct: w.used_percentage, resets: num(w.resets_at) } : undefined);
+  const out: Record<string, unknown> = {
+    folder: cwd ? short(baseName(cwd), 40) : undefined,
+    model: str(g(d, 'model', 'display_name') ?? d.model, 40),
+    effort: str(g(d, 'effort', 'level') ?? d.effort, 20),
+    fast: d.fast_mode === true || d.fast === true ? true : undefined,
+    agent: str(g(d, 'agent', 'name') ?? d.agent, 40),
+    vim: str(g(d, 'vim', 'mode') ?? d.vim, 12),
+    ctxPct: num(g(d, 'context_window', 'used_percentage') ?? d.ctxPct),
+    ctxUsed: num((g(d, 'context_window', 'total_input_tokens') ?? 0) + (g(d, 'context_window', 'total_output_tokens') ?? 0)) || num(d.ctxUsed),
+    ctxSize: num(g(d, 'context_window', 'context_window_size') ?? d.ctxSize),
+    five: lim(g(d, 'rate_limits', 'five_hour')) || (d.five && lim({ used_percentage: d.five.pct, resets_at: d.five.resets })),
+    seven: lim(g(d, 'rate_limits', 'seven_day')) || (d.seven && lim({ used_percentage: d.seven.pct, resets_at: d.seven.resets })),
+    cost: num(g(d, 'cost', 'total_cost_usd') ?? d.cost),
+    durationMs: num(g(d, 'cost', 'total_duration_ms') ?? d.durationMs),
+    added: num(g(d, 'cost', 'total_lines_added') ?? d.added),
+    removed: num(g(d, 'cost', 'total_lines_removed') ?? d.removed),
+  };
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out as StatusLine;
+}
+
+/** Validate + re-redact an event that arrived over HTTP (defense in depth). */
+export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
+  if (!ev || typeof ev !== 'object' || !EVENT_TYPES.has(ev.type)) return null;
+  const out: LabEvent = {
+    ts: Number.isFinite(ev.ts) ? ev.ts : Date.now(),
+    sid: short(ev.sid || 'session', 64),
+    aid: short(ev.aid || 'main', 64),
+    type: ev.type,
+  };
+  if (ev.tool) out.tool = short(ev.tool, 80);
+  if (ev.station && STATIONS.includes(ev.station)) out.station = ev.station;
+  if (ev.summary !== undefined) out.summary = short(ev.summary, 60);
+  if (ev.label) out.label = short(ev.label, 48);
+  if (ev.spawnLabel) out.spawnLabel = short(ev.spawnLabel, 48);
+  if (ev.spawnType) out.spawnType = short(ev.spawnType, 30);
+  if (ev.parentToolUseId) out.parentToolUseId = short(ev.parentToolUseId, 80);
+  if (typeof ev.talkTo === 'string') out.talkTo = short(ev.talkTo, 64);
+  if (['task', 'report', 'chat'].includes(ev.talkKind)) out.talkKind = ev.talkKind;
+  if (ev.agentType) out.agentType = short(ev.agentType, 30);
+  if (ev.phase) out.phase = short(ev.phase, 24);
+  if (ev.batch) out.batch = short(ev.batch, 24);
+  if (ev.cwd) out.cwd = short(ev.cwd, 40);
+  if (typeof ev.ok === 'boolean') out.ok = ev.ok;
+  if (PROMPT_SOURCES.includes(ev.source)) out.source = ev.source;
+  if (typeof ev.model === 'string' && /^[\w.:\-[\] ]{1,60}$/.test(ev.model)) out.model = ev.model;
+  if (typeof ev.branch === 'string') out.branch = short(ev.branch, 60);
+  if (ev.lines && typeof ev.lines === 'object') {
+    const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.min(1e6, Math.round(x)) : 0);
+    out.lines = { add: n(ev.lines.add), del: n(ev.lines.del) };
+  }
+  if (ev.sl && typeof ev.sl === 'object') out.sl = statuslineFields(ev.sl);
+  if (ev.toolUseId) out.toolUseId = short(ev.toolUseId, 80);
+  if (ev.tokens && typeof ev.tokens === 'object') {
+    const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.round(x) : undefined);
+    out.tokens = { ctx: n(ev.tokens.ctx), out: n(ev.tokens.out), outDelta: n(ev.tokens.outDelta) };
+  }
+  if (ev.type === 'repo') {
+    // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
+    const r = ev.repo;
+    if (!r || typeof r !== 'object' || typeof r.key !== 'string' || !/^[\w-]{1,64}$/.test(r.key) || !REPO_KINDS.includes(r.kind)) return null;
+    out.repo = { key: r.key, name: short(String(r.name || ''), 40), branch: short(String(r.branch || ''), 60), kind: r.kind };
+    if (ev.home === true) out.home = true;
+  }
+  if (ev.type === 'country') {
+    // { name (display name, ≤32), key (hashed project folder) }: never a path
+    if (typeof ev.key !== 'string' || !SAFE_KEY.test(ev.key)) return null;
+    out.key = ev.key;
+    out.name = short(String(ev.name || ''), 32);
+    delete out.cwd;
+  }
+  if (ev.type === 'xmsg') {
+    // a message between agents / sessions: ids + kind only, never the message
+    if (typeof ev.k !== 'string' || !/^[\w:.-]{1,80}$/.test(ev.k)) return null;
+    if (typeof ev.toSid !== 'string' || !SAFE_KEY.test(ev.toSid) || !XMSG_KINDS.includes(ev.kind)) return null;
+    out.k = ev.k; out.toSid = ev.toSid; out.kind = ev.kind;
+    out.toAid = typeof ev.toAid === 'string' && SAFE_KEY.test(ev.toAid) ? ev.toAid : 'main';
+    for (const f of ['summary', 'tool', 'station', 'cwd', 'label', 'talkTo', 'talkKind'] as const) delete out[f];
+  }
+  return out;
+}
+
+export { redact };

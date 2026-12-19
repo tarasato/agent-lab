@@ -1,0 +1,23 @@
+{
+  // Type check of the whole browser side (npx tsc --noEmit, npm run check:web): the page
+  // (web/src → public/*.js) and the modules it shares with the Node server (web/shared → lib/*.mjs).
+  // Emitting is done by web/tsconfig.shared.json + web/tsconfig.web.json (npm run build:web).
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": [],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    // the page imports the shared modules by URL (/lib/x.mjs); the source is web/shared/x.mts
+    "paths": { "/lib/*": ["./web/shared/*"] }
+  },
+  "include": ["web/src/**/*.ts", "web/shared/**/*.mts"]
+}

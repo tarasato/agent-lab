@@ -1,0 +1,335 @@
+// Shared reducer: the server and the browser apply the same events to the same model.
+// Pure ES module, no Node or DOM imports.
+
+import type { Agent, FeedEntry, LabEvent, LabState, Link, LinkEnd, LinkKind, RepoRow, Session, Snapshot } from './types.mjs';
+
+export const FEED_MAX = 300;
+export const AGENTS_MAX = 120;
+export const REPOS_MAX = 8; // repos remembered per session
+export const LINKS_MAX = 40;     // messages between agents / sessions remembered for the messenger
+export const LINK_KEEP_MS = 2 * 60 * 1000;
+export const LINK_KINDS: LinkKind[] = ['send', 'handback', 'xsession'];
+const DONE_KEEP_MS = 10 * 60 * 1000;
+
+export function createState(): LabState {
+  return { sessions: {}, feed: [], seq: 0, links: [] };
+}
+
+/** Drop links older than LINK_KEEP_MS (and keep at most LINKS_MAX). Returns state.links. */
+export function pruneLinks(state: LabState, now = Date.now()): Link[] {
+  if (!Array.isArray(state.links)) state.links = [];
+  const L = state.links.filter((l) => l && now - l.at <= LINK_KEEP_MS);
+  if (L.length > LINKS_MAX) L.splice(0, L.length - LINKS_MAX);
+  state.links = L;
+  return L;
+}
+
+const sameEnd = (x: LinkEnd, y: LinkEnd): boolean => x.sid === y.sid && x.aid === y.aid;
+
+/**
+ * Remember one message between agents (k = dedupe key). The same message seen from both ends
+ * (the sender's tool call, then the receiver's inbound record: k starts with 'in:') is kept once.
+ */
+export function addLink(state: LabState, link: Link): boolean {
+  const L = pruneLinks(state, link.at);
+  if (L.some((l) => l.k === link.k)) return false;
+  const inb = (k: string) => k.startsWith('in:');
+  if (L.some((l) => inb(l.k) !== inb(link.k) && sameEnd(l.from, link.from) && sameEnd(l.to, link.to) && Math.abs(l.at - link.at) < 15000)) return false;
+  L.push(link);
+  if (L.length > LINKS_MAX) L.splice(0, L.length - LINKS_MAX);
+  return true;
+}
+
+function newAgent(sid: string, aid: string, ts: number): Agent {
+  return {
+    id: aid, sid,
+    kind: aid === 'main' ? 'head' : 'researcher',
+    label: aid === 'main' ? '' : '',
+    agentType: '',
+    phase: '', batch: '', // workflow phase name + run (script-authored, never message text)
+    status: aid === 'main' ? 'idle' : 'working',
+    station: aid === 'main' ? 'coffee' : 'console',
+    summary: '',
+    tool: '',
+    since: ts,
+    startedAt: ts, endedAt: null, lastAt: ts,
+    tools: {}, toolTotal: 0,
+    tokens: { ctx: 0, out: 0 },
+    result: null, // { station, ok, at }
+    repo: '', // key of the repo it works in ('' = unknown)
+    waiting: false,
+  };
+}
+
+function session(state: LabState, sid: string, ts: number): Session {
+  let s = state.sessions[sid];
+  if (!s) {
+    s = state.sessions[sid] = { id: sid, label: '', startedAt: ts, lastAt: ts, ended: false, agents: {}, pendingLabels: [], spawns: {}, talk: null, mail: null, status: { model: '', branch: '', add: 0, del: 0 }, sl: null, repos: {}, homeRepo: '' };
+  }
+  return s;
+}
+
+function agent(s: Session, aid: string, ts: number): Agent {
+  let a = s.agents[aid];
+  if (!a) {
+    a = s.agents[aid] = newAgent(s.id, aid, ts);
+    prune(s, ts);
+  }
+  return a;
+}
+
+function prune(s: Session, ts: number): void {
+  const ids = Object.keys(s.agents).filter((k) => k !== 'main');
+  for (const k of ids) {
+    const a = s.agents[k];
+    if (a.status === 'done' && a.endedAt && ts - a.endedAt > DONE_KEEP_MS) delete s.agents[k];
+  }
+  const left = Object.values(s.agents).filter((a) => a.id !== 'main').sort((a, b) => a.lastAt - b.lastAt);
+  while (left.length > AGENTS_MAX) delete s.agents[left.shift()!.id];
+}
+
+/** Keep at most REPOS_MAX repos per session: the oldest `at` goes first (never the home repo). */
+function pruneRepos(s: Session): void {
+  const keys = Object.keys(s.repos);
+  if (keys.length <= REPOS_MAX) return;
+  const drop = keys.filter((k) => k !== s.homeRepo).sort((x, y) => s.repos[x].at - s.repos[y].at).slice(0, keys.length - REPOS_MAX);
+  for (const k of drop) {
+    delete s.repos[k];
+    for (const a of Object.values(s.agents)) if (a.repo === k) a.repo = '';
+  }
+}
+
+/**
+ * Repos of a session for display: home first, then the most recent; at most `max` (+ how many more).
+ * order 'first': home first, then in the order they were first seen — stable, for the world map
+ * (a repo touched again must not reshuffle the districts and rebuild the world).
+ */
+export function sessionRepos(s: Pick<Session, 'repos' | 'homeRepo'> | null | undefined, max = 4, order: 'recent' | 'first' = 'recent'): { list: RepoRow[]; more: number } {
+  if (!s || !s.repos) return { list: [], more: 0 };
+  const all: RepoRow[] = Object.entries(s.repos).map(([key, r]) => ({ key, ...r, home: key === s.homeRepo }));
+  const firstOf = (r: RepoRow) => (Number.isFinite(r.first) ? r.first : r.at);
+  if (order === 'first') all.sort((a, b) => (+b.home - +a.home) || (firstOf(a) - firstOf(b)) || (a.key < b.key ? -1 : 1));
+  else all.sort((a, b) => (+b.home - +a.home) || (b.at - a.at) || (a.key < b.key ? -1 : 1));
+  return { list: all.slice(0, max), more: Math.max(0, all.length - max) };
+}
+
+/** Find the agent a message is addressed to (id, id suffix or display label). */
+export function resolveAgent(s: Pick<Session, 'agents'>, ref: unknown): string | null {
+  if (!ref) return null;
+  const r = String(ref);
+  if (r === 'main') return 'main';
+  if (s.agents[r]) return r;
+  for (const a of Object.values(s.agents)) {
+    if (a.id === 'main') continue;
+    if (a.id.endsWith(r) || r.endsWith(a.id) || (a.label && a.label === r)) return a.id;
+  }
+  return null;
+}
+
+function dropPending(s: Session, label: string): void {
+  const k = s.pendingLabels.indexOf(label);
+  if (k >= 0) s.pendingLabels.splice(k, 1);
+}
+
+function setActivity(a: Agent, station: string, summary: string | undefined, tool: string | undefined, ts: number): void {
+  if (a.station !== station || a.summary !== summary) a.since = ts;
+  a.station = station;
+  a.summary = summary || '';
+  a.tool = tool || '';
+}
+
+/** Apply one event. Mutates and returns `state`. Returns feed entry via state.lastFeed. */
+export function applyEvent(state: LabState, ev: LabEvent | null | undefined): LabState {
+  if (!ev || !ev.type) return state;
+  const ts = ev.ts || Date.now();
+  // country / xmsg: no activity, so they never wake a sleeping session up (lastAt stays)
+  if (ev.type === 'country') {
+    const cs = state.sessions[ev.sid];
+    if (cs && ev.key) cs.country = { name: ev.name || '', key: ev.key };
+    state.lastFeed = null;
+    return state;
+  }
+  if (ev.type === 'xmsg') {
+    state.lastFeed = null;
+    if (!ev.k || !ev.toSid || !ev.kind || !LINK_KINDS.includes(ev.kind)) return state;
+    const from = { sid: ev.sid || 'session', aid: ev.aid || 'main' }, to = { sid: ev.toSid, aid: ev.toAid || 'main' };
+    const added = addLink(state, { k: ev.k, from, to, kind: ev.kind, at: ts });
+    const fses = state.sessions[from.sid];
+    // same session: the talk animation, but only for a message the tool call has not shown already
+    // (a duplicate of the SendMessage link keeps its talk), with the kinds talkInfo() gives
+    if (added && to.sid === from.sid && fses && fses.agents[from.aid]) {
+      const kind: 'report' | 'task' | 'chat' = ev.kind === 'handback' || (from.aid !== 'main' && to.aid === 'main') ? 'report' : from.aid === 'main' ? 'task' : 'chat';
+      fses.talk = { from: from.aid, to: to.aid, kind, at: ts };
+    }
+    return state;
+  }
+  const s = session(state, ev.sid || 'session', ts);
+  s.lastAt = Math.max(s.lastAt, ts);
+  if (ev.cwd && !s.label) s.label = ev.cwd;
+  const aid = ev.aid || 'main';
+  state.lastFeed = null;
+
+  if (!s.status) s.status = { model: '', branch: '', add: 0, del: 0 };
+  if (ev.type === 'statusline') {
+    if (ev.sl) s.sl = { ...ev.sl, at: ts };
+    return state;
+  }
+  if (ev.type === 'repo') {
+    const r = ev.repo;
+    if (!r || !r.key) return state;
+    if (!s.repos || typeof s.repos !== 'object') s.repos = {};
+    if (typeof s.homeRepo !== 'string') s.homeRepo = '';
+    const was = s.repos[r.key];
+    // `first` (first seen) orders the map's districts; `at` (last touched) the status rows + pruning
+    s.repos[r.key] = { name: r.name || '', branch: r.branch || '', kind: r.kind || 'repo', at: ts, first: was ? (Number.isFinite(was.first) ? was.first : was.at) : ts };
+    if (ev.home) s.homeRepo = r.key;
+    else agent(s, aid, ts).repo = r.key;
+    pruneRepos(s);
+    return state;
+  }
+  if (ev.type === 'usage') {
+    if (aid === 'main') { if (ev.model) s.status.model = ev.model; if (ev.branch) s.status.branch = ev.branch; }
+    const a = agent(s, aid, ts);
+    if (ev.tokens) {
+      if (Number.isFinite(ev.tokens.ctx)) a.tokens.ctx = ev.tokens.ctx as number;
+      if (Number.isFinite(ev.tokens.out)) a.tokens.out = ev.tokens.out as number;
+      if (Number.isFinite(ev.tokens.outDelta)) a.tokens.out += ev.tokens.outDelta as number;
+    }
+    return state;
+  }
+
+  const a = agent(s, aid, ts);
+  a.lastAt = Math.max(a.lastAt, ts);
+  if (aid !== 'main') {
+    if (ev.parentToolUseId) {
+      a.parentToolUseId = ev.parentToolUseId;
+      const sp = (s.spawns || {})[ev.parentToolUseId];
+      if (sp) { if (!a.label && !ev.label) { a.label = sp.label; dropPending(s, sp.label); } if (!a.agentType && sp.type) a.agentType = sp.type; }
+    }
+    if (ev.label && !a.label) { a.label = ev.label; dropPending(s, ev.label); }
+    if (ev.agentType && !a.agentType) a.agentType = ev.agentType;
+    if (ev.phase && !a.phase) a.phase = ev.phase;
+    if (ev.batch && !a.batch) a.batch = ev.batch;
+  }
+  if (aid !== 'main' && a.status === 'done' && ev.type !== 'agent_stop') {
+    // late events from a finished agent: ignore for animation
+  }
+
+  switch (ev.type) {
+    case 'session':
+      s.ended = false;
+      a.status = 'idle'; setActivity(a, 'coffee', '', '', ts);
+      break;
+    case 'prompt':
+      s.mail = { at: ts, source: ev.source || 'terminal' };
+      a.status = 'working'; a.waiting = false; setActivity(a, 'console', '', '', ts);
+      break;
+    case 'think':
+      if (a.status !== 'done') { a.status = 'working'; a.waiting = false; setActivity(a, 'console', '', '', ts); }
+      break;
+    case 'tool_start':
+      if (a.status === 'done') break;
+      a.status = 'working'; a.waiting = false;
+      setActivity(a, ev.station || 'console', ev.summary, ev.tool, ts);
+      a.toolAt = ts; // every tool call (since only moves when the activity changes)
+      if (ev.tool) { a.tools[ev.tool] = (a.tools[ev.tool] || 0) + 1; a.toolTotal++; }
+      if (ev.lines) { s.status.add += ev.lines.add || 0; s.status.del += ev.lines.del || 0; }
+      if (ev.talkKind) {
+        const to = resolveAgent(s, ev.talkTo);
+        s.talk = { from: aid, to: to || '', kind: ev.talkKind, at: ts };
+        if (to && to !== aid && ev.toolUseId) addLink(state, { k: ev.toolUseId, from: { sid: s.id, aid }, to: { sid: s.id, aid: to }, kind: ev.talkKind === 'report' ? 'handback' : 'send', at: ts });
+      }
+      if (ev.spawnLabel) {
+        s.pendingLabels.push(ev.spawnLabel); if (s.pendingLabels.length > 64) s.pendingLabels.shift();
+        if (ev.toolUseId) {
+          s.spawns = s.spawns || {};
+          s.spawns[ev.toolUseId] = { label: ev.spawnLabel, type: ev.spawnType || '' };
+          const keys = Object.keys(s.spawns); if (keys.length > 300) delete s.spawns[keys[0]];
+        }
+      }
+      break;
+    case 'tool_end':
+      a.waiting = false;
+      if (a.status === 'waiting') a.status = 'working';
+      if (typeof ev.ok === 'boolean' && ev.station) a.result = { station: ev.station, ok: ev.ok, at: ts };
+      break;
+    case 'wait':
+      if (a.status === 'done') break;
+      a.status = 'waiting'; a.waiting = true;
+      setActivity(a, 'waiting', ev.summary || a.summary, ev.tool || a.tool, ts);
+      break;
+    case 'agent_start':
+      a.status = 'working'; a.endedAt = null;
+      if (ev.label) {
+        a.label = ev.label;
+        dropPending(s, ev.label);
+      } else if (!a.label && s.pendingLabels.length) a.label = s.pendingLabels.shift()!;
+      if (ev.agentType) a.agentType = ev.agentType;
+      if (ev.phase && !a.phase) a.phase = ev.phase;
+      if (ev.batch && !a.batch) a.batch = ev.batch;
+      setActivity(a, 'console', '', '', ts);
+      break;
+    case 'agent_stop':
+      a.status = 'done'; a.waiting = false; a.endedAt = ts;
+      setActivity(a, 'console', '', '', ts);
+      break;
+    case 'stop':
+      a.status = 'idle'; a.waiting = false;
+      setActivity(a, 'coffee', '', '', ts);
+      break;
+    case 'compact':
+      a.status = 'working'; setActivity(a, 'recycle', ev.summary || '', '', ts);
+      break;
+    case 'session_end':
+      s.ended = true;
+      a.status = 'idle'; setActivity(a, 'coffee', '', '', ts);
+      for (const o of Object.values(s.agents)) if (o.id !== 'main' && o.status !== 'done') { o.status = 'done'; o.endedAt = ts; }
+      break;
+    default:
+      return state;
+  }
+
+  if (ev.type !== 'think') {
+    const entry: FeedEntry = {
+      n: ++state.seq, ts, sid: s.id, aid, label: a.kind === 'head' ? '' : a.label,
+      type: ev.type, station: ev.station || a.station, summary: ev.summary || '', tool: ev.tool || '', ok: ev.ok,
+    };
+    if (!(ev.type === 'tool_end' && ev.ok !== false)) { // keep feed readable: only failed ends
+      state.feed.push(entry);
+      if (state.feed.length > FEED_MAX) state.feed.splice(0, state.feed.length - FEED_MAX);
+      state.lastFeed = entry;
+    }
+  }
+  return state;
+}
+
+/** Most recently active session id (or null). */
+export function latestSession(state: LabState): string | null {
+  let best: Session | null = null;
+  for (const s of Object.values(state.sessions)) if (!best || s.lastAt > best.lastAt) best = s;
+  return best ? best.id : null;
+}
+
+/** JSON-safe copy for sending a snapshot. */
+export function snapshot(state: LabState): Snapshot {
+  return JSON.parse(JSON.stringify({ sessions: state.sessions, feed: state.feed, seq: state.seq, links: Array.isArray(state.links) ? state.links : [] }));
+}
+
+/**
+ * Unique display names for the researchers of one session.
+ * Agents without a label become "<fallback> 1", "<fallback> 2"... (stable, by start order);
+ * agents that share a name get " #2", " #3"... in start order.
+ */
+export function displayNames(session: Pick<Session, 'agents'> | null | undefined, fallback = 'researcher'): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!session) return out;
+  const list = Object.values(session.agents).filter((a) => a.id !== 'main').sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+  const seen: Record<string, number> = {};
+  let anon = 0;
+  for (const a of list) {
+    const base = a.label || `${fallback} ${++anon}`;
+    seen[base] = (seen[base] || 0) + 1;
+    out[a.id] = seen[base] > 1 ? `${base} #${seen[base]}` : base;
+  }
+  return out;
+}

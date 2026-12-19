@@ -17,10 +17,13 @@
     "dev:demo": "node scripts/dev.mjs --demo",
     "dev:swarm": "node scripts/dev.mjs --demo=swarm",
     "dev:rust": "node scripts/dev.mjs --rust",
+    "dev:web": "node scripts/web-build.mjs --watch",
     "hooks:dry-run": "node scripts/install-hooks.mjs --dry-run",
     "hooks:install": "node scripts/install-hooks.mjs --apply",
     "hooks:uninstall": "node scripts/install-hooks.mjs uninstall",
     "test": "node --test test/",
+    "build:web": "node scripts/web-build.mjs",
+    "check:web": "tsc",
     "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
     "test:rust": "cargo test --manifest-path rust/Cargo.toml",
     "parity": "node parity/gen-corpus.mjs && cargo test --manifest-path rust/Cargo.toml --features parity",
@@ -29,5 +32,6 @@
     "rs:build": "cargo build --release --manifest-path rust/Cargo.toml",
     "rs:test": "cargo fmt --manifest-path rust/Cargo.toml --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --features parity -- -D warnings && node parity/gen-corpus.mjs && cargo test --manifest-path rust/Cargo.toml --features parity"
   },
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=18" },
+  "devDependencies": { "typescript": "^7.1.2" }
 }
