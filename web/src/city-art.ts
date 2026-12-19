@@ -3,15 +3,16 @@
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
 import { valueNoise } from '/lib/world.mjs';
-import { spotAt, YARD, CORE_ROWS, CORE_COLS, REPO_ROW, CORE_H, staticSize, STATIC_MAX } from '/lib/city.mjs';
+import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint } from '/lib/city.mjs';
 import * as A from './art.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
-import type { City, Building, Rect, Point, Cam, House } from '/lib/city.mjs';
+import type { City, Building, Rect, Point, Cam, House, Amenity, Road } from '/lib/city.mjs';
 import type { Flag, Terrain } from '/lib/world.mjs';
 
 export const CPAL = {
   void: '#04050d', rock: '#1a1430', rockD: '#110d22', rockL: '#2a2148', rim: '#3ef0ff',
-  road: '#20253f', roadD: '#1a1f36', roadL: '#2a3050', lot: '#171c33', yard: '#262d4c', yardL: '#2f375a',
+  road: '#39416a', roadD: '#1b2036', roadL: '#4a5486', lot: '#171c33', lotEdge: '#10142a', yard: '#262d4c', yardL: '#2f375a',
+  ground: '#171d2e', groundD: '#131827', groundL: '#1e2539', moss: '#1a302c', mossL: '#213b35',
   cyan: '#3ef0ff', magenta: '#ff4fd8', lime: '#7dff6a', amber: '#ffc247', red: '#ff5468', violet: '#9b7bff', white: '#eef2ff',
   stone: '#3a4270', stoneD: '#2b3158', stoneL: '#4d5893', glass: '#0b1430', warm: '#ffb347', dark: '#0b0f1c', wood: '#6b4630', woodD: '#4a2f1f',
 };
@@ -54,9 +55,11 @@ function wall(x: number, y: number, w: number, h: number, c: Color) { r(x, y, w,
 const newCanvas = (w: number, h: number): HTMLCanvasElement | OffscreenCanvas => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
 
 /**
- * Everything that never moves: city wall, roads, lots, building bodies (transparent around the city). One offscreen
- * canvas per country, at most `max` px a side: a bigger city is drawn scaled down (staticSize) and
- * the caller stretches it back to city.w × city.h.
+ * Everything that never moves: fields and the landing pad outside the walls, the city wall (water
+ * gates where the river passes), open ground, lots (each with its own outline), the river, roads,
+ * bridges, roundabouts, building bodies, amenities, repo workshops, the plaza, quarters and parks
+ * (transparent around the city). One offscreen canvas per country, at most `max` px a side: a
+ * bigger city is drawn scaled down (staticSize) and the caller stretches it back to city.w × city.h.
  */
 export function buildCityStatic(city: City, max = STATIC_MAX) {
   const sz = staticSize(city.w, city.h, max);
@@ -65,44 +68,86 @@ export function buildCityStatic(city: City, max = STATIC_MAX) {
   ctx = cv.getContext('2d') as Ctx2D;
   if (sz.s < 1) ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
   const L = city.land;
-  // no backdrop: the country's land (drawTerrain) shows around the city. The city wall: a stone
-  // rampart with corner towers and crystal lamps, open at the harbour gate on the south side.
-  r(L.x - 2, L.y - 2, L.w + 4, L.h + 4, CPAL.road);
+  const S = city.seed || 0;
+  // fields outside the walls (the margin band is always land) and the landing pad north of the wall
+  for (const f of city.fields || []) drawField(f, S);
+  if (city.pad) drawPadBase(city.pad);
+  // open ground: dark flagstones with moss and garden patches (the roads are drawn over it)
+  r(L.x - 2, L.y - 2, L.w + 4, L.h + 4, CPAL.ground);
+  for (let y = L.y; y < L.y + L.h; y += 4) for (let x = L.x + ((y / 4) % 2) * 3; x < L.x + L.w; x += 6) {
+    const n = valueNoise(S ^ 0x6a55, x / 60, y / 60);
+    const k = rnd(x, y);
+    if (n > 0.62 && k < 0.7) r(x, y, 4, 3, k < 0.35 ? CPAL.moss : CPAL.mossL);
+    else if (k < 0.3) r(x, y, 4, 2, k < 0.15 ? CPAL.groundD : CPAL.groundL);
+  }
+  // the city wall: a stone rampart with corner towers and crystal lamps, open at the harbour gate
+  // on the south side and at the water gates where the river passes
   const wallC = '#4a4f78', wallD = '#2c3052', gate = city.harbour ? city.harbour.x : -1e9;
+  const rv = city.river;
+  const waterS = rv ? rv.mouthS.x : -1e9, waterW = rv ? rv.pts[Math.min(rv.pts.length - 1, Math.ceil(L.x / 8))].y : -1e9;
   for (let x = L.x - 5; x < L.x + L.w + 5; x += 1) {
     const merlon = ((x - L.x) >> 2) % 2 === 0;
     r(x, L.y - 6, 1, merlon ? 4 : 3, wallC); r(x, L.y - 2, 1, 1, wallD);
-    if (Math.abs(x - gate) > 16) { r(x, L.y + L.h + 2, 1, merlon ? 4 : 3, wallC); r(x, L.y + L.h + 5, 1, 1, wallD); }
+    if (Math.abs(x - gate) > 16 && Math.abs(x - waterS) > 9) { r(x, L.y + L.h + 2, 1, merlon ? 4 : 3, wallC); r(x, L.y + L.h + 5, 1, 1, wallD); }
   }
   for (let y = L.y - 5; y < L.y + L.h + 5; y += 1) {
     const merlon = ((y - L.y) >> 2) % 2 === 0;
-    r(L.x - 6, y, merlon ? 4 : 3, 1, wallC); r(L.x + L.w + 2 + (merlon ? 0 : 1), y, merlon ? 4 : 3, 1, wallC);
+    if (Math.abs(y - waterW) > 9) r(L.x - 6, y, merlon ? 4 : 3, 1, wallC);
+    r(L.x + L.w + 2 + (merlon ? 0 : 1), y, merlon ? 4 : 3, 1, wallC);
   }
   for (const [tx, ty] of [[L.x - 8, L.y - 8], [L.x + L.w, L.y - 8], [L.x - 8, L.y + L.h], [L.x + L.w, L.y + L.h]]) {
     r(tx, ty, 8, 8, wallC); r(tx + 1, ty + 1, 6, 6, '#5a6090'); r(tx + 3, ty + 3, 2, 2, (tx + ty) % 3 ? CPAL.cyan : CPAL.violet);
   }
-  for (let x = L.x + 40; x < L.x + L.w - 20; x += 96) { px(x, L.y - 7, CPAL.cyan); if (Math.abs(x - gate) > 16) px(x, L.y + L.h + 6, CPAL.cyan); }
-  // cobbles everywhere on the land
-  for (let y = L.y; y < L.y + L.h; y += 4) for (let x = L.x + ((y / 4) % 2) * 3; x < L.x + L.w; x += 6) {
-    if (rnd(x, y) < 0.45) r(x, y, 4, 2, rnd(y, x) < 0.5 ? CPAL.roadD : CPAL.roadL);
+  for (let x = L.x + 40; x < L.x + L.w - 20; x += 96) { px(x, L.y - 7, CPAL.cyan); if (Math.abs(x - gate) > 16 && Math.abs(x - waterS) > 12) px(x, L.y + L.h + 6, CPAL.cyan); }
+  // lots: each with its own outline (front yard clipped to it)
+  const lotOf = new Map((city.lots || []).map((l) => [l.id, l.pts]));
+  const lotFill = (id: string, b: Rect, yardTop: number) => {
+    const pts = lotOf.get(id);
+    ctx.save();
+    if (pts) { polyPath(pts); ctx.fillStyle = CPAL.lotEdge; ctx.fill(); ctx.clip(); }
+    r(b.x - 8, b.y - 8, b.w + 16, yardTop - b.y + 8, CPAL.lot);
+    r(b.x - 8, yardTop, b.w + 16, b.y + b.h - yardTop + 8, CPAL.yard);
+    for (let x = b.x; x < b.x + b.w; x += 8) r(x, yardTop, 1, b.y + b.h - yardTop, CPAL.yardL);
+    for (let y = yardTop; y < b.y + b.h; y += 8) r(b.x - 8, y, b.w + 16, 1, CPAL.yardL);
+    ctx.restore();
+    if (pts) { polyPath(pts); ctx.strokeStyle = hexA(CPAL.violet, 0.35); ctx.lineWidth = 1; ctx.stroke(); }
+  };
+  for (const b of city.buildings) lotFill(b.id, b, b.y + b.h - YARD);
+  for (const a of city.amenities || []) if (a.id !== 'power') lotFill(a.id, a, a.id === 'garden' ? a.y : a.body.y + a.body.h);
+  for (const b of city.repoBlocks || []) lotFill(b.id, b, b.y + b.h - YARD);
+  // parks on spare land
+  for (const pk of city.parks || []) drawPark(pk);
+  // the river: banks, water, a few ripples
+  if (rv) drawRiverStatic(rv.pts, rv.w);
+  // roads: kerb, paving, cobbles, a dim rune line down the middle (the pulses are dynamic)
+  for (const rd of city.roads || []) strokePoly(rd.pts, rd.w + 2, CPAL.roadD);
+  for (const rd of city.roads || []) strokePoly(rd.pts, rd.w, CPAL.road);
+  for (const rd of city.roads || []) {
+    for (let d = 0; d < rd.len; d += 5) {
+      const p = roadPoint(rd, d), k = rnd(Math.round(p.x), Math.round(p.y));
+      const off = (k - 0.5) * (rd.w - 4), nx = -Math.sin(p.ang), ny = Math.cos(p.ang);
+      r(p.x + nx * off - 1, p.y + ny * off, 3, 1, k < 0.5 ? CPAL.roadL : CPAL.roadD);
+    }
+    ctx.setLineDash([4, 4]); strokePoly(rd.pts, 1, hexA(CPAL.cyan, 0.2)); ctx.setLineDash([]);
   }
-  // district lots + yards
+  // bridges over the river (stone deck + crystal-lit parapets)
+  for (const br of city.bridges || []) drawBridge(br.x, br.y, br.ang, rv ? rv.w : 10);
+  // roundabouts: a paved ring around a crystal fountain
+  for (const rb of city.roundabouts || []) {
+    ellipse(rb.x, rb.y, rb.r + 2, rb.r + 2, CPAL.roadD); ellipse(rb.x, rb.y, rb.r, rb.r, CPAL.road);
+    ellipse(rb.x, rb.y, 6, 6, '#3a4270'); ellipse(rb.x, rb.y, 4, 4, '#1d5f8a'); r(rb.x - 1, rb.y - 7, 2, 6, '#9fe8ff'); px(rb.x, rb.y - 8, CPAL.white);
+  }
+  // district buildings
   for (const b of city.buildings) {
-    r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
-    r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
-    for (let x = b.x; x < b.x + b.w; x += 8) r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
-    for (let y = b.y + b.h - YARD; y < b.y + b.h; y += 8) r(b.x, y, b.w, 1, CPAL.yardL);
-    r(b.x, b.y + b.h - 1, b.w, 1, shade(CPAL.yard, 0.6));
     const fn = BUILDINGS[b.id];
     if (fn) fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
     const add = BLEND[b.id];
     if (add) add(b.body.x, b.body.y, b.body.w, b.body.h, b);
   }
-  for (const b of city.repoBlocks || []) drawRepoBlock(b);
+  for (const a of city.amenities || []) if (a.id !== 'power') drawAmenity(a);
+  for (const b of city.repoBlocks || []) drawRepoBlock(b, true);
   drawPlaza(city);
-  // rune line down the middle of the roads (dim; pulses are dynamic)
-  for (const y of roadRows(city)) for (let x = L.x + 4; x < L.x + L.w - 4; x += 8) r(x, y, 4, 1, hexA(CPAL.cyan, 0.18));
-  for (const x of roadCols()) for (let y = L.y + 4; y < roadBottom(city); y += 8) r(x, y, 1, 4, hexA(CPAL.cyan, 0.18));
+  for (const a of city.amenities || []) if (a.id === 'power') drawAmenity(a); // stands on the plaza
   // quarters: ground and street stripes (houses are drawn per frame: residents come and go)
   for (const q of city.quarters) {
     r(q.x, q.y, q.w, q.h, '#1b1f38');
@@ -112,28 +157,127 @@ export function buildCityStatic(city: City, max = STATIC_MAX) {
       r(q.x, s.y, 3, s.rows * 48, hexA(s.color, 0.7)); // phase colour along the street start
     }
   }
-  // parks on spare land: glowing trees and crystal lamps
-  for (const pk of city.parks || []) {
-    r(pk.x + 4, pk.y + 4, pk.w - 8, pk.h - 8, '#132238');
-    for (let i = 0; i < (pk.w * pk.h) / 40; i++) px(pk.x + 4 + Math.floor(rnd(i, pk.x) * (pk.w - 8)), pk.y + 4 + Math.floor(rnd(i, pk.y + 1) * (pk.h - 8)), rnd(i, 5) < 0.5 ? '#1b3350' : '#0f1b2e');
-    for (let ty = pk.y + 26; ty < pk.y + pk.h - 4; ty += 30) for (let tx = pk.x + 14; tx < pk.x + pk.w - 10; tx += 30) {
-      const jx = tx + Math.floor(rnd(tx, ty) * 10) - 5, jy = ty + Math.floor(rnd(ty, tx) * 8) - 4;
-      if (rnd(jx, jy) < 0.25) { r(jx - 1, jy - 10, 3, 10, '#55608a'); r(jx - 2, jy - 14, 5, 4, rnd(jx, 1) < 0.5 ? CPAL.cyan : CPAL.violet); continue; }
-      const c = ['#2f7a6a', '#5a3e8a', '#2a5a8a'][Math.floor(rnd(jx, jy + 3) * 3)];
-      r(jx - 1, jy - 6, 2, 6, CPAL.woodD); ellipse(jx, jy - 11, 7, 6, c); ellipse(jx - 2, jy - 13, 3, 2, shade(c, 1.4)); r(jx - 4, jy, 9, 1, 'rgba(0,0,0,0.35)');
-    }
-  }
   ctx = prev;
   return cv;
 }
 
-/** What the road helpers read of a city. */
-type RoadCity = Pick<City, 'land'> & { repoBlocks?: City['repoBlocks'] };
-const repoRows = (city: RoadCity) => Math.ceil(((city && city.repoBlocks) || []).length / CORE_COLS);
-export const roadRows = (city: RoadCity) => { const out: number[] = []; for (let k = 0; k <= CORE_ROWS + repoRows(city); k++) out.push(city.land.y + 11 + k * 120); return out; };
-const roadBottom = (city: RoadCity) => city.land.y + CORE_H + repoRows(city) * REPO_ROW;
-export const roadCols = () => { const out: number[] = []; for (let k = 0; k <= 4; k++) out.push(32 + 11 + k * 136); return out; };
+function polyPath(pts: Point[]) {
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+}
+function strokePoly(pts: Point[], w: number, c: Color) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
 
+/** A park: dark lawn, glowing trees and crystal lamps. */
+function drawPark(pk: Rect) {
+  r(pk.x + 4, pk.y + 4, pk.w - 8, pk.h - 8, '#132238');
+  for (let i = 0; i < (pk.w * pk.h) / 40; i++) px(pk.x + 4 + Math.floor(rnd(i, pk.x) * (pk.w - 8)), pk.y + 4 + Math.floor(rnd(i, pk.y + 1) * (pk.h - 8)), rnd(i, 5) < 0.5 ? '#1b3350' : '#0f1b2e');
+  for (let ty = pk.y + 26; ty < pk.y + pk.h - 4; ty += 30) for (let tx = pk.x + 14; tx < pk.x + pk.w - 10; tx += 30) {
+    const jx = tx + Math.floor(rnd(tx, ty) * 10) - 5, jy = ty + Math.floor(rnd(ty, tx) * 8) - 4;
+    if (rnd(jx, jy) < 0.25) { r(jx - 1, jy - 10, 3, 10, '#55608a'); r(jx - 2, jy - 14, 5, 4, rnd(jx, 1) < 0.5 ? CPAL.cyan : CPAL.violet); continue; }
+    tree(jx, jy, ['#2f7a6a', '#5a3e8a', '#2a5a8a'][Math.floor(rnd(jx, jy + 3) * 3)]);
+  }
+}
+function tree(x: number, y: number, c: Color) {
+  r(x - 1, y - 6, 2, 6, CPAL.woodD); ellipse(x, y - 11, 7, 6, c); ellipse(x - 2, y - 13, 3, 2, shade(c, 1.4)); r(x - 4, y, 9, 1, 'rgba(0,0,0,0.35)');
+}
+
+/** A field outside the walls: crop rows (wheat, mana-moss or glowing rune-lettuce) in a fence. */
+function drawField(f: Rect, seed: number, kindOf: number | null = null) {
+  const kind = kindOf ?? Math.floor(rnd(Math.round(f.x) ^ seed, Math.round(f.y)) * 3);
+  const base = ['#3d4a22', '#24404a', '#3a2c4c'][kind], row = ['#a89a4a', '#3fa58a', '#9b7bff'][kind];
+  r(f.x, f.y, f.w, f.h, base);
+  const vertical = f.h > f.w;
+  if (vertical) for (let x = f.x + 2; x < f.x + f.w - 1; x += 3) r(x, f.y + 1, 1, f.h - 2, row);
+  else for (let y = f.y + 2; y < f.y + f.h - 1; y += 3) r(f.x + 1, y, f.w - 2, 1, row);
+  if (kind === 2) for (let i = 0; i < 3; i++) px(f.x + 2 + Math.floor(rnd(i, f.x) * (f.w - 4)), f.y + 2 + Math.floor(rnd(f.y, i) * (f.h - 4)), CPAL.cyan);
+  ctx.strokeStyle = 'rgba(107,70,48,0.9)'; ctx.lineWidth = 1; ctx.strokeRect(Math.round(f.x) + 0.5, Math.round(f.y) + 0.5, Math.round(f.w) - 1, Math.round(f.h) - 1);
+}
+
+/** A field (guide icon): kind 0 wheat, 1 mana-moss, 2 rune-lettuce. */
+export const drawFieldIcon = (f: Rect, kind: number) => drawField(f, 0, kind);
+/** The landing pad (guide icon). */
+export const drawPadIcon = (p: Rect) => drawPadBase(p);
+
+/** The landing pad north of the wall (static part; its lights are drawPadFx). */
+function drawPadBase(p: Rect) {
+  const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+  ellipse(cx, cy, p.w / 2, p.h / 2, '#2a3050'); ellipse(cx, cy, p.w / 2 - 3, p.h / 2 - 2, '#3a4270');
+  ctx.strokeStyle = hexA(CPAL.amber, 0.7); ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(cx, cy, p.w / 2 - 7, p.h / 2 - 4, 0, 0, Math.PI * 2); ctx.stroke();
+  r(cx - 6, cy - 1, 12, 2, CPAL.white); r(cx - 1, cy - 4, 2, 8, CPAL.white); // the landing mark
+}
+
+/** River banks and water (static). */
+function drawRiverStatic(pts: Point[], w: number) {
+  strokePoly(pts, w + 6, '#3b3a2a');
+  strokePoly(pts, w + 3, '#2a4a5a');
+  strokePoly(pts, w, '#17507a');
+  strokePoly(pts, Math.max(2, w - 6), '#1d6496');
+  for (let i = 4; i < pts.length - 1; i += 5) { const p = pts[i]; r(p.x - 2, p.y - 1, 3, 1, hexA(SEA.foam, 0.35)); }
+}
+
+/** A bridge across the river at (x, y), the road running at angle `ang`. */
+function drawBridge(x: number, y: number, ang: number, rw: number) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+  const len = rw + 12, w = 12;
+  ctx.fillStyle = '#5a6090'; ctx.fillRect(-len / 2, -w / 2 - 2, len, w + 4);
+  ctx.fillStyle = '#3a4270'; ctx.fillRect(-len / 2, -w / 2, len, w);
+  for (let i = -len / 2 + 2; i < len / 2; i += 3) { ctx.fillStyle = '#4d5893'; ctx.fillRect(i, -w / 2, 1, w); }
+  ctx.fillStyle = '#8a92c0'; ctx.fillRect(-len / 2, -w / 2 - 2, len, 1); ctx.fillRect(-len / 2, w / 2 + 1, len, 1);
+  ctx.fillStyle = CPAL.cyan; ctx.fillRect(-len / 2, -w / 2 - 3, 1, 2); ctx.fillRect(len / 2 - 1, -w / 2 - 3, 1, 2); ctx.fillRect(-len / 2, w / 2 + 1, 1, 2); ctx.fillRect(len / 2 - 1, w / 2 + 1, 1, 2);
+  ctx.restore();
+}
+
+/** Static art of the amenities (market, temple, garden, power plant). */
+export function drawAmenity(a: Amenity) {
+  const { x, y, w } = a, b = a.body;
+  if (a.id === 'temple') {
+    // a mage temple: a stepped plinth, columns, a tall spire with a floating crystal
+    wall(b.x + 6, b.y + 34, b.w - 12, b.h - 34, '#3a3560');
+    for (let i = 0; i < 4; i++) r(b.x + 10 + i * ((b.w - 24) / 3), b.y + 36, 4, b.h - 40, '#6a66a0');
+    for (let i = 0; i < 3; i++) r(b.x + 4 - i, b.y + b.h - 3 + i, b.w - 8 + 2 * i, 1, '#6a66a0');
+    for (let i = 0; i < 12; i++) r(b.x + 6 + i * 2, b.y + 22 + i, b.w - 12 - i * 4, 1, i % 3 ? '#5a3e8a' : '#7a5eb0');
+    wall(x + w / 2 - 5, b.y + 4, 10, 20, '#4d4890');
+    for (let i = 0; i < 5; i++) r(x + w / 2 - 5 + i, b.y + 4 - i, 10 - 2 * i, 1, CPAL.violet);
+    r(x + w / 2 - 3, b.y + b.h - 14, 6, 14, '#120c24');
+  } else if (a.id === 'market') {
+    // market stalls under striped awnings round an open square
+    const n = 3, sw = (b.w - 8) / n;
+    for (let i = 0; i < n; i++) {
+      const sx = b.x + 4 + i * sw, c = [CPAL.magenta, CPAL.amber, CPAL.cyan][i % 3];
+      r(sx + 1, b.y + 18, sw - 2, b.h - 18, '#3a2a2a');
+      for (let k = 0; k < sw - 2; k += 4) r(sx + 1 + k, b.y + 10, 2, 8, k % 8 ? CPAL.white : c);
+      r(sx, b.y + 9, sw, 1, shade(c, 0.6));
+      r(sx + 3, b.y + 26, sw - 6, 4, ['#c9a26b', '#7dff6a', '#ff9f80'][i % 3]); // goods on the counter
+      r(sx + 3, b.y + 30, sw - 6, 2, CPAL.woodD);
+    }
+    r(x + 6, b.y + b.h + 4, w - 12, 24, '#262d4c'); // the square
+    for (let k = x + 8; k < x + w - 8; k += 6) r(k, b.y + b.h + 4 + ((k / 6) % 2) * 3, 4, 2, '#2f375a');
+  } else if (a.id === 'garden') {
+    // a walled garden: hedges, flower beds, trees, a pond with a crystal lily (only the pond blocks)
+    r(x + 4, y + 4, w - 8, a.h - 8, '#14301f');
+    for (let k = x + 8; k < x + w - 8; k += 4) { r(k, y + 6, 2, 2, ['#ff9bea', '#ffe066', '#9fe8ff'][Math.floor(rnd(k, y) * 3)]); r(k, y + a.h - 10, 2, 2, ['#ff9bea', '#ffe066', '#9fe8ff'][Math.floor(rnd(y, k) * 3)]); }
+    ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2 + 2, b.h / 2 + 2, '#2c3a4a'); ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, '#1d6496');
+    px(b.x + b.w / 2, b.y + b.h / 2 - 2, CPAL.magenta);
+    tree(x + 14, y + 30, '#2f7a6a'); tree(x + w - 14, y + 30, '#5a3e8a'); tree(x + 16, y + 74, '#2a5a8a'); tree(x + w - 16, y + 74, '#2f7a6a');
+    r(x + w / 2 - 1, y + 44, 2, a.h - 48, '#3a4a3a'); // the path to the gate
+  } else if (a.id === 'power') {
+    // a power plant: a mana reactor dome between a solar crystal array and a cooling stack
+    const by = b.y + b.h;
+    r(x, by - 18, w, 18, '#2a3050'); r(x, by - 18, w, 1, '#4d5893');
+    for (let i = 0; i < 4; i++) { r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 10, '#1d3f6a'); r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 1, '#9fe8ff'); }
+    ellipse(x + w - 22, by - 18, 12, 10, '#3a4270'); ellipse(x + w - 22, by - 20, 9, 7, '#4d5893');
+    wall(x + w - 8, by - 40, 6, 24, '#3a3f60'); r(x + w - 9, by - 41, 8, 2, '#5a6090');
+  }
+}
+
+/** What the road helpers read of a city. */
+type RoadCity = Pick<City, 'land'> & { roads?: Road[] };
 export function drawHouse(h: Pick<House, 'x' | 'y' | 'color'>) {
   const { x, y, color } = h;
   r(x, y + 12, 20, 20, '#2a2c48'); r(x, y + 12, 2, 20, '#232540'); r(x + 18, y + 12, 2, 20, '#232540'); r(x, y + 31, 20, 1, '#141628');
@@ -568,25 +712,27 @@ export function drawHoloDesk(x: number, y: number, t: number) {
   for (let i = 0; i < 2; i++) r(x - 4, y - 12 + i * 3, 3 + ((Math.floor(t * 4) + i * 3) % 6), 1, '#e8ffff');
 }
 
-/** Rune pulses travelling along the main roads (cheap: a few pixels). */
+/** Rune pulses travelling along the roads (cheap: a few pixels). */
 export function drawRoadPulses(city: RoadCity, t: number) {
-  const rows = roadRows(city);
-  rows.forEach((y, i) => { const x = city.land.x + ((t * 60 + i * 97) % city.land.w); r(x, y, 6, 1, CPAL.cyan); glow(x + 3, y, 6, CPAL.cyan, 0.25); });
+  const roads = city.roads || [];
+  roads.forEach((rd, i) => { if (i % 2) return; const p = roadPoint(rd, t * 60 + i * 97); r(p.x - 2, p.y, 5, 1, CPAL.cyan); glow(p.x, p.y, 6, CPAL.cyan, 0.25); });
 }
 
 /**
  * Ley-line pulses (ambience hum): more and faster with more working agents, each in the colour of
- * an active workflow phase (cyan when there are none). hum = ambience().hum or null.
+ * an active workflow phase (cyan when there are none), running along the city's roads.
+ * hum = ambience().hum or null.
  */
 export function drawLeyPulses(city: RoadCity, t: number, hum: HumInfo | null | undefined) {
   if (!hum || !hum.pulses) { drawRoadPulses(city, t * 0.5); return; }
-  const rows = roadRows(city), cols = roadCols();
-  const L = city.land, bottom = roadBottom(city);
+  const roads = city.roads || [];
+  if (!roads.length) return;
   for (let i = 0; i < hum.pulses; i++) {
     const c = hum.colors[i % hum.colors.length] || CPAL.cyan;
     const sp = 40 + hum.speed * 50;
-    if (i % 3 === 2) { const x = cols[i % cols.length]; const y = L.y + ((t * sp + i * 131) % (bottom - L.y)); r(x - 1, y, 3, 6, c); glow(x, y + 3, 7, c, 0.3); }
-    else { const y = rows[i % rows.length]; const x = L.x + ((t * sp + i * 173) % L.w); r(x, y - 1, 7, 3, c); glow(x + 3, y, 7, c, 0.3); }
+    const rd = roads[(i * 7) % roads.length];
+    const p = roadPoint(rd, t * sp + i * 173);
+    r(p.x - 3, p.y - 1, 7, 3, c); glow(p.x, p.y, 7, c, 0.3);
   }
 }
 
@@ -740,11 +886,13 @@ export function repoColor(key: unknown) {
 export type RepoBlockArt = Rect & { repo: string; body: Rect };
 
 /** A repo district: a guild workshop with a banner in the repo's colour and a holo signboard. */
-export function drawRepoBlock(b: RepoBlockArt) {
+export function drawRepoBlock(b: RepoBlockArt, lotDrawn = false) {
   const c = repoColor(b.repo);
-  r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
-  r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
-  for (let x = b.x; x < b.x + b.w; x += 8) r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
+  if (!lotDrawn) {
+    r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
+    r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
+    for (let x = b.x; x < b.x + b.w; x += 8) r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
+  }
   const { x, y, w, h } = b.body;
   wall(x + 4, y + 24, w - 8, h - 24, '#2c3354');
   roof(x + 2, y + 12, w - 4, 12, shade(c, 0.55));
@@ -767,6 +915,13 @@ function drawPlaza(city: City) {
   r(p.x, p.y, p.w, p.h, '#232a48');
   for (let y = p.y + 2; y < p.y + p.h - 2; y += 8) for (let x = p.x + ((y / 8) % 2) * 6; x < p.x + p.w; x += 12) r(x, y, 10, 6, rnd(x, y) < 0.5 ? '#2a3254' : '#262d4c');
   r(p.x, p.y, p.w, 1, hexA(CPAL.violet, 0.35));
+  // the river runs under the plaza: a wide stone bridge with parapets and crystal lamps
+  const rv = city.river;
+  if (rv) {
+    const rx = rv.mouthS.x, hw = rv.w / 2 + 4;
+    r(rx - hw + 2, p.y + 2, 2 * hw - 4, p.h - 4, '#2a3254');
+    for (const sx of [rx - hw, rx + hw - 2]) { r(sx, p.y, 2, p.h, '#8a92c0'); r(sx, p.y, 2, 1, CPAL.cyan); r(sx, p.y + p.h - 1, 2, 1, CPAL.cyan); }
+  }
   const hb = city.harbour;
   r(hb.x - 14, hb.y - 2, 28, 6, CPAL.wood); r(hb.x - 14, hb.y + 4, 28, 2, CPAL.woodD);
   for (const dx of [-12, 10]) r(hb.x + dx, hb.y + 4, 2, 8, CPAL.woodD);
@@ -780,8 +935,19 @@ function drawPlaza(city: City) {
  */
 /** A landmark (or a guide stand-in: only id, size and base are read). */
 export interface LandmarkArt { id: string; w: number; h?: number; base: Point }
+/** This machine as the datacenter shows it (app.ts rackInfo): only numbers the btop sample has. */
+export interface SysView {
+  on?: boolean; cpu?: number; hist?: number[];
+  cores?: number[];
+  /** memory / swap use 0..1 (null = unknown) */
+  mem?: number | null; swap?: number | null;
+  /** disk read + write and net rx + tx, 0..1 of a busy level (log scale) */
+  disk?: number; net?: number; up?: number; down?: number;
+  /** first GPU: busy 0..100 and VRAM use 0..1, or null when the machine reports no GPU */
+  gpu?: { busy: number | null; vram: number | null } | null;
+}
 export interface LandmarkInfo {
-  sys?: { on?: boolean; cpu?: number; hist?: number[] } | null;
+  sys?: SysView | null;
   conn?: 'ok' | 'warn' | 'bad' | string;
   alarm?: string;
   flag?: Flag | null;
@@ -791,27 +957,7 @@ export function drawLandmark(m: LandmarkArt, t: number, info: LandmarkInfo = {})
   const { x: cx, y: by } = m.base;
   r(cx - m.w / 2 - 1, by - 1, m.w + 2, 3, 'rgba(0,0,0,0.35)');
   if (m.id === 'rack') {
-    const x = cx - 9, y = by - 46;
-    wall(x, y, 18, 46, '#262c4c');
-    for (let i = 0; i < 4; i++) r(x + 3 - i, y - 4 + i, 12 + 2 * i, 1, i % 2 ? CPAL.violet : '#4d58a8'); // arcane cap
-    const sys: NonNullable<LandmarkInfo['sys']> = info.sys || {};
-    const cpu = sys.on ? Math.max(0, Math.min(100, sys.cpu || 0)) : 0;
-    const lit = Math.round((cpu / 100) * 8);
-    for (let j = 0; j < 8; j++) {
-      const ly = y + 38 - j * 4;
-      r(x + 3, ly, 12, 3, '#141836');
-      const on = sys.on && j < lit;
-      const c = j >= 6 ? CPAL.red : j >= 4 ? CPAL.amber : CPAL.lime;
-      for (let i = 0; i < 3; i++) px(x + 5 + i * 3, ly + 1, on && (Math.floor(t * 6 + i + j) % 5) ? c : '#2a3050');
-    }
-    // beacon on top: the live connection to this server (ok = slow cyan blink, rebuilding = amber,
-    // lost = fast red blink); a dim stub when the machine monitor sends no samples
-    const conn = info.conn || 'ok';
-    const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
-    const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
-    r(cx - 1, y - 7, 3, 2, '#3a4270');
-    px(cx, y - 8, blink ? bc : sys.on || conn !== 'ok' ? '#1a3a4a' : '#4a2a30');
-    if (blink) glow(cx, y - 8, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
+    drawDatacenter(cx, by, t, info.sys || {}, info.conn || 'ok');
   } else if (m.id === 'board') {
     const x = cx - 20, y = by - 34;
     r(x + 3, y + 16, 2, 18, CPAL.woodD); r(x + 35, y + 16, 2, 18, CPAL.woodD);
@@ -836,6 +982,171 @@ export function drawLandmark(m: LandmarkArt, t: number, info: LandmarkInfo = {})
     drawFlag(x + 2, y + 2, 22, 14, info.flag, t);
   }
   if (info.sleeping && m.id === 'flag') { ctx.globalAlpha = 0.5; r(cx + 2, by - 46, 22, 14, CPAL.void); ctx.globalAlpha = 1; }
+}
+
+/**
+ * The datacenter on the plaza (tap = the btop view): every metric of this machine is its own
+ * building part, big enough to read from the street. Left to right: the CPU hall (one rack column
+ * per core, LEDs climbing with that core's load; more than 12 cores share columns), the RAM tank
+ * (liquid level = memory used, a small swap tank beside it), the disk drums (spin with disk I/O),
+ * the network mast (up / down pulses with traffic) and, when the machine has one, the GPU crystal
+ * on the hall roof (glows with GPU busy). The beacon on the hall is the live connection.
+ */
+export function drawDatacenter(cx: number, by: number, t: number, sys: SysView, conn: string) {
+  const on = !!sys.on;
+  const x0 = cx - 52;
+  // CPU hall
+  const hx = x0, hw = 50, hy = by - 40;
+  wall(hx, hy, hw, 40, '#262c4c');
+  for (let i = 0; i < 4; i++) r(hx + 3 - i, hy - 4 + i, hw - 6 + 2 * i, 1, i % 2 ? CPAL.violet : '#4d58a8'); // arcane cornice
+  const cores = (on && sys.cores && sys.cores.length ? sys.cores : []);
+  const ncol = Math.max(1, Math.min(12, cores.length || 8));
+  const per = cores.length ? Math.ceil(cores.length / ncol) : 1;
+  const colW = Math.floor((hw - 6) / ncol);
+  for (let c = 0; c < ncol; c++) {
+    let v = 0;
+    if (cores.length) { let s0 = 0, n = 0; for (let k = c * per; k < Math.min(cores.length, (c + 1) * per); k++) { s0 += cores[k]; n++; } v = n ? s0 / n : 0; }
+    const lx = hx + 3 + c * colW, top = hy + 6, hgt = 30;
+    r(lx, top, colW - 1, hgt, '#10142c');
+    const lit = Math.round((Math.max(0, Math.min(100, v)) / 100) * (hgt / 3));
+    for (let j = 0; j < hgt / 3; j++) {
+      const col = j >= 8 ? CPAL.red : j >= 5 ? CPAL.amber : CPAL.lime;
+      const blink = (Math.floor(t * 6 + c + j) % 7) !== 0;
+      r(lx, top + hgt - 3 - j * 3, colW - 1, 2, on && j < lit && blink ? col : '#1e2444');
+    }
+  }
+  // GPU crystal on the roof (only when the machine reports a GPU)
+  if (sys.gpu) {
+    const g = on && sys.gpu.busy != null ? Math.max(0, Math.min(100, sys.gpu.busy)) / 100 : 0;
+    const gx = hx + hw - 10, gy = hy - 12;
+    r(gx - 3, gy + 8, 7, 3, '#3a4270');
+    for (let i = 0; i < 6; i++) r(gx - Math.min(i, 5 - i), gy + i, 1 + 2 * Math.min(i, 5 - i), 1, g > 0.05 ? '#ff9f80' : '#5a4060');
+    if (g > 0.05) glow(gx, gy + 3, 6 + 8 * g, '#ff9f80', 0.25 + 0.4 * g);
+    if (sys.gpu.vram != null) { r(gx - 6, gy + 12, 13, 2, '#141836'); r(gx - 6, gy + 12, Math.round(13 * Math.max(0, Math.min(1, sys.gpu.vram))), 2, '#ff9f80'); }
+  }
+  // the connection beacon on the hall (ok = slow cyan blink, rebuilding = amber, lost = fast red)
+  const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
+  const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
+  r(hx + 8, hy - 7, 3, 3, '#3a4270');
+  px(hx + 9, hy - 8, blink ? bc : on || conn !== 'ok' ? '#1a3a4a' : '#4a2a30');
+  if (blink) glow(hx + 9, hy - 8, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
+  // RAM tank (+ small swap tank)
+  const tx = x0 + 54, tw = 18, th = 34, ty = by - th;
+  const level = (v: number | null | undefined) => (on && v != null ? Math.max(0, Math.min(1, v)) : 0);
+  r(tx, ty, tw, th, '#2a3050'); r(tx + 2, ty + 2, tw - 4, th - 4, '#0e1430');
+  const mh = Math.round((th - 4) * level(sys.mem));
+  const memC = level(sys.mem) > 0.9 ? CPAL.red : level(sys.mem) > 0.75 ? CPAL.amber : '#ffc247';
+  if (mh) { r(tx + 2, ty + th - 2 - mh, tw - 4, mh, hexA(memC, 0.8)); r(tx + 2, ty + th - 2 - mh, tw - 4, 1, '#fff3c8'); px(tx + 4 + Math.floor(t * 3) % (tw - 8), ty + th - 2 - mh + 2 + Math.floor(t * 5) % Math.max(1, mh - 2), '#fff3c8'); }
+  for (let k = 1; k < 4; k++) r(tx + tw - 4, ty + 2 + (k * (th - 4)) / 4, 2, 1, '#8a92c0');
+  ellipse(tx + tw / 2, ty, tw / 2, 3, '#3a4270');
+  if (sys.swap != null) { const sh = Math.round(14 * level(sys.swap)); r(tx + tw + 1, by - 16, 5, 16, '#2a3050'); if (sh) r(tx + tw + 2, by - 1 - sh, 3, sh, '#ff9bd9'); }
+  // disk drums: spin with disk I/O
+  const dx = x0 + 80, spin = on ? (sys.disk || 0) : 0;
+  for (let k = 0; k < 2; k++) {
+    const dy = by - 8 - k * 11;
+    ellipse(dx + 6, dy, 7, 3, '#3a4270'); r(dx - 1, dy - 5, 14, 5, '#2a3050'); ellipse(dx + 6, dy - 5, 7, 3, '#4d5893');
+    const a = t * (1 + 14 * spin) + k;
+    px(dx + 6 + Math.round(Math.cos(a) * 5), dy - 5 + Math.round(Math.sin(a) * 2), spin > 0.02 ? CPAL.lime : '#2a3a2a');
+  }
+  // network mast with a dish: pulses up (tx) and down (rx)
+  const mx = x0 + 98, my = by - 44;
+  r(mx, my, 2, 44, '#8a92c0'); for (let k = 0; k < 44; k += 6) r(mx - 2, my + k, 6, 1, '#5a6090');
+  ellipse(mx - 3, my + 4, 5, 4, '#c9cfe0'); ellipse(mx - 2, my + 4, 3, 3, '#8a92c0'); px(mx - 3, my + 4, CPAL.violet);
+  if (on) {
+    const up = sys.up || 0, down = sys.down || 0;
+    if (up > 0.02) { const k = (t * (1 + 3 * up)) % 1; ctx.globalAlpha = 1 - k; r(mx - 1, my - 4 - k * 14, 4, 2, CPAL.violet); ctx.globalAlpha = 1; }
+    if (down > 0.02) { const k = (t * (1 + 3 * down) + 0.5) % 1; ctx.globalAlpha = 1 - k; r(mx - 1, my - 18 + k * 14, 4, 2, '#9fe8ff'); ctx.globalAlpha = 1; }
+  }
+}
+
+/**
+ * Animated parts of an amenity, from real activity only: the market's lanterns = agents working
+ * in the country, the temple's candles = agents idle (resting between turns), the power plant's
+ * reactor glow = this machine's CPU. info.sleeping dims them all.
+ */
+export function drawAmenityFx(a: Amenity, t: number, info: { working: number; idle: number; cpu: number | null; sleeping?: boolean }) {
+  const b = a.body;
+  if (info.sleeping) return;
+  if (a.id === 'market') {
+    const n = Math.min(6, info.working);
+    for (let i = 0; i < 6; i++) {
+      const lx = b.x + 6 + i * ((b.w - 12) / 5), ly = b.y + 6;
+      r(lx, ly - 4, 1, 4, CPAL.woodD);
+      r(lx - 1, ly, 3, 3, i < n ? CPAL.amber : '#3a2a20');
+      if (i < n) glow(lx, ly + 1, 6, CPAL.amber, 0.3 + 0.1 * Math.sin(t * 4 + i));
+    }
+  } else if (a.id === 'temple') {
+    const n = Math.min(5, info.idle);
+    for (let i = 0; i < 5; i++) {
+      const lx = b.x + 10 + i * ((b.w - 20) / 4), ly = b.y + b.h - 4;
+      r(lx, ly - 3, 2, 3, '#e8e2cc');
+      if (i < n) { px(lx, ly - 4 - (Math.floor(t * 8 + i) % 2), CPAL.warm); glow(lx + 1, ly - 4, 5, CPAL.warm, 0.35); }
+    }
+    const lit = info.idle > 0;
+    const cy = b.y - 6 + Math.sin(t * 2) * 1.5;
+    r(a.x + a.w / 2 - 1, cy, 3, 5, lit ? '#e0d6ff' : '#5a4a80'); if (lit) glow(a.x + a.w / 2, cy + 2, 9, CPAL.violet, 0.35);
+  } else if (a.id === 'power') {
+    const lv = info.cpu == null ? 0 : Math.max(0, Math.min(1, info.cpu / 100));
+    const by = b.y + b.h, x = a.x + a.w - 22;
+    ellipse(x, by - 20, 5, 4, lv > 0.8 ? CPAL.red : lv > 0.5 ? CPAL.amber : CPAL.cyan);
+    glow(x, by - 20, 8 + 14 * lv, lv > 0.8 ? CPAL.red : CPAL.cyan, 0.15 + 0.4 * lv);
+    if (lv > 0.05) { const k = (t * (0.4 + lv)) % 1; ctx.globalAlpha = 0.5 * (1 - k); r(a.x + a.w - 9, by - 44 - k * 10, 6, 4, '#c9cfe0'); ctx.globalAlpha = 1; }
+  }
+}
+
+/** Landing pad lights: chase round the ring while an agent works at the skyport (push / deploy). */
+export function drawPadFx(p: Rect, t: number, active: boolean) {
+  const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const on = active ? Math.floor(t * 8) % 8 === i : false;
+    px(cx + Math.cos(a) * (p.w / 2 - 2), cy + Math.sin(a) * (p.h / 2 - 1), on ? CPAL.lime : '#3a4a3a');
+    if (on) glow(cx + Math.cos(a) * (p.w / 2 - 2), cy + Math.sin(a) * (p.h / 2 - 1), 5, CPAL.lime, 0.4);
+  }
+}
+
+/** Ripples drifting down the river (a few pixels). */
+export function drawRiverFx(pts: Point[], t: number) {
+  for (let i = 0; i < pts.length; i += 9) {
+    const k = (i + Math.floor(t * 6)) % pts.length;
+    const p = pts[k];
+    r(p.x - 1, p.y, 2, 1, hexA(SEA.foam, 0.5));
+  }
+}
+
+/**
+ * The harbour pier from the south gate to the coast (`len` px long), boats moored along it and a
+ * lighthouse at its end. The beam sweeps while a messenger is in flight to / from this country;
+ * otherwise the lamp just glows.
+ */
+export function drawPier(x: number, y0: number, len: number, t: number, beam: boolean) {
+  const y1 = y0 + len;
+  r(x - 5, y0, 10, len, CPAL.wood); for (let y = y0; y < y1; y += 3) r(x - 5, y, 10, 1, CPAL.woodD);
+  for (let y = y0 + 6; y < y1; y += 12) { r(x - 6, y, 2, 4, CPAL.woodD); r(x + 4, y, 2, 4, CPAL.woodD); }
+  // moored boats: a sail skiff and a hover-barge
+  const bob = Math.sin(t * 2) * 0.8;
+  ellipse(x - 13, y0 + len * 0.45 + bob, 6, 3, '#6b4630'); r(x - 13, y0 + len * 0.45 - 9 + bob, 1, 9, '#c9cfe0'); r(x - 12, y0 + len * 0.45 - 8 + bob, 4, 5, '#e8e2cc');
+  r(x + 8, y0 + len * 0.6 - bob, 10, 4, '#3a4270'); r(x + 9, y0 + len * 0.6 + 4 - bob, 8, 1, CPAL.cyan);
+  // lighthouse at the end of the pier
+  const ly = y1 + 2;
+  r(x - 5, ly - 4, 10, 4, '#3a4270');
+  for (let i = 0; i < 18; i++) { const w = 8 - Math.floor(i / 5); r(x - w / 2, ly - 4 - i, w, 1, Math.floor(i / 3) % 2 ? '#e8ecff' : CPAL.red); }
+  r(x - 4, ly - 26, 8, 4, '#2a3050'); r(x - 3, ly - 25, 6, 2, beam ? '#fff3c8' : '#c9a24a');
+  r(x - 4, ly - 28, 8, 2, '#5a6090');
+  if (beam) {
+    const a = t * 2.4;
+    ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = '#fff3c8';
+    ctx.beginPath(); ctx.moveTo(x, ly - 24); ctx.lineTo(x + Math.cos(a - 0.18) * 70, ly - 24 + Math.sin(a - 0.18) * 28); ctx.lineTo(x + Math.cos(a + 0.18) * 70, ly - 24 + Math.sin(a + 0.18) * 28); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    glow(x, ly - 24, 12, '#fff3c8', 0.5);
+  } else glow(x, ly - 24, 7, '#ffc247', 0.3);
+}
+
+/** The river past the city canvas: from (x0, y0) to (x1, y1) to the coast. */
+export function drawRiverMouth(x0: number, y0: number, x1: number, y1: number, w: number) {
+  strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], w + 6, '#3b3a2a');
+  strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], w, '#17507a');
+  strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], Math.max(2, w - 6), '#1d6496');
 }
 
 /** A country flag (3 bands + rune) waving a little. */
@@ -906,11 +1217,14 @@ export function drawGolem(x: number, y: number, t: number, dir: number) {
   r(x + dir * 5, y - 8, 1, 8, CPAL.wood); r(x + dir * 5 - 1, y - 1, 3, 1, CPAL.amber);
 }
 export function golemPos(city: RoadCity, i: number, t: number) {
-  const rows = roadRows(city);
-  const y = rows[(i * 2 + 1) % rows.length] + 4;
-  const L = city.land, span = Math.min(L.w, 568) - 40;
+  const roads = city.roads || [];
+  if (!roads.length) return { x: city.land.x + 20, y: city.land.y + 20, dir: 1 };
+  const rd = roads[(i * 3) % roads.length];
+  const span = Math.max(1, rd.len);
   const d = (t * 16 + i * 151) % (2 * span);
-  return d < span ? { x: L.x + 20 + d, y, dir: 1 } : { x: L.x + 20 + span - (d - span), y, dir: -1 };
+  const p = roadPoint(rd, d < span ? d : 2 * span - d);
+  const fwd = Math.cos(p.ang) >= 0;
+  return { x: p.x, y: p.y + 3, dir: (d < span) === fwd ? 1 : -1 };
 }
 
 // ------------------------------------------------------------ sleeping country

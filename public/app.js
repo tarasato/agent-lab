@@ -352,7 +352,7 @@ function drawBtopView() {
     const top = Math.min(Math.round(view.height * 0.3), world.compassBottom() + Math.round(4 * dpr));
     vctx.fillStyle = '#04060c';
     vctx.fillRect(0, 0, view.width, top); // btop's own background
-    drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups });
+    drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr });
     world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
 // ------------------------------------------------------------ btop links
@@ -408,11 +408,27 @@ function rackInfo() {
     }
     const d = sysHist.last;
     const io = on && d.disk ? Math.min(0.9, (d.disk.read + d.disk.write) / (50 * 1024 * 1024)) : 0;
-    return { on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io };
+    // bytes / s → 0..1 on a log scale (1 KB/s … 100 MB/s)
+    const busy = (bps) => Math.max(0, Math.min(1, Math.log10(Math.max(1, bps) / 1024) / 5));
+    const g = on && d.gpu && d.gpu[0] ? d.gpu[0] : null;
+    return {
+        on, cpu: on ? d.cpu.total : 0, hist: sysHist.cpu, units, io,
+        cores: on ? d.cpu.cores : [],
+        mem: on && d.mem && d.mem.total ? d.mem.used / d.mem.total : null,
+        swap: on && d.mem && d.mem.swapTotal ? d.mem.swapUsed / d.mem.swapTotal : null,
+        disk: on && d.disk ? busy(d.disk.read + d.disk.write) : 0,
+        net: on && d.net ? busy(d.net.rx + d.net.tx) : 0,
+        up: on && d.net ? busy(d.net.tx) : 0, down: on && d.net ? busy(d.net.rx) : 0,
+        gpu: g ? { busy: g.busy, vram: g.vramTotal ? (g.vramUsed || 0) / g.vramTotal : null } : null,
+    };
 }
 function setBtop(on) {
     btopOn = on;
     btopKey = '';
+    const x = $('btop-close');
+    x.hidden = !on;
+    x.setAttribute('aria-label', T.city.dc.close);
+    x.title = T.city.dc.close;
     world.setActive(!on); // the world toolbar / card / gestures step aside for btop
     $('btop-btn').setAttribute('aria-pressed', on ? 'true' : 'false');
     if (phoneMQ.matches)
@@ -476,6 +492,7 @@ function drawEnvIcon(id, cnv) {
 // Guide icons: the district / landmark drawn small (from the same art as the world)
 const LANDMARK_ICON = { rack: 'rack', board: 'board', obelisk: 'obelisk', flagpole: 'flag' };
 const ICON_CITY = buildCity([]);
+let iconLayer = null; // the guide's road / river icons crop this
 function drawCityIcon(id, cnv) {
     const g = cnv.getContext('2d');
     g.imageSmoothingEnabled = false;
@@ -585,10 +602,69 @@ function drawCityIcon(id, cnv) {
                 sc.globalAlpha = 1;
             });
         }
+        else if (id === 'market' || id === 'temple' || id === 'garden' || id === 'power') {
+            const a = ICON_CITY.amenities.find((x) => x.id === id);
+            if (a) {
+                sc.translate(-(a.x + a.w / 2 - 60), -(a.y + a.h - (id === 'power' ? 80 : 92)));
+                CA.drawAmenity(a);
+                CA.drawAmenityFx(a, t, { working: 4, idle: 3, cpu: 64 });
+            }
+        }
+        else if (id === 'harbour') {
+            sc.fillStyle = '#16466c';
+            sc.fillRect(0, 30, 120, 66);
+            sc.fillStyle = '#2f6a4c';
+            sc.fillRect(0, 0, 120, 30);
+            CA.drawPier(60, 18, 52, t, true);
+        }
+        else if (id === 'pad') {
+            sc.fillStyle = '#2f6a4c';
+            sc.fillRect(0, 0, 120, 96);
+            const p = { x: 32, y: 34, w: 56, h: 26 };
+            CA.drawPadIcon(p);
+            CA.drawPadFx(p, t, true);
+        }
+        else if (id === 'fields') {
+            sc.fillStyle = '#2f6a4c';
+            sc.fillRect(0, 0, 120, 96);
+            CA.drawFieldIcon({ x: 8, y: 14, w: 48, h: 30 }, 0);
+            CA.drawFieldIcon({ x: 64, y: 14, w: 48, h: 30 }, 1);
+            CA.drawFieldIcon({ x: 30, y: 52, w: 60, h: 30 }, 2);
+        }
+        else if (id === 'river' || id === 'roads') {
+            const c0 = ICON_CITY;
+            const focus = id === 'river' && c0.bridges.length ? c0.bridges[0] : c0.roundabouts.length ? c0.roundabouts[0] : c0.byId.citadel.door;
+            const L = iconLayer || (iconLayer = CA.buildCityStatic(c0, 2048));
+            sc.drawImage(L, focus.x - 60, focus.y - 48, 120, 96, 0, 0, 120, 96);
+            if (id === 'river' && c0.river) {
+                sc.translate(-(focus.x - 60), -(focus.y - 48));
+                CA.drawRiverFx(c0.river.pts, t);
+            }
+        }
+        else if (id === 'status') {
+            sc.fillStyle = 'rgba(8,11,24,0.9)';
+            sc.fillRect(6, 30, 108, 36);
+            sc.strokeStyle = '#3ef0ff';
+            sc.lineWidth = 2;
+            sc.strokeRect(6, 30, 108, 36);
+            sc.fillStyle = '#3ef0ff';
+            sc.fillRect(9, 34, 3, 28);
+            const f = flagFor('demo', '#3ef0ff');
+            f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(16, 35 + i * 4, 16, 4); });
+            sc.fillStyle = '#ffffff';
+            sc.fillRect(36, 37, 50, 6);
+            ['#7dff9a', '#ffd479', '#e59cff', '#ffe066'].forEach((c, i) => { sc.fillStyle = c; sc.fillRect(16 + i * 24, 52, 18, 5); });
+            sc.fillStyle = '#3ef0ff';
+            sc.beginPath();
+            sc.moveTo(12, 66);
+            sc.lineTo(24, 66);
+            sc.lineTo(12, 76);
+            sc.fill();
+        }
         else if (LANDMARK_ICON[id]) {
             const m = { ...ICON_CITY.landmarks.find((x) => x.id === LANDMARK_ICON[id]) };
             m.base = { x: 60, y: 84 };
-            CA.drawLandmark(m, t, { sys: { on: true, cpu: 62 }, alarm: 'warn', flag: flagFor('demo', '#3ef0ff') });
+            CA.drawLandmark(m, t, { sys: { on: true, cpu: 62, cores: [72, 35, 90, 12, 55, 64, 20, 80], mem: 0.62, swap: 0.1, disk: 0.5, net: 0.4, up: 0.5, down: 0.6, gpu: { busy: 40, vram: 0.5 } }, alarm: 'warn', flag: flagFor('demo', '#3ef0ff') });
         }
     }
     finally {
@@ -597,20 +673,39 @@ function drawCityIcon(id, cnv) {
     g.clearRect(0, 0, cnv.width, cnv.height);
     g.drawImage(small, 0, 0, cnv.width, cnv.height);
 }
+/** The guide's language: Thai when picked (or the browser is Thai), else English. */
+let guideLang = (() => { try {
+    const v = localStorage.getItem('agentlab.guideLang');
+    if (v === 'th' || v === 'en')
+        return v;
+}
+catch { /* private mode */ } return /^th\b/i.test(navigator.language || '') ? 'th' : 'en'; })();
+function guideText() {
+    const th = guideLang === 'th' ? I18N.th : null;
+    return {
+        title: th ? th.city.title : T.city.title, note: th ? `${th.city.note} · ${th.city.hint}` : `${T.city.note} · ${T.city.hint}`,
+        env: th ? th.city.env : T.city.env, legend: (th ? th.city.legend : T.city.legend),
+        guide: th ? th.guide : T.guide, privacy: th ? th.city.privacy : T.city.privacy, lang: th ? th.city.lang : T.city.lang,
+    };
+}
 function renderGuide() {
     const box = $('guide-list');
-    $('guide-title').textContent = T.city.title;
-    $('guide-close').textContent = T.guide.close;
-    $('guide-note').textContent = `${T.city.note} · ${T.city.hint}`;
+    const G = guideText();
+    $('guide-title').textContent = G.title;
+    $('guide-close').textContent = '✕';
+    $('guide-close').setAttribute('aria-label', G.guide.close);
+    $('guide-close').title = G.guide.close;
+    $('guide-lang').textContent = G.lang;
+    $('guide-note').textContent = G.note;
     box.innerHTML = '';
     let envHead = false;
     for (const e of buildCityLegend()) {
-        const [name, meaning] = T.city.legend[e.id] || [e.id, ''];
+        const [name, meaning] = G.legend[e.id] || T.city.legend[e.id] || [e.id, ''];
         if (e.env && !envHead) {
             envHead = true;
             const h = document.createElement('li');
             h.className = 'section';
-            h.textContent = T.city.env;
+            h.textContent = G.env;
             box.appendChild(h);
         }
         const li = document.createElement('li');
@@ -627,8 +722,8 @@ function renderGuide() {
             drawCityIcon(e.id, cnv);
         }
         const body = document.createElement('div');
-        const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? T.guide.source : T.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
-        const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? T.guide.levels : T.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+        const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? G.guide.source : G.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+        const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? G.guide.levels : G.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
         body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
         li.append(cnv, body);
         box.appendChild(li);
@@ -636,9 +731,9 @@ function renderGuide() {
     // privacy: what the page can and cannot show (plain text only)
     const ph = document.createElement('li');
     ph.className = 'section';
-    ph.textContent = T.city.privacy.title;
+    ph.textContent = G.privacy.title;
     box.appendChild(ph);
-    for (const text of T.city.privacy.items) {
+    for (const text of G.privacy.items) {
         const li = document.createElement('li');
         li.className = 'privacy';
         li.textContent = text;
@@ -792,7 +887,8 @@ function renderPanel(force) {
     $('log-toggle').textContent = T.sheet.closeLabel;
     $('log-show').textContent = T.sheet.openLabel;
     $('thoughts-h').textContent = T.thoughts.title;
-    $('thoughts-close').textContent = '×';
+    $('thoughts-close').textContent = '✕';
+    $('thoughts-close').classList.add('x-close');
     $('thoughts-close').setAttribute('aria-label', T.thoughts.close);
     $('thoughts-close').title = T.thoughts.close;
     thoughtsWho();
@@ -967,6 +1063,15 @@ window.addEventListener('keydown', (e) => {
 $('guide-btn').addEventListener('click', () => { const g = $('guide'); g.hidden = !g.hidden; if (!g.hidden)
     renderGuide(); });
 $('guide-close').addEventListener('click', () => { $('guide').hidden = true; });
+$('guide-lang').addEventListener('click', () => {
+    guideLang = guideLang === 'th' ? 'en' : 'th';
+    try {
+        localStorage.setItem('agentlab.guideLang', guideLang);
+    }
+    catch { /* private mode */ }
+    renderGuide();
+});
+$('btop-close').addEventListener('click', () => setBtop(false));
 $('guide').addEventListener('click', (e) => { if (e.target.id === 'guide')
     $('guide').hidden = true; });
 window.addEventListener('keydown', (e) => {
@@ -975,6 +1080,8 @@ window.addEventListener('keydown', (e) => {
         return;
     }
     if (e.key === 'Escape') {
+        if ($('guide').hidden && btopOn)
+            setBtop(false);
         $('guide').hidden = true;
         hideTip();
     }

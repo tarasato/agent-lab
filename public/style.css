@@ -116,7 +116,7 @@ canvas { touch-action: pan-x pan-y pinch-zoom; -webkit-user-select: none; user-s
   .sheet-body { flex: 1; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 4px 12px 12px; touch-action: pan-y pinch-zoom; }
   main.tab-log .sec-crew, main:not(.tab-log) .sec-log, main.tab-th .sec-crew { display: none; }
   main:not(.tab-th) .sec-thoughts { display: none; }
-  main.tab-th .sec-thoughts .panel-head #thoughts-close { display: none; }
+  main.tab-th .sec-thoughts .panel-head #thoughts-close { display: inline-flex; }
   main.log-hidden .sheet-body { display: none; }
   .act { max-width: none; flex: 1; min-width: 0; }
   .guide { padding: 0; align-items: stretch; }
@@ -181,3 +181,19 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 #thoughts li.fresh { animation: th-fresh 2.6s ease-out; }
 @keyframes th-fresh { from { background: rgba(62,240,255,.22); box-shadow: inset 3px 0 0 var(--cyan); } to { background: transparent; box-shadow: inset 3px 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { #thoughts li.fresh { animation: none; background: rgba(62,240,255,.12); } }
+/* close ✕ on every popup / panel opened in the scene (datacenter view, guide, info card, thought log):
+   a round button, 32 px with a mouse, 44 px on touch */
+button.x-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; min-width: 32px; padding: 0; border-radius: 50%; font-size: 16px; line-height: 1; font-weight: 700; color: #fff; background: rgba(40,20,48,.92); border: 1px solid rgba(255,79,216,.75); box-shadow: 0 0 10px rgba(255,79,216,.35); }
+button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
+.pop-x { position: absolute; top: 8px; right: 8px; z-index: 4; }
+.pop-x[hidden] { display: none; }
+.city-card .row { display: flex; align-items: center; gap: 6px; }
+.city-card .row b { flex: 1; min-width: 0; }
+.city-card .row .x-close { margin-left: auto; width: 28px; height: 28px; min-width: 28px; font-size: 14px; }
+.guide-head .spacer { flex: 1; }
+.guide-head { gap: 8px; }
+.guide-lang { font-size: 12px; padding: 4px 10px; border-radius: 99px; border-color: rgba(255,79,216,.5); }
+@media (pointer: coarse) {
+  button.x-close, .city-card .row .x-close { width: 44px; height: 44px; min-width: 44px; font-size: 18px; }
+  .guide-lang { min-height: 44px; }
+}

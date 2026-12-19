@@ -1,4 +1,6 @@
-// "btop" view: a btop-style system monitor drawn crisp on the big lab screen (key B).
+// The datacenter view (key B, or tap the datacenter on any plaza): this machine as a datacenter,
+// one big element per metric (CPU hall, RAM tank, GPU crystal, disk drums, network mast), drawn crisp
+// over the world, plus btop-style lists of the processes the crew started and the top processes.
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
@@ -38,15 +40,19 @@ function mix(a, b, k) {
 }
 const HEAT = Array.from({ length: 101 }, (_, v) => (v < 50 ? mix('#4fd16a', '#ffd23f', v / 50) : mix('#ffd23f', '#ff4d5e', (v - 50) / 50)));
 /**
- * Draw the monitor into screen box {x, y, w, h}.
- * info: { dpr, linkOf(link) → { name, color, group?: { label, color } } | null, groups: [{label,color,members}] }
+ * Draw the datacenter view (B) into screen box {x, y, w, h}: this machine as a datacenter, one big
+ * element per metric so it reads at a glance: the CPU hall (one rack column per core + the total and
+ * its history), the RAM tank (+ swap), the GPU crystal (only when the machine reports a GPU), the
+ * disk drums and the network mast (rates + graphs), then the processes the crew started and the top
+ * processes. Only the numbers of the btop sample (names and CPU % for processes, never command lines).
+ * info: { dpr, linkOf(link) → { name, color, group? } | null, groups, title, closeW (px kept free at
+ * the top right for the close button) }
  */
 export function drawBtop(c, box, h, info) {
     const dpr = info.dpr || 1;
     c.save();
     c.fillStyle = BG;
     c.fillRect(box.x, box.y, box.w, box.h);
-    // pick a font so the screen holds ~100 columns (~56 in portrait, never unreadably small)
     const d = h.last;
     const agentRows = d ? agentSummary(d, info) : [];
     const plan = btopPlan(box.w, box.h, dpr, agentRows.length > 0);
@@ -59,50 +65,330 @@ export function drawBtop(c, box, h, info) {
     const ctx = { c, fs, cw, lh, mono, dpr };
     const pad = Math.round(fs * 0.5);
     const X = box.x + pad, Y = box.y + pad, W = box.w - 2 * pad, H = box.h - 2 * pad;
+    // title bar (the close button sits at its right end)
+    const titleH = Math.round(lh * 2.1);
+    c.font = mono(800);
+    c.fillStyle = COL.cpu;
+    c.fillText(info.title || 'Datacenter — this machine', X + cw, Y + titleH / 2);
+    if (d) {
+        const tw = c.measureText(info.title || 'Datacenter — this machine').width;
+        const right = [d.load ? `load ${d.load.map((v) => v.toFixed(2)).join(' ')}` : '', fmtUp(d.uptime), d.cores ? `${d.cores} cores` : ''].filter(Boolean).join(' · ');
+        c.font = mono();
+        c.fillStyle = DIM;
+        c.fillText(cut(right, Math.max(4, Math.floor((W - tw - (info.closeW || 0)) / cw) - 4)), X + tw + cw * 3, Y + titleH / 2);
+    }
+    c.font = mono();
     if (!d) {
         c.fillStyle = DIM;
-        c.fillText('btop · waiting for the first sample…', X + cw, Y + lh);
+        c.fillText('waiting for the first sample…', X + cw, Y + titleH + lh);
         c.restore();
         return;
     }
-    const cpuH = Math.round(H * plan.cpuShare);
-    drawCpu(ctx, X, Y, W, cpuH, h, d);
-    const by = Y + cpuH + Math.round(pad * 0.6), bh = Y + H - by;
+    const top = Y + titleH, avail = H - titleH;
+    const gap = Math.round(pad * 0.8);
+    const hasGpu = (d.gpu || []).length > 0;
     if (plan.narrow) {
-        // phone / portrait: every pane stacked, full width
-        const gap = pad * 0.6;
-        let yy = by;
-        const stack = plan.stack;
-        stack.forEach(([pane, share], i) => {
-            const ph = i === stack.length - 1 ? Y + H - yy : Math.round(bh * share) - gap;
-            if (pane === 'mem')
-                drawMem(ctx, X, yy, W, ph, h, d);
-            else if (pane === 'net')
-                drawIo(ctx, X, yy, W, ph, 'net', COL.net, [['▲ up', h.tx, d.net && d.net.tx], ['▼ down', h.rx, d.net && d.net.rx]], d.net);
-            else if (pane === 'disk')
-                drawIo(ctx, X, yy, W, ph, 'disk', COL.disk, [['R read', h.read, d.disk && d.disk.read], ['W write', h.write, d.disk && d.disk.write]], d.disk);
-            else if (pane === 'agents')
-                drawAgents(ctx, X, yy, W, ph, agentRows);
+        // phone / portrait: CPU hall, a 2 × 2 yard (RAM, GPU or disk, disk / net), then the lists
+        const cpuH = Math.round(avail * (plan.tall ? 0.25 : 0.4));
+        drawCpuHall(ctx, X, top, W, cpuH - gap, h, d);
+        const yardH = Math.round(avail * (plan.tall ? 0.4 : 0.6));
+        const yy = top + cpuH, half = (W - gap) / 2, rowH = (yardH - gap) / 2 - gap;
+        drawRamTank(ctx, X, yy, half, rowH, d);
+        if (hasGpu)
+            drawGpuCrystal(ctx, X + half + gap, yy, half, rowH, h, d);
+        else
+            drawIoPart(ctx, X + half + gap, yy, half, rowH, 'disk', h, d);
+        if (hasGpu)
+            drawIoPart(ctx, X, yy + rowH + gap, half, rowH, 'disk', h, d);
+        drawIoPart(ctx, hasGpu ? X + half + gap : X, yy + rowH + gap, hasGpu ? half : W, rowH, 'net', h, d);
+        const ly = yy + yardH, lH = Y + H - ly;
+        if (lH > lh * 3) {
+            if (agentRows.length && lH > lh * 7) {
+                const ah = Math.min(Math.round(lH * 0.4), lh * (agentRows.length + 2));
+                drawAgents(ctx, X, ly, W, ah - gap, agentRows);
+                drawProcs(ctx, X, ly + ah, W, lH - ah, d, info);
+            }
             else
-                drawProcs(ctx, X, yy, W, ph, d, info);
-            yy += ph + gap;
-        });
+                drawProcs(ctx, X, ly, W, lH, d, info);
+        }
     }
     else {
-        const lw = Math.round(W * 0.4);
-        const memH = Math.round(bh * 0.44), netH = Math.round((bh - memH) / 2);
-        drawMem(ctx, X, by, lw, memH - pad * 0.3, h, d);
-        drawIo(ctx, X, by + memH, lw, netH - pad * 0.3, 'net', COL.net, [['▲ up', h.tx, d.net && d.net.tx], ['▼ down', h.rx, d.net && d.net.rx]], d.net);
-        drawIo(ctx, X, by + memH + netH, lw, bh - memH - netH, 'disk', COL.disk, [['R read', h.read, d.disk && d.disk.read], ['W write', h.write, d.disk && d.disk.write]], d.disk);
-        const rx = X + lw + pad * 0.6, rw = W - lw - pad * 0.6;
-        let ph = 0;
-        if (agentRows.length) {
-            ph = Math.min(Math.round(bh * 0.42), lh * (agentRows.length + 2) + pad);
-            drawAgents(ctx, rx, by, rw, ph - pad * 0.3, agentRows);
+        // landscape: the CPU hall across the top, the RAM tank / GPU / disk / network in a row, the lists below
+        const cpuH = Math.round(avail * 0.38);
+        drawCpuHall(ctx, X, top, W, cpuH - gap, h, d);
+        const rowY = top + cpuH, rowH = Math.round(avail * 0.32) - gap;
+        const parts = hasGpu ? 4 : 3;
+        const pw = (W - gap * (parts - 1)) / parts;
+        let px = X;
+        drawRamTank(ctx, px, rowY, pw, rowH, d);
+        px += pw + gap;
+        if (hasGpu) {
+            drawGpuCrystal(ctx, px, rowY, pw, rowH, h, d);
+            px += pw + gap;
         }
-        drawProcs(ctx, rx, by + ph, rw, bh - ph, d, info);
+        drawIoPart(ctx, px, rowY, pw, rowH, 'disk', h, d);
+        px += pw + gap;
+        drawIoPart(ctx, px, rowY, pw, rowH, 'net', h, d);
+        const ly = rowY + rowH + gap, lH = Y + H - ly;
+        if (agentRows.length) {
+            const aw = Math.round(W * 0.42);
+            drawAgents(ctx, X, ly, aw - gap, lH, agentRows);
+            drawProcs(ctx, X + aw, ly, W - aw, lH, d, info);
+        }
+        else
+            drawProcs(ctx, X, ly, W, lH, d, info);
     }
     c.restore();
+}
+/**
+ * Big number with a small caption under it (the datacenter parts read at a glance). `y` is the top
+ * of the number; returns the y under the caption, where the next line can go.
+ */
+function bigNumber({ c, fs }, x, y, text, color, size, caption = '', capColor = DIM) {
+    c.font = `800 ${Math.round(size)}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    c.fillStyle = color;
+    c.fillText(text, x, y + size * 0.5);
+    let yy = y + size * 0.95;
+    if (caption) {
+        c.font = `500 ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+        c.fillStyle = capColor;
+        c.fillText(caption, x, yy + fs * 0.6);
+        yy += fs * 1.3;
+    }
+    c.font = `500 ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace`;
+    return yy + fs * 0.4;
+}
+/** The CPU hall: one rack column per core (LED segments, % under each), the total big, its history. */
+function drawCpuHall(ctx, x, y, w, h, hist, d) {
+    // each part stays inside its own frame (short phone panes never spill into the next one)
+    const c = ctx.c;
+    c.save();
+    c.beginPath();
+    c.rect(x - 1, y - ctx.lh, w + 2, h + ctx.lh);
+    c.clip();
+    drawCpuHallBody(ctx, x, y, w, h, hist, d);
+    c.restore();
+}
+function drawCpuHallBody(ctx, x, y, w, h, hist, d) {
+    const { c, cw, lh, fs } = ctx;
+    frame(ctx, x, y, w, h, '¹ CPU hall', COL.cpu, d.platform !== 'linux' ? `${d.platform}: CPU + memory only` : '');
+    const tot = (d.cpu && d.cpu.total) || 0;
+    const inner = { x: x + cw, y: y + lh * 0.9, w: w - 2 * cw, h: h - lh * 1.3 };
+    // left: the total, big, over its history graph
+    const lw = Math.max(cw * 12, Math.round(inner.w * 0.24));
+    const big = Math.min(inner.h * 0.42, lw / 3.2);
+    const gy = bigNumber(ctx, inner.x, inner.y, `${tot.toFixed(0)}%`, heat(tot), big, 'total') + fs * 0.4;
+    if (inner.y + inner.h - gy > lh)
+        dotGraph(ctx, inner.x, gy, lw - cw, inner.y + inner.h - gy, hist.cpu.map((v) => v / 100), (k) => heat(k * 100));
+    // right: the racks
+    const cores = (d.cpu && d.cpu.cores) || [];
+    const rx = inner.x + lw + cw, rw = inner.x + inner.w - rx;
+    if (!cores.length || rw < cw * 4)
+        return;
+    const rows = cores.length > 32 ? 2 : 1;
+    const perRow = Math.ceil(cores.length / rows);
+    const colW = rw / perRow;
+    const rackH = (inner.h - (rows - 1) * lh * 0.4) / rows;
+    const labels = colW >= cw * 3.2;
+    cores.forEach((v, i) => {
+        const row = Math.floor(i / perRow), col = i % perRow;
+        const cx = rx + col * colW, cy = inner.y + row * (rackH + lh * 0.4);
+        const bw = Math.max(2, colW * 0.72), bx = cx + (colW - bw) / 2;
+        const barH = rackH - (labels ? lh * 1.1 : 2);
+        // the rack cabinet with LED segments climbing with the load
+        c.fillStyle = '#0d1226';
+        c.fillRect(bx - 1, cy, bw + 2, barH);
+        const segs = Math.max(4, Math.floor(barH / Math.max(3, fs * 0.45)));
+        const sh = barH / segs, lit = Math.round((Math.max(0, Math.min(100, v)) / 100) * segs);
+        for (let s = 0; s < segs; s++) {
+            c.fillStyle = s < lit ? heat(((s + 1) / segs) * 100) : '#1a2036';
+            c.fillRect(bx, cy + barH - (s + 1) * sh + 1, bw, Math.max(1, sh - 1.5));
+        }
+        if (labels) {
+            c.fillStyle = heat(v);
+            c.textAlign = 'center';
+            c.fillText(colW >= cw * 4.5 ? `${Math.round(v)}%` : String(Math.round(v)), cx + colW / 2, cy + barH + lh * 0.55);
+            c.textAlign = 'left';
+        }
+    });
+}
+/** The RAM tank: liquid level = memory used, big %, used / total, a small swap tank beside it. */
+function drawRamTank(ctx, x, y, w, h, d) {
+    // each part stays inside its own frame (short phone panes never spill into the next one)
+    const c = ctx.c;
+    c.save();
+    c.beginPath();
+    c.rect(x - 1, y - ctx.lh, w + 2, h + ctx.lh);
+    c.clip();
+    drawRamTankBody(ctx, x, y, w, h, d);
+    c.restore();
+}
+function drawRamTankBody(ctx, x, y, w, h, d) {
+    const { c, cw, lh, fs } = ctx;
+    const m = d.mem || {};
+    frame(ctx, x, y, w, h, '² RAM tank', COL.mem, m.total ? fmtBytes(m.total) : '');
+    if (!m.total) {
+        c.fillStyle = DIM;
+        c.fillText('n/a', x + cw, y + lh * 1.2);
+        return;
+    }
+    const pct = (m.used / m.total) * 100;
+    const ih = h - lh * 1.6, tw = Math.min(w * 0.34, ih * 0.7), tx = x + cw * 1.5, ty = y + lh * 1.1;
+    // the tank
+    c.fillStyle = '#2a3050';
+    c.fillRect(tx, ty, tw, ih);
+    c.fillStyle = '#0e1430';
+    c.fillRect(tx + 3, ty + 3, tw - 6, ih - 6);
+    const lv = (ih - 6) * Math.max(0, Math.min(1, pct / 100));
+    c.fillStyle = pct > 90 ? '#ff4d5e' : pct > 75 ? '#ffd23f' : COL.mem;
+    c.fillRect(tx + 3, ty + ih - 3 - lv, tw - 6, lv);
+    c.fillStyle = '#fff3c8';
+    c.fillRect(tx + 3, ty + ih - 3 - lv, tw - 6, Math.max(1, fs * 0.12));
+    for (let k = 1; k < 4; k++) {
+        c.fillStyle = '#8a92c0';
+        c.fillRect(tx + tw - 8, ty + (ih * k) / 4, 5, 1);
+    }
+    // swap: a narrow tank beside it
+    let sx = tx + tw + cw;
+    if (m.swapTotal) {
+        const sp = (m.swapUsed / m.swapTotal) * 100, sw = Math.max(6, tw * 0.22);
+        c.fillStyle = '#2a3050';
+        c.fillRect(sx, ty + ih * 0.4, sw, ih * 0.6);
+        const sl = (ih * 0.6 - 4) * Math.max(0, Math.min(1, sp / 100));
+        c.fillStyle = '#ff9bd9';
+        c.fillRect(sx + 2, ty + ih - 2 - sl, sw - 4, sl);
+        sx += sw + cw;
+    }
+    // the numbers, big
+    const nx = sx + cw * 0.5, nw = x + w - nx - cw;
+    const big = Math.min(ih * 0.36, nw / 3.3);
+    if (nw > cw * 6) {
+        const ny = bigNumber(ctx, nx, ty, `${pct.toFixed(0)}%`, pct > 90 ? '#ff4d5e' : COL.mem, big, 'used') + lh * 0.3;
+        const lines = [[`${fmtBytes(m.used)} / ${fmtBytes(m.total)}`, TXT], [`avail ${fmtBytes(m.avail)}`, '#7ff0e0']];
+        if (m.swapTotal)
+            lines.push([`swap ${fmtBytes(m.swapUsed)}/${fmtBytes(m.swapTotal)}`, '#ff9bd9']);
+        lines.forEach(([tx, col], i) => { if (ny + lh * i < y + h - lh * 0.5) {
+            c.fillStyle = col;
+            c.fillText(cut(tx, Math.floor(nw / cw)), nx, ny + lh * i);
+        } });
+    }
+}
+/** The GPU crystal: glows with GPU busy (big %), VRAM as a bar, its history. */
+function drawGpuCrystal(ctx, x, y, w, h, hist, d) {
+    // each part stays inside its own frame (short phone panes never spill into the next one)
+    const c = ctx.c;
+    c.save();
+    c.beginPath();
+    c.rect(x - 1, y - ctx.lh, w + 2, h + ctx.lh);
+    c.clip();
+    drawGpuCrystalBody(ctx, x, y, w, h, hist, d);
+    c.restore();
+}
+function drawGpuCrystalBody(ctx, x, y, w, h, hist, d) {
+    const { c, cw, lh } = ctx;
+    const g = d.gpu[0];
+    frame(ctx, x, y, w, h, '³ GPU crystal', COL.gpu, g.name);
+    const busy = g.busy == null ? null : Math.max(0, Math.min(100, g.busy));
+    const ih = h - lh * 1.6, cx = x + cw * 1.5 + ih * 0.3, cy = y + lh * 1.1 + ih * 0.45, r0 = Math.min(ih * 0.42, w * 0.18);
+    // the crystal: a glowing diamond, brighter with load
+    const k = busy == null ? 0 : busy / 100;
+    const gr = c.createRadialGradient(cx, cy, 0, cx, cy, r0 * 1.8);
+    gr.addColorStop(0, hexA(COL.gpu, 0.15 + 0.5 * k));
+    gr.addColorStop(1, hexA(COL.gpu, 0));
+    c.fillStyle = gr;
+    c.fillRect(cx - r0 * 1.8, cy - r0 * 1.8, r0 * 3.6, r0 * 3.6);
+    c.fillStyle = k > 0.05 ? COL.gpu : '#5a4060';
+    c.beginPath();
+    c.moveTo(cx, cy - r0);
+    c.lineTo(cx + r0 * 0.6, cy);
+    c.lineTo(cx, cy + r0);
+    c.lineTo(cx - r0 * 0.6, cy);
+    c.closePath();
+    c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.45)';
+    c.beginPath();
+    c.moveTo(cx, cy - r0);
+    c.lineTo(cx + r0 * 0.25, cy - r0 * 0.1);
+    c.lineTo(cx, cy + r0 * 0.2);
+    c.closePath();
+    c.fill();
+    const nx = cx + r0 + cw * 1.5, nw = x + w - nx - cw;
+    const big = Math.min(ih * 0.34, nw / 3.3);
+    if (nw > cw * 6) {
+        const ny = bigNumber(ctx, nx, y + lh * 1.1, busy == null ? '—' : `${busy.toFixed(0)}%`, busy == null ? DIM : heat(busy), big, 'busy') + lh * 0.3;
+        if (g.vramTotal && ny < y + h - lh * 0.5) {
+            const vy = ny, vp = ((g.vramUsed || 0) / g.vramTotal) * 100;
+            c.fillStyle = TXT;
+            c.fillText(cut(`VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}`, Math.floor(nw / cw)), nx, vy);
+            if (vy + lh < y + h - lh * 0.5)
+                meter(ctx, nx, vy + lh, Math.max(4, Math.floor(nw / cw) - 1), vp, COL.gpu);
+        }
+        const gy = y + h - lh * 1.6;
+        if (gy > ny + lh * 2.4)
+            dotGraph(ctx, nx, gy, nw, lh * 1.2, hist.gpu.map((v) => v / 100), (q) => heat(q * 100));
+    }
+}
+/** The disk drums (read / write) or the network mast (up / down): big rates + graphs. */
+function drawIoPart(ctx, x, y, w, h, kind, hist, d) {
+    // each part stays inside its own frame (short phone panes never spill into the next one)
+    const c = ctx.c;
+    c.save();
+    c.beginPath();
+    c.rect(x - 1, y - ctx.lh, w + 2, h + ctx.lh);
+    c.clip();
+    drawIoPartBody(ctx, x, y, w, h, kind, hist, d);
+    c.restore();
+}
+function drawIoPartBody(ctx, x, y, w, h, kind, hist, d) {
+    const { c, cw, lh } = ctx;
+    const disk = kind === 'disk';
+    const color = disk ? COL.disk : COL.net;
+    frame(ctx, x, y, w, h, disk ? '⁴ Disk drums' : '⁵ Network mast', color);
+    const src = disk ? d.disk : d.net;
+    if (!src) {
+        c.fillStyle = DIM;
+        c.fillText('n/a on this system', x + cw, y + lh * 1.2);
+        return;
+    }
+    const series = disk
+        ? [['read', hist.read, d.disk.read, mix(color, '#ffffff', 0.35)], ['write', hist.write, d.disk.write, color]]
+        : [['▲ up', hist.tx, d.net.tx, '#c9b8ff'], ['▼ down', hist.rx, d.net.rx, '#9fe8ff']];
+    const ih = h - lh * 1.4, half = ih / 2;
+    // the drum / mast emblem on the left
+    const ew = Math.min(w * 0.16, half * 1.2), ex = x + cw * 1.2;
+    if (ew > cw * 2) {
+        if (disk)
+            for (let k = 0; k < 2; k++) {
+                const dy = y + lh * 1.1 + k * half + half * 0.2, dh = half * 0.6;
+                c.fillStyle = '#2a3050';
+                c.fillRect(ex, dy, ew, dh);
+                c.fillStyle = '#4d5893';
+                c.beginPath();
+                c.ellipse(ex + ew / 2, dy, ew / 2, dh * 0.18, 0, 0, Math.PI * 2);
+                c.fill();
+                c.fillStyle = series[k][3];
+                c.fillRect(ex + ew * 0.15, dy + dh * 0.45, ew * 0.7 * Math.min(1, series[k][2] / Math.max(1024, ...series[k][1])), Math.max(2, dh * 0.15));
+            }
+        else {
+            const mx = ex + ew / 2;
+            c.fillStyle = '#8a92c0';
+            c.fillRect(mx - 1, y + lh * 1.2, 3, ih - lh * 0.3);
+            c.fillStyle = '#c9cfe0';
+            c.beginPath();
+            c.ellipse(mx - ew * 0.2, y + lh * 1.6, ew * 0.4, ew * 0.3, 0, 0, Math.PI * 2);
+            c.fill();
+        }
+    }
+    const nx = ex + (ew > cw * 2 ? ew + cw : 0), nw = x + w - nx - cw;
+    const big = Math.min(half * 0.5, nw / 7);
+    series.forEach(([label, arr, cur, col], i) => {
+        const top = y + lh * 1.0 + i * half;
+        bigNumber(ctx, nx, top + lh * 0.3, `${fmtBytes(cur || 0)}/s`, col, big, label);
+        const mx = Math.max(1024, ...arr);
+        const gx = nx + Math.min(nw * 0.55, c.measureText('0').width * 0 + big * 4.6);
+        if (x + w - cw - gx > cw * 4)
+            dotGraph(ctx, gx, top + 2, x + w - cw - gx, half - 4, arr.map((v) => v / mx), () => col, i === 0);
+    });
 }
 /** Rounded box with the title cut into the top border, btop style. */
 function frame({ c, fs, cw, mono }, x, y, w, h, title, color, right = '') {
@@ -165,120 +451,6 @@ function fmtUp(s) {
         return '';
     const d = Math.floor(s / 86400), hh = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
     return `up ${d ? d + 'd ' : ''}${String(hh).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-function drawCpu(ctx, x, y, w, h, hist, d) {
-    const { c, cw, lh, fs } = ctx;
-    const load = d.load ? `load ${d.load.map((v) => v.toFixed(2)).join(' ')}` : '';
-    frame(ctx, x, y, w, h, '¹cpu', COL.cpu, [load, fmtUp(d.uptime)].filter(Boolean).join(' · '));
-    const cores = (d.cpu && d.cpu.cores) || [];
-    const inner = { x: x + cw, y: y + lh * 0.8, w: w - 2 * cw, h: h - lh * 1.4 };
-    // per-core list on the right: "C0 ▮▮▮▮▮▯▯ 45%" in as many columns as fit the height
-    const rowsFit = Math.max(1, Math.floor((inner.h - lh) / lh));
-    const meterCells = 6, colChars = 4 + meterCells + 5;
-    // as many core columns as the height needs, but never wider than the box (short phone panes)
-    const ncol = Math.max(1, Math.min(Math.ceil(cores.length / rowsFit), Math.floor((inner.w * 0.55) / (colChars * cw))));
-    const coresW = Math.min(inner.w * 0.55, ncol * colChars * cw);
-    const gx = inner.x, gw = inner.w - coresW - cw;
-    // total line + graph on the left
-    const tot = (d.cpu && d.cpu.total) || 0;
-    c.font = ctx.mono(700);
-    c.fillStyle = HI;
-    c.fillText('CPU', gx, inner.y + lh * 0.2);
-    meter(ctx, gx + cw * 4, inner.y + lh * 0.2, Math.max(4, Math.floor(gw / cw) - 12), tot);
-    c.fillStyle = heat(tot);
-    c.textAlign = 'right';
-    c.fillText(`${tot.toFixed(0)}%`, gx + gw, inner.y + lh * 0.2);
-    c.textAlign = 'left';
-    c.font = ctx.mono();
-    dotGraph(ctx, gx, inner.y + lh * 0.9, gw, inner.h - lh * 0.9, hist.cpu.map((v) => v / 100), (k) => heat(k * 100));
-    // cores
-    const cx0 = inner.x + inner.w - coresW;
-    cores.forEach((v, i) => {
-        const col = Math.floor(i / rowsFit), row = i % rowsFit;
-        if (col >= ncol)
-            return;
-        const xx = cx0 + col * colChars * cw, yy = inner.y + lh * (row + 0.2);
-        c.fillStyle = DIM;
-        c.fillText(`C${i}`.padEnd(4), xx, yy);
-        meter(ctx, xx + cw * 3.5, yy, meterCells, v);
-        c.fillStyle = heat(v);
-        c.textAlign = 'right';
-        c.fillText(`${Math.round(v)}%`, xx + cw * (colChars - 1), yy);
-        c.textAlign = 'left';
-    });
-    if (d.platform !== 'linux') {
-        c.fillStyle = DIM;
-        c.fillText(`${d.platform}: CPU + memory only (no /proc)`, inner.x, y + h - lh * 0.6);
-    }
-    void fs;
-}
-function drawMem(ctx, x, y, w, h, hist, d) {
-    const { c, cw, lh } = ctx;
-    frame(ctx, x, y, w, h, '²mem', COL.mem, d.mem ? fmtBytes(d.mem.total) : '');
-    const rows = [];
-    const m = d.mem || {};
-    if (m.total)
-        rows.push(['Used', (m.used / m.total) * 100, `${fmtBytes(m.used)}`, COL.mem]);
-    if (m.total)
-        rows.push(['Avail', (m.avail / m.total) * 100, `${fmtBytes(m.avail)}`, '#7ff0e0']);
-    if (m.swapTotal)
-        rows.push(['Swap', (m.swapUsed / m.swapTotal) * 100, `${fmtBytes(m.swapUsed)}/${fmtBytes(m.swapTotal)}`, '#ff9bd9']);
-    for (const g of d.gpu || []) {
-        if (g.busy != null)
-            rows.push([`GPU ${g.name.replace('card', '')}`, g.busy, `${g.busy}% busy`, null]);
-        if (g.vramTotal)
-            rows.push(['VRAM', ((g.vramUsed || 0) / g.vramTotal) * 100, `${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}`, COL.gpu]);
-    }
-    if (!(d.gpu || []).length && d.platform === 'linux')
-        rows.push(['GPU', 0, 'n/a', DIM]);
-    const fit = Math.max(1, Math.floor((h - lh * 1.2) / lh));
-    const labelW = 6, valW = 16;
-    const cells = Math.max(4, Math.floor(w / cw) - labelW - valW - 3);
-    rows.slice(0, fit).forEach(([label, pct, val, color], i) => {
-        const yy = y + lh * (i + 1.1);
-        c.fillStyle = TXT;
-        c.fillText(label, x + cw, yy);
-        meter(ctx, x + cw * (labelW + 1), yy, cells, pct, color);
-        c.fillStyle = color === DIM ? DIM : HI;
-        c.textAlign = 'right';
-        c.fillText(val, x + w - cw, yy);
-        c.textAlign = 'left';
-    });
-}
-function drawIo(ctx, x, y, w, h, title, color, series, avail) {
-    const { c, cw, lh } = ctx;
-    frame(ctx, x, y, w, h, title === 'net' ? '³net' : '⁴disk', color);
-    if (!avail) {
-        c.fillStyle = DIM;
-        c.fillText('n/a on this system', x + cw, y + lh * 1.1);
-        return;
-    }
-    const maxOf = (arr) => Math.max(1024, ...arr);
-    if (h < lh * 4.2) {
-        // short box (phone): one line per series, the graph fills the rest of it
-        const half = (h - lh * 0.6) / 2;
-        series.forEach(([label, arr, cur], i) => {
-            const yy = y + lh * 0.45 + half * (i + 0.5);
-            c.fillStyle = TXT;
-            c.fillText(label.slice(0, 1), x + cw, yy);
-            c.fillStyle = HI;
-            c.fillText(`${fmtBytes(cur || 0)}/s`, x + cw * 3, yy);
-            const mx = maxOf(arr);
-            dotGraph(ctx, x + cw * 12, yy - half / 2, w - cw * 13, half, arr.map((v) => v / mx), () => color);
-        });
-        return;
-    }
-    const inner = { x: x + cw, y: y + lh * 0.6, w: w - 2 * cw, h: h - lh * 0.9 };
-    const half = inner.h / 2;
-    series.forEach(([label, arr, cur], i) => {
-        const top = inner.y + i * half;
-        const mx = maxOf(arr);
-        dotGraph(ctx, inner.x + cw * 14, top, inner.w - cw * 14, half - 2, arr.map((v) => v / mx), () => (i ? color : mix(color, '#ffffff', 0.35)), i === 0);
-        c.fillStyle = TXT;
-        c.fillText(label, inner.x, top + half / 2 - lh * 0.25);
-        c.fillStyle = HI;
-        c.fillText(`${fmtBytes(cur || 0)}/s`, inner.x, top + half / 2 + lh * 0.55);
-    });
 }
 /** Per linked agent (grouped by workflow phase): its busiest process and summed CPU. */
 function agentSummary(d, info) {

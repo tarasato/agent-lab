@@ -7,6 +7,8 @@ Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate 
 ## What you see
 
 - **Countries.** One country per Claude Code session, up to 12, shelf-packed into one world map (aiming at 16:9): each city stands on its own landmass with an irregular coastline (value noise seeded by the country key, so a session keeps its coast), beaches and shallow water; neighbours whose land meets share a dashed border, the rest is an animated sea with a few wild islets. A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over a country, to fly there.
+- **A city plan per country.** Every city is laid out from its own seed (the country key: same session = same city). A small planning heuristic places the districts (the citadel at the heart between the gate and the guild hall, skyport and observatory on the open north edge, the tavern by the market near the harbour plaza, the library by the observatory, forge and alchemy side by side, the proving grounds at an edge), the lots sit in uneven rows and each has its own outline (chamfered, rounded, trapezoid, notched; the citadel stands on an oval). Roads grow like a real town: a loose ring road inside the wall, then avenues from the citadel to every door, each found by A* over a noisy cost field that prefers roads already built, so they curve and merge into trunks, with roundabouts (crystal fountains) where they branch. A river comes in through the west wall, winds between the middle and the south districts, turns south along the east edge and runs under the plaza to the sea; roads cross it on bridges. Agents walk on the roads: the walk grid makes roads cheap and open ground dear (A* is weighted, and the path smoothing never leaves the road to cut a corner).
+- **What a country has.** Besides the districts: a market (its lanterns = agents working), a mage temple (a candle per idle agent), a walled garden, a power plant on the plaza (its reactor glows with this machine's CPU), the harbour pier from the south gate to the coast with moored boats and a lighthouse (its beam sweeps while a courier flies to or from the country), a landing pad north of the wall (its lights chase while an agent works at the skyport), fields outside the walls (scenery, no data). Only real data lights anything up.
 - **The Archmage** = the main agent of a session: lab coat in the phase colour and a pointed hat. Thinks at the citadel in the middle of the city and walks to the district that matches the current activity.
 - **Sub-agents** are summoned through the guild-hall portal, get their scroll (task), work in the district for what they are doing (or at a holo-desk in their house) and report back before they vanish. Visors / goggles, coat = phase colour.
 - **Repo districts.** The home repo (the head's working folder) is the city core. Every other repo the crew touches (Read / Edit / Write / Glob / Grep paths, `cd` in Bash, the hook `cwd`) gets a district south of the core, signed `folder · branch` (max 6 per country, 8 remembered). An agent working in one walks there with its station icon over its head. Plain repos, submodules and worktrees are recognised; a detached HEAD shows its short sha.
@@ -31,15 +33,17 @@ Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate 
 | Idle / turn done | Potion café terrace |
 
 - **Workflow-aware:** every workflow run gets its own **quarter** east of the core; its phases (Build / Review / Fix / Verify …) are the **streets**, each with a `PHASE · done/total` plaque. Every sub-agent has a house (lit = working, dark with a green check = done). Bursts of same-type sub-agents form a *squad* quarter; everyone else lives in the *Commons*.
-- **The herald board** (top left) shows the focused country's status line (`folder · branch` / model / context / limits / cost …, plus a row per repo of the country: `folder · branch`, home first) and the agent count. Click it to fold it to one line.
+- **Each country carries its own status.** Under its name banner every country shows its own short status: agents working (⚒) / idle (☕) / waiting for you (✋), context use, cost and branch (values the status line does not know yet are left out there); a tab in the country colour points at its island. Tap the banner for the full card.
+- **The herald board** (top left, edged in the colour of the country it shows) shows the focused country's status line (`folder · branch` / model / context / limits / cost …, plus a row per repo of the country: `folder · branch`, home first) and the agent count. Click it to fold it to one line.
 - **The city mirrors the status line** (`lib/ambience.mjs`, per country): context use → fog and dim lanterns, usage limits → obelisk runes amber / red, cost → coins in the treasury vault, effort → holo rings around the tower, session length → sky tint, compaction → cleaning golems, a busy crew → ley-line pulses along the roads.
-- The **Guide** (the notice board on every plaza) explains every district, landmark and ambience sign with a mini pixel icon, plus what the page can and cannot show (Privacy). It is generated from the same tables the renderer uses, so it never drifts.
+- The **Guide** (the notice board on every plaza) explains every district, landmark, amenity and ambience sign with a mini pixel icon, plus what the page can and cannot show (Privacy). It is generated from the same tables the renderer uses, so it never drifts. It can be read in English or Thai (the language button in its header; remembered).
+- **Every popup closes from itself:** the datacenter view, the Guide, every info card and the thought log have a round ✕ (32 px with a mouse, 44 px on touch); Escape still works.
 
 ### Controls (no header)
 
 The page has no header bar: the world takes the whole window. The controls live in the scene:
 
-- **Landmarks on every plaza:** the arcane server-rack tower opens **btop** (B), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The rack's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
+- **Landmarks on every plaza:** the datacenter opens the **datacenter view** (btop, B), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The datacenter's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
 - **Holo-compass** (top left, 44 px targets): the same three controls from any camera position.
 - Keyboard / screen-reader users get visually hidden buttons (`#btop-btn`, `#guide-btn`, `#log-toggle`, `#log-show`) that show up when focused. Keys: **B**, **L**, Escape; in the world **F** follow, **0** / Home overview, `+` `−` zoom.
 - **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
@@ -55,15 +59,16 @@ By default Agent Lab derives what it can: folder, branch and model (from the tra
 
 The server keeps only the fields it shows and reduces paths to the last folder name.
 
-### Btop: this machine, and what the crew runs on it
+### The datacenter: this machine, and what the crew runs on it
 
-The arcane server-rack tower on each plaza shows this machine's CPU on its LEDs; each process the crew started (a Bash tool run such as `npm test`, a dev server) is tied to the agent that started it, with a chip such as `⚗ node 98%` under the agent (`⚗` = a test run).
+The datacenter on each plaza is this machine, one building part per metric: the CPU hall (one rack column per core, its LEDs climb with that core's load), the RAM tank (liquid level = memory used, a small pink tank = swap), the disk drums (spin with disk I/O), the network mast (pulses up = sent, down = received) and, when the machine has one, the GPU crystal on the roof (glows with GPU busy). Each process the crew started (a Bash tool run such as `npm test`, a dev server) is tied to the agent that started it, with a chip such as `⚗ node 98%` under the agent (`⚗` = a test run).
 
-Press **B** (or tap the rack / the compass) for a btop-style monitor over the world (the world keeps moving underneath):
+Press **B** (or tap the datacenter / the compass) for the datacenter view over the world (the world keeps moving underneath); its ✕ (top right) or B closes it. Every metric is its own big element, readable at a glance:
 
-- **cpu**: total meter + history graph, every core, load average, uptime
-- **mem**: used / available, swap, GPU busy % and VRAM (AMD `gpu_busy_percent`, `mem_info_vram_used/total`; no GPU row when the files are missing)
-- **net** (up / down) and **disk** (read / write) per second with graphs
+- **CPU hall**: the total in big digits with its history, one rack column per core with its %, load average and uptime in the title bar
+- **RAM tank**: used % in big digits, used / total, available, swap as a second tank
+- **GPU crystal** (only when the machine reports a GPU: AMD `gpu_busy_percent`, `mem_info_vram_used/total`): busy % and VRAM
+- **Disk drums** (read / write) and **Network mast** (up / down): rates per second in big digits with graphs
 - **agents**: the processes the crew started, grouped by workflow phase (e.g. `Build · impl:A2  ⚗ node +3  180%`)
 - **proc**: top processes by CPU with **name and CPU% only**, Claude Code and its tool runs highlighted and tagged with the agent and phase that started them.
 
@@ -208,9 +213,9 @@ lib/mapping.mjs             events → stations / animations, tool-input summari
 lib/redact.mjs              secret redaction
 lib/state.mjs               reducer shared by the server and the browser (sessions, countries, repos, links)
 lib/transcript.mjs          transcript JSONL reader (tail mode)
-lib/statusline.mjs          herald board content (status line, repo rows, agent count, phases)
+lib/statusline.mjs          herald board content (status line, repo rows, agent count, phases) and each country's own status (countryStatus)
 lib/world.mjs               countries (order, colours, flags, sleeping), shelf packing, harbours
-lib/city.mjs                one country's city: districts, repo districts, quarters, A* walk grid, camera, hit-testing
+lib/city.mjs                one country's city: the seeded plan (districts, lots, roads, river, bridges, amenities), repo districts, quarters, weighted A* walk grid, camera, hit-testing
 lib/repos.mjs               repo / submodule / worktree + branch lookup (server only, cached)
 lib/xsession.mjs            cross-session messages: session index, resolver, incremental scanner (server only)
 lib/thoughts.mjs            the local-only thought log reader (server only)
@@ -232,6 +237,6 @@ test/                       unit tests
 
 ## ภาษาไทย (สรุป)
 
-Agent Lab แสดงการทำงานของ Claude Code เป็นโลกพิกเซลอาร์ตแบบสด: หนึ่ง session = หนึ่งประเทศ (เกาะลอยฟ้า สูงสุด 12 ประเทศ) · Archmage = เอเจนต์หลัก, sub-agent ทำงานในย่านตามเครื่องมือที่ใช้ · repo อื่นที่แตะ = ย่าน `folder · branch` · ข้อความข้าม session = เรือเหาะส่งสาร (ไม่แสดงเนื้อหา) · session ที่จบ / เงียบ 10 นาที = ประเทศหลับ · แตะเอเจนต์เพื่อดู thought log (อ่านได้เฉพาะเครื่องนี้ (localhost) ซ่อนความลับก่อนแสดง ไม่ส่งผ่าน LAN หรือ live stream) · รัน `npm start` (hook) / `npm run demo` / `npm run demo:world` / `npm run tail` แล้วเปิด http://localhost:6767 · แก้โค้ดเอง: `npm run dev` (หน้าเว็บเขียนด้วย TypeScript ใน `web/` → `npm install` ครั้งเดียว แล้ว `npm run build:web` คอมไพล์เป็น `public/*.js` + `lib/*.mjs` ที่ commit ไว้) · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง · event / feed / การ์ด / tooltip ไม่มีเนื้อหาข้อความ · repo ส่งแค่ชื่อโฟลเดอร์ + branch + key ที่ hash แล้ว
+Agent Lab แสดงการทำงานของ Claude Code เป็นโลกพิกเซลอาร์ตแบบสด: หนึ่ง session = หนึ่งประเทศ (เกาะลอยฟ้า สูงสุด 12 ประเทศ) · แต่ละเมืองมีผังของตัวเองสุ่มจาก session (ถนนโค้ง วงแหวน วงเวียน แม่น้ำ + สะพาน ตลาด วิหาร สวน โรงไฟฟ้า ท่าเรือ + ประภาคาร ลานจอด ไร่นา) เอเจนต์เดินบนถนน · ทุกประเทศมีป้ายสถานะของตัวเองใต้ชื่อ (เอเจนต์ทำงาน / ว่าง / รอ, context, ค่าใช้จ่าย, branch) · ศูนย์ข้อมูล (Datacenter) บนลานกลางเมือง = เครื่องนี้ แตะหรือกด B เพื่อดู CPU / RAM / GPU / ดิสก์ / เครือข่ายแบบใหญ่ · ทุกหน้าต่างที่เปิดมีปุ่ม ✕ ปิดได้ทั้งเมาส์และนิ้ว · คู่มือ (Guide) อ่านเป็นภาษาไทยได้ · Archmage = เอเจนต์หลัก, sub-agent ทำงานในย่านตามเครื่องมือที่ใช้ · repo อื่นที่แตะ = ย่าน `folder · branch` · ข้อความข้าม session = เรือเหาะส่งสาร (ไม่แสดงเนื้อหา) · session ที่จบ / เงียบ 10 นาที = ประเทศหลับ · แตะเอเจนต์เพื่อดู thought log (อ่านได้เฉพาะเครื่องนี้ (localhost) ซ่อนความลับก่อนแสดง ไม่ส่งผ่าน LAN หรือ live stream) · รัน `npm start` (hook) / `npm run demo` / `npm run demo:world` / `npm run tail` แล้วเปิด http://localhost:6767 · แก้โค้ดเอง: `npm run dev` (หน้าเว็บเขียนด้วย TypeScript ใน `web/` → `npm install` ครั้งเดียว แล้ว `npm run build:web` คอมไพล์เป็น `public/*.js` + `lib/*.mjs` ที่ commit ไว้) · ติดตั้ง hook ด้วย `node scripts/install-hooks.mjs --dry-run` แล้ว `--apply` · ข้อมูลไม่ออกนอกเครื่อง · event / feed / การ์ด / tooltip ไม่มีเนื้อหาข้อความ · repo ส่งแค่ชื่อโฟลเดอร์ + branch + key ที่ hash แล้ว
 
 License: MIT
