@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -319,4 +319,30 @@ test('datacenter: one shared island, packed with the countries (1..12), never ov
   const dist = (x, y) => Math.hypot(x - w6.w / 2, y - w6.h / 2);
   const avg = w6.countries.reduce((a, c) => a + dist(c.x + c.w / 2, c.y + c.h / 2), 0) / 6;
   assert.ok(dist(w6.dc.core.x, w6.dc.core.y) < avg, "the Datacenter sits among the countries");
+});
+
+test('datacenter at the centre: the island is the exact middle of the world, countries around it (1..12)', () => {
+  for (let n = 1; n <= 12; n++) {
+    const w = buildWorld(countries(stateWith(n, { agents: 2 }), T0));
+    const dc = w.dc;
+    assert.equal(dc.core.x, w.w / 2, `${n}: centred across`);
+    assert.equal(dc.core.y, w.h / 2, `${n}: centred down`);
+    const boxes = [dc, ...w.countries];
+    for (let i = 0; i < boxes.length; i++) {
+      const a = boxes[i];
+      assert.ok(a.x >= SEA && a.y >= SEA && a.x + a.w <= w.w - SEA && a.y + a.h <= w.h - SEA, `${n}: ${a.sid || 'dc'} inside with sea around`);
+      for (let j = i + 1; j < boxes.length; j++) {
+        const b = boxes[j];
+        assert.ok(a.x + a.w + SEA <= b.x || b.x + b.w + SEA <= a.x || a.y + a.h + SEA <= b.y || b.y + b.h + SEA <= a.y, `${n}: sea between ${a.sid || 'dc'} and ${b.sid}`);
+      }
+    }
+    // around it: countries west and east of the hub from 2 on, north and south too from 6 on
+    const cx = (c) => c.x + c.w / 2 - w.w / 2, cy = (c) => c.y + c.h / 2 - w.h / 2;
+    if (n >= 2) assert.ok(w.countries.some((c) => cx(c) < 0) && w.countries.some((c) => cx(c) > 0), `${n}: west and east`);
+    if (n >= 6) assert.ok(w.countries.some((c) => cy(c) < 0) && w.countries.some((c) => cy(c) > 0), `${n}: north and south`);
+    assert.ok(w.w / w.h > 0.6 && w.w / w.h < 4.5, `${n}: a sane map shape (${w.w}x${w.h})`);
+    assert.deepEqual(buildWorld(countries(stateWith(n, { agents: 2 }), T0)).countries.map((c) => [c.x, c.y]), w.countries.map((c) => [c.x, c.y]), `${n}: deterministic`);
+  }
+  const r = radialPack({ w: 100, h: 60 }, [{ w: 40, h: 40 }, { w: 40, h: 40 }], { sea: 10, aspect: 16 / 9 });
+  assert.equal(r.hub.x + 50, r.w / 2); assert.equal(r.hub.y + 30, r.h / 2);
 });

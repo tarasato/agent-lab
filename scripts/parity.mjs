@@ -19,6 +19,8 @@
 // and tools. The first diff of each scenario is printed; exit 1 on any diff.
 // Both servers run each step in lockstep; a step's `fs` change to the shared fixture (journal
 // results, new workflow runs, growing transcripts) is applied once, before either server runs it.
+// The /proc + /sys fixture has an AMD card (sysfs, hwmon, pci.ids) and a process with DRM fdinfo
+// (scenario 1 grows its engine time: the nvtop GPU % per process).
 // Scenarios 12-13 use a fixture with a main transcript, plain sub-agents and workflow runs
 // (journal.jsonl + workflows/<run>.json), in hook mode (backfill / sync / sweep) and in --tail mode.
 // Scenarios 16-21 (world fixture: real git checkouts made with the git CLI — repo, submodule,
@@ -72,8 +74,29 @@ function fakeProc(root) {
     fs.writeFileSync(path.join(proc, String(p.pid), 'stat'), `${p.pid} (${p.comm}) S ${p.ppid} 1 1 0 -1 0 0 0 0 0 7 3 0 0 20 0 1 0 ${p.start} 0 0`);
     fs.writeFileSync(path.join(proc, String(p.pid), 'cmdline'), p.cmdline || p.comm);
   }
-  fs.mkdirSync(path.join(sys, 'class', 'drm', 'card0', 'device'), { recursive: true });
-  fs.writeFileSync(path.join(sys, 'class', 'drm', 'card0', 'device', 'gpu_busy_percent'), '42\n');
+  // an AMD card (nvtop view): sysfs + hwmon + pci.ids, chromium 500 with two fds on one DRM client
+  // (+ a second client), and card1 without amdgpu files (no row)
+  const dev = path.join(sys, 'class', 'drm', 'card0', 'device');
+  fs.mkdirSync(path.join(dev, 'hwmon', 'hwmon3'), { recursive: true });
+  fs.mkdirSync(path.join(sys, 'class', 'drm', 'card1', 'device'), { recursive: true });
+  const files = {
+    gpu_busy_percent: '42\n', mem_busy_percent: '8\n', mem_info_vram_used: '1858142208\n', mem_info_vram_total: '8539602944\n',
+    mem_info_gtt_used: '316735488\n', mem_info_gtt_total: '25066635264\n', vcn_busy_percent: '3\n',
+    pp_dpm_sclk: '0: 500Mhz \n1: 1955Mhz *\n2: 2740Mhz \n', pp_dpm_mclk: '0: 96Mhz \n1: 1258Mhz *\n',
+    uevent: 'DRIVER=amdgpu\nPCI_ID=1002:7590\nPCI_SLOT_NAME=0000:03:00.0\n',
+  };
+  for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(dev, f), v);
+  const hw = { temp1_input: '50000\n', temp1_label: 'edge\n', temp2_input: '53000\n', temp2_label: 'junction\n', power1_average: '45000000\n', power1_cap: '175000000\n', fan1_input: '900\n', fan1_max: '3600\n', pwm1: '64\n', pwm1_max: '255\n', freq1_input: '1951000000\n', freq1_label: 'sclk\n' };
+  for (const [f, v] of Object.entries(hw)) fs.writeFileSync(path.join(dev, 'hwmon', 'hwmon3', f), v);
+  fs.writeFileSync(path.join(sys, 'pci.ids'), '1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t7590  Navi 44 [Radeon RX 9050 / 9060 XT]\n');
+  const fd = path.join(proc, '500', 'fd'), info = path.join(proc, '500', 'fdinfo');
+  fs.mkdirSync(fd, { recursive: true }); fs.mkdirSync(info, { recursive: true });
+  for (const [n, target] of [['5', '/dev/dri/renderD128'], ['6', '/dev/dri/renderD128'], ['12', '/dev/dri/card0'], ['3', '/tmp/x']]) fs.symlinkSync(target, path.join(fd, n));
+  const client = (id, vram, ns) => `drm-driver:\tamdgpu\ndrm-client-id:\t${id}\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t${vram} KiB\ndrm-memory-gtt: \t6152 KiB\ndrm-engine-gfx:\t${ns} ns\ndrm-engine-dec:\t0 ns\n`;
+  fs.writeFileSync(path.join(info, '5'), client(20, 95168, 67098079526));
+  fs.writeFileSync(path.join(info, '6'), client(20, 95168, 67098079526));
+  fs.writeFileSync(path.join(info, '12'), client(24, 12, 1000));
+  fs.writeFileSync(path.join(info, '3'), 'pos:\t0\n');
   return { proc, sys };
 }
 
@@ -555,6 +578,7 @@ const SCENARIOS = [
     id: 1, name: 'boot: snapshot, /api/state, heartbeat and sys frames over time',
     steps: (E) => [
       { name: 'idle 1 s', advance: 1000 },
+      { name: 'GPU: chromium\'s gfx time grows 1 s (fdinfo, nvtop list)', fs: (c) => { for (const n of ['5', '6']) fs.writeFileSync(path.join(c.proc, '500', 'fdinfo', n), fs.readFileSync(path.join(c.proc, '500', 'fdinfo', n), 'utf8').replace('67098079526 ns', '68098079526 ns')); }, advance: 3000 },
       { name: 'idle 15 s (heartbeat + sweep + sync)', advance: 15000 },
       { name: 'GET /api/state again', http: [{ path: '/api/state' }] },
     ],
@@ -894,7 +918,7 @@ async function runScenario(scenario, kinds) {
     // virtual start: whole seconds, after the fixture files are written (backfill window is relative)
     const epoch = Math.ceil(Date.now() / 1000) * 1000 + 2000;
     const { projects, transcript, ...more } = scenario.fixture ? scenario.fixture(dir, epoch) : fakeProjects(dir, !!scenario.transcript);
-    const ctx = { epoch, transcript, projects, lanIp: lanIp(), ...more };
+    const ctx = { epoch, transcript, projects, lanIp: lanIp(), proc, ...more };
     const servers = [];
     try {
       for (const k of kinds) servers.push(await startServer(k, { port: await freePort(), projects, proc, sys, epoch, extra: scenario.serverArgs || [] }));

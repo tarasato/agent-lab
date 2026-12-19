@@ -131,7 +131,10 @@ fn sampler_on_fixture_proc_and_sys() {
     assert_eq!(d["cores"], json!(agent_lab::sysmon::host_cores()));
     assert_eq!(d["load"], json!([1, 0.5, 0.25]));
     assert_eq!(d["mem"]["used"], json!(600 * 1024));
-    assert_eq!(d["gpu"], json!([{"name": "card0", "busy": 42, "vramUsed": null, "vramTotal": null}]));
+    assert_eq!(d["gpu"][0]["busy"], json!(42));
+    assert_eq!(d["gpu"][0]["vendor"], json!(null));
+    assert_eq!(d["gpu"][0]["procs"], json!([]));
+    assert_eq!(d["gpu"].as_array().unwrap().len(), 1);
     assert_eq!(d["uptime"], json!(1));
     assert_eq!(d["nproc"], json!(4));
     let procs = d["procs"].as_array().unwrap();
@@ -197,4 +200,51 @@ fn sampler_degrades_on_other_platforms() {
         keys,
         ["t", "platform", "cpu", "cores", "load", "mem", "net", "disk", "gpu", "procs", "nproc", "uptime"]
     );
+}
+
+#[test]
+fn sampler_nvtop_fdinfo_throttled() {
+    let root = Tmp::new("g");
+    let (proc_, sys) = (root.0.join("proc"), root.0.join("sys"));
+    let procs = vec![
+        P { pid: 300, ppid: 1, comm: "chromium", cmdline: None, ticks: 0, start: 5 },
+        P { pid: 301, ppid: 1, comm: "bash", cmdline: None, ticks: 0, start: 6 },
+    ];
+    fake_proc(&proc_, STAT_A, &procs);
+    let dev = sys.join("class").join("drm").join("card0").join("device");
+    fs::create_dir_all(dev.join("hwmon").join("hwmon3")).unwrap();
+    fs::write(dev.join("gpu_busy_percent"), "30\n").unwrap();
+    fs::write(dev.join("mem_info_vram_total"), "8388608\n").unwrap();
+    fs::write(dev.join("uevent"), "DRIVER=amdgpu\nPCI_ID=1002:7590\nPCI_SLOT_NAME=0000:03:00.0\n").unwrap();
+    fs::write(dev.join("hwmon").join("hwmon3").join("temp1_input"), "48000\n").unwrap();
+    fs::write(sys.join("pci.ids"), "1002  AMD\n\t7590  Navi 44 [Radeon RX 9060 XT]\n").unwrap();
+    let (fd_dir, info_dir) = (proc_.join("300").join("fd"), proc_.join("300").join("fdinfo"));
+    fs::create_dir_all(&fd_dir).unwrap();
+    fs::create_dir_all(&info_dir).unwrap();
+    std::os::unix::fs::symlink("/dev/dri/renderD128", fd_dir.join("7")).unwrap();
+    std::os::unix::fs::symlink("/dev/dri/renderD128", fd_dir.join("8")).unwrap();
+    std::os::unix::fs::symlink("/tmp/not-a-gpu", fd_dir.join("9")).unwrap();
+    let info = |ns: &str| {
+        format!("drm-driver:\tamdgpu\ndrm-client-id:\t20\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t1024 KiB\ndrm-engine-gfx:\t{ns} ns\n")
+    };
+    for fd in ["7", "8"] {
+        fs::write(info_dir.join(fd), info("1000000000")).unwrap();
+    }
+    let mut s = Sampler::new(SamplerOpts { proc_root: proc_.clone(), sys_root: sys.clone(), platform: "linux".into() });
+    let none = IndexMap::new();
+    s.sample(1000.0, &[], &none);
+    let d = s.sample(2000.0, &[], &none).unwrap();
+    assert_eq!(d["gpu"][0]["model"], json!("AMD Radeon RX 9060 XT"));
+    assert_eq!(d["gpu"][0]["temp"], json!(48));
+    assert_eq!(
+        d["gpu"][0]["procs"],
+        json!([{"pid": 300, "name": "chromium", "vram": 1048576, "gtt": null, "gpu": null, "media": null}])
+    );
+    for fd in ["7", "8"] {
+        fs::write(info_dir.join(fd), info("1500000000")).unwrap();
+    }
+    let d = s.sample(3000.0, &[], &none).unwrap();
+    assert_eq!(d["gpu"][0]["procs"][0]["gpu"], json!(null), "scanned at most every 2 s");
+    let d = s.sample(4000.0, &[], &none).unwrap();
+    assert_eq!(d["gpu"][0]["procs"][0]["gpu"], json!(25));
 }

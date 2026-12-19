@@ -295,10 +295,8 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
             let min = a1["minAgentCpu"].as_f64().unwrap_or(0.5);
             to_value(&sp::pick_procs(&rows, top, max, min))
         }
-        "parseGpu" => {
-            let opt = |k: &str| a1.get(k).filter(|v| !v.is_null()).map(js::js_string);
-            let (b, u, t) = (opt("busy"), opt("vramUsed"), opt("vramTotal"));
-            sp::parse_gpu(&s_of(a0), b.as_deref(), u.as_deref(), t.as_deref()).unwrap_or(Value::Null)
+        "parseGpu" | "parseUevent" | "parseDpm" | "pciName" | "parseFdinfo" | "gpuProcRows" | "nvidiaGpus" => {
+            sp::parity_call(f, input).unwrap_or(Value::Null)
         }
         // transcript.mjs
         "parseJsonl" => {

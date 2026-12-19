@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, rate, parsePidStat,
-  procName, looksLikeTest, isClaudeProc, classifyProcs, linkShells, cmdMatches, pickProcs, parseGpu, fmtBytes, sparkline,
+  procName, looksLikeTest, isClaudeProc, classifyProcs, linkShells, cmdMatches, pickProcs, parseGpu, parseUevent, parseDpm, pciName, parseFdinfo, gpuProcRows, nvidiaGpus, fmtBytes, sparkline,
 } from '../lib/sysparse.mjs';
 import { createSampler, claudeAncestor } from '../lib/sysmon.mjs';
 import { createLabServer, labAgents } from '../server.mjs';
@@ -198,10 +198,56 @@ test('pickProcs: busiest first, plus busy / linked Claude Code processes, capped
   assert.ok(!out.some((r) => r.pid === 7), 'idle unlinked helpers stay out');
 });
 
+const GPU_NULLS = { vendor: null, model: null, memBusy: null, gttUsed: null, gttTotal: null, sclk: null, sclkMax: null, mclk: null, mclkMax: null, enc: null, dec: null, encShared: false, temp: null, tempHot: null, tempMem: null, power: null, powerCap: null, fan: null, fanMax: null, fanPct: null, procs: [] };
+
 test('GPU sysfs values: AMD busy / VRAM, missing files handled', () => {
-  assert.deepEqual(parseGpu('card0', { busy: '7\n', vramUsed: '1024\n', vramTotal: '8192\n' }), { name: 'card0', busy: 7, vramUsed: 1024, vramTotal: 8192 });
-  assert.deepEqual(parseGpu('card1', { busy: null, vramUsed: null, vramTotal: '4096' }), { name: 'card1', busy: null, vramUsed: null, vramTotal: 4096 });
+  assert.deepEqual(parseGpu('card0', { busy: '7\n', vramUsed: '1024\n', vramTotal: '8192\n' }), { name: 'card0', busy: 7, vramUsed: 1024, vramTotal: 8192, ...GPU_NULLS });
+  assert.deepEqual(parseGpu('card1', { busy: null, vramUsed: null, vramTotal: '4096' }), { name: 'card1', busy: null, vramUsed: null, vramTotal: 4096, ...GPU_NULLS });
   assert.equal(parseGpu('card2', {}), null, 'no amdgpu files (Intel / NVIDIA proprietary): no GPU row');
+});
+
+test('nvtop: AMD card with hwmon sensors, clocks, VCN and the pci.ids name', () => {
+  const g = parseGpu('card0', {
+    busy: '22\n', vramUsed: '1858142208\n', vramTotal: '8539602944\n', memBusy: '8\n', gttUsed: '316735488\n', gttTotal: '25066635264\n', vcn: '3\n',
+    sclk: '0: 500Mhz \n1: 1955Mhz *\n2: 2740Mhz \n', mclk: '0: 96Mhz \n5: 1258Mhz *\n', uevent: 'DRIVER=amdgpu\nPCI_ID=1002:7590\n', model: 'AMD Radeon RX 9060 XT',
+    hwmon: { temp1_input: '50000\n', temp1_label: 'edge\n', temp2_input: '53000\n', temp2_label: 'junction\n', temp3_input: '72000\n', temp3_label: 'mem\n', power1_average: '45000000\n', power1_cap: '175000000\n', fan1_input: '1200\n', fan1_max: '3600\n', pwm1: '128\n', freq1_input: '1951000000\n', freq1_label: 'sclk\n' },
+  });
+  assert.deepEqual({ ...g, procs: undefined }, {
+    name: 'card0', busy: 22, vramUsed: 1858142208, vramTotal: 8539602944, vendor: 'amd', model: 'AMD Radeon RX 9060 XT', memBusy: 8, gttUsed: 316735488, gttTotal: 25066635264,
+    sclk: 1951, sclkMax: 2740, mclk: 1258, mclkMax: 1258, enc: 3, dec: 3, encShared: true, temp: 50, tempHot: 53, tempMem: 72, power: 45, powerCap: 175, fan: 1200, fanMax: 3600, fanPct: 50, procs: undefined,
+  });
+  assert.deepEqual(parseUevent('DRIVER=amdgpu\nPCI_ID=1002:7590\nPCI_SLOT_NAME=0000:03:00.0\n'), { driver: 'amdgpu', slot: '0000:03:00.0', vendor: '1002', device: '7590' });
+  assert.deepEqual(parseDpm('0: 500Mhz \n1: 1955Mhz *\n2: 2740Mhz \n'), { cur: 1955, max: 2740 });
+  assert.equal(parseDpm('nothing'), null);
+  const ids = '1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t7590  Navi 44 [Radeon RX 9050 / 9060 XT]\n\t1234  Plain\n10de  NVIDIA Corporation\n';
+  assert.equal(pciName(ids, '1002', '7590'), 'AMD Radeon RX 9050 / 9060 XT');
+  assert.equal(pciName(ids, '1002', '1234'), 'AMD Plain');
+  assert.equal(pciName(ids, '10de', '7590'), null);
+});
+
+test('nvtop: fdinfo clients → per-process VRAM and GPU % between scans', () => {
+  const c = parseFdinfo('drm-driver:\tamdgpu\ndrm-client-id:\t20\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t95168 KiB\ndrm-memory-gtt: \t6152 KiB\ndrm-engine-gfx:\t2000000000 ns\ndrm-engine-compute:\t0 ns\ndrm-engine-dec:\t500000000 ns\ndrm-engine-sdma:\t9 ns\ndrm-engine-capacity-gfx:\t2\n');
+  assert.deepEqual(c, { driver: 'amdgpu', pdev: '0000:03:00.0', client: '20', vram: 95168 * 1024, gtt: 6152 * 1024, gpuNs: 2e9, mediaNs: 5e8 });
+  assert.equal(parseFdinfo('pos: 0\nflags: 1\n'), null, 'not a DRM file');
+  const rows = gpuProcRows([
+    { card: 'card0', pid: 7, name: 'game', vram: 100, gtt: 1, gpuNs: 3e9, mediaNs: 5e8, prev: { gpuNs: 2e9, mediaNs: 5e8, at: 0 } },
+    { card: 'card0', pid: 7, name: 'game', vram: 50, gtt: null, gpuNs: 1e9, mediaNs: null, prev: { gpuNs: 0.5e9, mediaNs: null, at: 0 } },
+    { card: 'card0', pid: 9, name: 'new', vram: 500, gtt: null, gpuNs: 1e9, mediaNs: null, prev: null },
+  ], 2000, 16);
+  assert.deepEqual(rows, [
+    { card: 'card0', pid: 7, name: 'game', vram: 150, gtt: 1, gpu: 75, media: 0 },
+    { card: 'card0', pid: 9, name: 'new', vram: 500, gtt: null, gpu: null, media: null },
+  ], '1.5 s of engine time in 2 s = 75 %; a client seen for the first time has no % yet');
+});
+
+test('nvtop: NVIDIA from nvidia-smi CSV, compute apps matched by bus id', () => {
+  const smi = '0, NVIDIA GeForce RTX 3090, 37, 12, 2048, 24576, 61, 123.45, 350.00, 30, 1710, 9751, 2100, 9751, 00000000:01:00.0, 3, 0\n';
+  const [g] = nvidiaGpus(smi, '1234, /usr/bin/python3, 1500, 00000000:01:00.0\n9, x, 1, 00000000:09:00.0\n');
+  assert.equal(g.name, 'nvidia0');
+  assert.equal(g.model, 'NVIDIA GeForce RTX 3090');
+  assert.deepEqual([g.busy, g.vramUsed, g.temp, g.power, g.fanPct, g.sclk, g.enc, g.dec], [37, 2048 * 1048576, 61, 123.5, 30, 1710, 3, 0]);
+  assert.deepEqual(g.procs, [{ pid: 1234, name: 'python3', vram: 1500 * 1048576, gtt: null, gpu: null, media: null }]);
+  assert.deepEqual(nvidiaGpus('', ''), []);
 });
 
 test('formatting helpers', () => {
@@ -250,7 +296,7 @@ test('sampler on fixture /proc + /sys: CPU %, link to the agent, GPU, no command
   assert.equal(d.cpu.total, 66.7);
   assert.deepEqual(d.load, [1, 0.5, 0.25]);
   assert.equal(d.mem.used, 600 * 1024);
-  assert.deepEqual(d.gpu, [{ name: 'card0', busy: 42, vramUsed: null, vramTotal: null }]);
+  assert.deepEqual(d.gpu, [{ name: 'card0', busy: 42, vramUsed: null, vramTotal: null, ...GPU_NULLS }]);
   const node = d.procs.find((p) => p.pid === 202);
   assert.deepEqual(node, { pid: 202, name: 'node', cpu: 80, role: 'agent', test: true, link: { sid: 'S', aid: 'impl-a2' } });
   assert.deepEqual(d.procs.find((p) => p.pid === 100).link, { sid: 'S', aid: 'main' }, 'Claude Code itself = the Lab Head of its session');
@@ -258,6 +304,38 @@ test('sampler on fixture /proc + /sys: CPU %, link to the agent, GPU, no command
   assert.ok(!/SECRET|secret-flag|--test|cli\.js|npm test/.test(json), 'no command lines or titles leave the server');
   assert.equal(claudeAncestor(202, proc), 100);
   assert.equal(claudeAncestor(999, proc), 0);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('sampler nvtop: hwmon, pci.ids name and the per-process list from fdinfo (throttled to 2 s)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-gpu-'));
+  const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
+  const base = [{ pid: 300, ppid: 1, comm: 'chromium', ticks: 0, start: 5 }, { pid: 301, ppid: 1, comm: 'bash', ticks: 0, start: 6 }];
+  fakeProc(proc, { stat: STAT_A, procs: base });
+  const dev = path.join(sys, 'class', 'drm', 'card0', 'device');
+  fs.mkdirSync(path.join(dev, 'hwmon', 'hwmon3'), { recursive: true });
+  for (const [f, v] of Object.entries({ gpu_busy_percent: '30\n', mem_info_vram_used: '1048576\n', mem_info_vram_total: '8388608\n', uevent: 'DRIVER=amdgpu\nPCI_ID=1002:7590\nPCI_SLOT_NAME=0000:03:00.0\n' })) fs.writeFileSync(path.join(dev, f), v);
+  fs.writeFileSync(path.join(dev, 'hwmon', 'hwmon3', 'temp1_input'), '48000\n');
+  fs.writeFileSync(path.join(sys, 'pci.ids'), '1002  AMD\n\t7590  Navi 44 [Radeon RX 9060 XT]\n');
+  const fdDir = path.join(proc, '300', 'fd'), infoDir = path.join(proc, '300', 'fdinfo');
+  fs.mkdirSync(fdDir, { recursive: true }); fs.mkdirSync(infoDir, { recursive: true });
+  fs.symlinkSync('/dev/dri/renderD128', path.join(fdDir, '7'));
+  fs.symlinkSync('/dev/dri/renderD128', path.join(fdDir, '8')); // a dup of the same client: counted once
+  fs.symlinkSync('/tmp/not-a-gpu', path.join(fdDir, '9'));
+  const info = (ns) => `drm-driver:\tamdgpu\ndrm-client-id:\t20\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t1024 KiB\ndrm-engine-gfx:\t${ns} ns\n`;
+  for (const fd of ['7', '8']) fs.writeFileSync(path.join(infoDir, fd), info(1e9));
+  fs.writeFileSync(path.join(infoDir, '9'), 'pos: 0\n');
+  const s = createSampler({ procRoot: proc, sysRoot: sys, platform: 'linux' });
+  s.sample(1000);
+  let d = s.sample(2000);
+  assert.equal(d.gpu[0].model, 'AMD Radeon RX 9060 XT');
+  assert.equal(d.gpu[0].temp, 48);
+  assert.deepEqual(d.gpu[0].procs, [{ pid: 300, name: 'chromium', vram: 1048576, gtt: null, gpu: null, media: null }]);
+  for (const fd of ['7', '8']) fs.writeFileSync(path.join(infoDir, fd), info(1.5e9));
+  d = s.sample(3000);
+  assert.equal(d.gpu[0].procs[0].gpu, null, 'scanned at most every 2 s');
+  d = s.sample(4000);
+  assert.equal(d.gpu[0].procs[0].gpu, 25, '0.5 s of gfx time in 2 s');
   fs.rmSync(root, { recursive: true, force: true });
 });
 

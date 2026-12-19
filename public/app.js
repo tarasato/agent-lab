@@ -99,7 +99,12 @@ const boardKey = (h) => (h ? `board:${h.id}:${h.sid || ''}` : null);
 /** A tap on the mainboard: the PCH (or the lists) shows / hides the lists, a country header flies there. */
 function boardAct(key) {
     const [, id, sid] = key.split(':');
-    if (id === 'pch' || id === 'lists') {
+    if (id === 'gpu')
+        btopNvtop = !btopNvtop;
+    else if (id === 'nvclose')
+        btopNvtop = false;
+    else if (id === 'nvtop') { /* taps inside the nvtop panel do nothing */ }
+    else if (id === 'pch' || id === 'lists') {
         btopLists = !boardLists;
         try {
             localStorage.setItem('agentlab.btopLists', btopLists ? '1' : '0');
@@ -421,7 +426,7 @@ let btopLists = (() => { try {
 catch {
     return null;
 } })();
-let boardHits = [], boardLists = false;
+let boardHits = [], boardLists = false, btopNvtop = false;
 /** Every country as the mainboard shows it (one expansion header each), in world order. */
 function boardCountries() {
     const nowMs = now();
@@ -457,7 +462,7 @@ function drawBtopView() {
     const title = vctx.measureText(T.city.dc.title).width <= room ? T.city.dc.title : T.city.dc.name;
     if (vctx.measureText(title).width <= room)
         vctx.fillText(title, tx, top / 2);
-    const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll });
+    const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll, nvtop: btopNvtop, nvtopLabel: T.city.dc.nvtop });
     boardHits = res.hits;
     boardLists = res.lists;
     boardMaxScroll = res.maxScroll;
@@ -1192,6 +1197,11 @@ window.addEventListener('keydown', (e) => {
         return;
     }
     if (e.key === 'Escape') {
+        if ($('guide').hidden && btopOn && btopNvtop) {
+            btopNvtop = false;
+            btopKey = '';
+            return;
+        }
         if ($('guide').hidden && btopOn)
             setBtop(false);
         $('guide').hidden = true;
@@ -1327,4 +1337,4 @@ catch { /* ignore */ }
 resize();
 connect();
 requestAnimationFrame(frame);
-window.__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid, aid) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll }; } };
+window.__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid, aid) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll, nvtop: btopNvtop }; } };

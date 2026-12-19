@@ -10,7 +10,7 @@ import { boardLayout, along } from '/lib/board.mjs';
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
 /** Rolling history of samples for the graphs. */
 export function createHistory() {
-    return { cpu: [], cores: [], rx: [], tx: [], read: [], write: [], gpu: [], last: null, at: 0 };
+    return { cpu: [], cores: [], rx: [], tx: [], read: [], write: [], gpu: [], gpus: [], last: null, at: 0 };
 }
 export function pushSample(h, d) {
     const push = (arr, v) => { arr.push(v); if (arr.length > HIST)
@@ -24,6 +24,14 @@ export function pushSample(h, d) {
     push(h.read, d.disk ? d.disk.read : 0);
     push(h.write, d.disk ? d.disk.write : 0);
     push(h.gpu, d.gpu && d.gpu[0] && d.gpu[0].busy != null ? d.gpu[0].busy : 0);
+    (d.gpu || []).forEach((g, i) => {
+        if (!h.gpus[i])
+            h.gpus[i] = { busy: [], vram: [] };
+        push(h.gpus[i].busy, g.busy ?? 0);
+        push(h.gpus[i].vram, g.vramTotal ? ((g.vramUsed || 0) / g.vramTotal) * 100 : 0);
+    });
+    if (h.gpus.length > (d.gpu || []).length)
+        h.gpus.length = (d.gpu || []).length;
     h.last = d;
     h.at = Date.now();
 }
@@ -91,7 +99,7 @@ export function drawBtop(c, box, h, info) {
     c.clip();
     c.translate(ox, oy);
     c.scale(s, s);
-    drawBoard(c, L, d, countries, t, font, info, ALL);
+    drawBoard(c, L, h, countries, t, font, info, ALL);
     c.restore();
     if (maxScroll > 0) { // a scroll thumb on the right edge
         const th = Math.max(20 * dpr, (bb.h * bb.h) / (L.BH * s + 2 * pad));
@@ -102,6 +110,8 @@ export function drawBtop(c, box, h, info) {
     const inBox = (r) => r.y + r.h > bb.y && r.y < bb.y + bb.h;
     if (inBox(toPx(L.pch)))
         hits.push({ id: 'pch', ...toPx(L.pch) });
+    if (d && d.gpu && d.gpu.length && inBox(toPx(L.pcie)))
+        hits.push({ id: 'gpu', ...toPx(L.pcie) });
     L.headers.forEach((r, i) => { if (countries[i] && inBox(toPx(r)))
         hits.push({ id: 'header', sid: countries[i].sid, ...toPx(r) }); });
     // the lists: beside the board, or over its lower part (portrait) / right half (landscape)
@@ -112,6 +122,42 @@ export function drawBtop(c, box, h, info) {
         drawBoardLists(c, lb, h, info, side ? null : (info.listsHint || 'tap the PCH to hide'));
         if (!side)
             hits.push({ id: 'lists', ...lb });
+    }
+    // nvtop (tap the GPU card): over the lists beside the board, else over the board's right half /
+    // lower part; its own ✕ closes it
+    if (info.nvtop) {
+        const nb = side ? { x: box.x + box.w - listW, y: box.y, w: listW, h: box.h }
+            : portrait ? { x: box.x, y: box.y + Math.round(box.h * 0.3), w: box.w, h: box.h - Math.round(box.h * 0.3) }
+                : { x: box.x + Math.round(box.w * 0.42), y: box.y, w: box.w - Math.round(box.w * 0.42), h: box.h };
+        const xs = Math.round(26 * dpr), head = xs + Math.round(8 * dpr);
+        c.fillStyle = BG;
+        c.fillRect(nb.x, nb.y, nb.w, nb.h);
+        c.strokeStyle = hexA(COL.gpu, 0.8);
+        c.lineWidth = Math.max(1, 1.5 * dpr);
+        c.strokeRect(nb.x + 0.5, nb.y + 0.5, nb.w - 1, nb.h - 1);
+        c.font = `800 ${Math.round(12 * dpr)}px Consolas, "DejaVu Sans Mono", monospace`;
+        c.textAlign = 'left';
+        c.textBaseline = 'middle';
+        c.fillStyle = COL.gpu;
+        c.fillText(info.nvtopLabel || 'GPU · nvtop', nb.x + 10 * dpr, nb.y + head / 2);
+        drawNvtop(c, { x: nb.x + 1, y: nb.y + head, w: nb.w - 2, h: nb.h - head - 1 }, h, dpr);
+        const cx = nb.x + nb.w - xs / 2 - 6 * dpr, cy = nb.y + 4 * dpr + xs / 2;
+        c.fillStyle = 'rgba(20,24,40,0.95)';
+        c.beginPath();
+        c.arc(cx, cy, xs / 2, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = COL.gpu;
+        c.stroke();
+        c.font = `800 ${Math.round(xs * 0.5)}px Consolas, "DejaVu Sans Mono", monospace`;
+        c.textAlign = 'center';
+        c.fillStyle = '#ffffff';
+        c.fillText('✕', cx, cy + dpr * 0.5);
+        for (let i = hits.length - 1; i >= 0; i--) {
+            const x = hits[i];
+            if (x.x < nb.x + nb.w && x.x + x.w > nb.x && x.y < nb.y + nb.h && x.y + x.h > nb.y)
+                hits.splice(i, 1);
+        }
+        hits.push({ id: 'nvclose', x: cx - xs / 2, y: cy - xs / 2, w: xs, h: xs }, { id: 'nvtop', ...nb });
     }
     c.restore();
     // parts under the lists overlay are not tappable (a tap there hides the lists)
@@ -159,6 +205,160 @@ export function drawBoardLists(c, lb, h, info, hint) {
         drawProcs(pen, X, Y + lh * 0.6, W, H - lh * 0.6, d, info);
     c.restore();
 }
+// ------------------------------------------------------------------ nvtop (tap the GPU card)
+const fmtPct = (v) => (v == null ? '—' : `${Math.round(v)}%`);
+const fmtMhz = (cur, max) => (cur == null ? '—' : max != null && max !== cur ? `${cur}/${max}MHz` : `${cur}MHz`);
+/**
+ * The nvtop view in screen box lb: per GPU a header (name, driver), its meters (GPU %, memory
+ * controller %, VRAM, GTT), sensors (temperature, power, fan), clocks and encode / decode, the
+ * utilisation history (GPU % above, VRAM % below), then the processes using the GPU(s): pid,
+ * program, VRAM, GPU % and media (encode / decode) % — like nvtop. Only numbers and process names.
+ */
+export function drawNvtop(c, lb, h, dpr, hint = null) {
+    const d = h.last;
+    c.save();
+    c.fillStyle = BG;
+    c.fillRect(lb.x, lb.y, lb.w, lb.h);
+    const fs = Math.max(Math.round(9 * dpr), Math.min(Math.round(13 * dpr), Math.floor(lb.w / 58), Math.floor(lb.h / 24)));
+    const mono = (w = 500) => `${w} ${fs}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Menlo", monospace`;
+    c.font = mono();
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    const cw = c.measureText('0').width, lh = Math.round(fs * 1.3);
+    const pen = { c, fs, cw, lh, mono, dpr };
+    const p2 = Math.round(fs * 0.8);
+    const top = hint == null ? 0 : lh;
+    const X = lb.x + p2, W = lb.w - 2 * p2;
+    let Y = lb.y + p2 + top + lh * 0.6;
+    const bottom = lb.y + lb.h - p2;
+    if (hint != null) {
+        c.fillStyle = DIM;
+        c.fillText(cut(hint, Math.floor(W / cw)), X, lb.y + p2 + lh * 0.4);
+    }
+    const gpus = (d && d.gpu) || [];
+    if (!gpus.length) {
+        frame(pen, X, Y, W, Math.min(bottom - Y, lh * 4), 'nvtop', COL.gpu);
+        c.fillStyle = DIM;
+        c.fillText(cut(d ? 'no GPU reported (AMD sysfs / fdinfo · NVIDIA nvidia-smi)' : 'waiting for the first sample…', Math.floor(W / cw) - 2), X + cw, Y + lh * 1.2);
+        c.restore();
+        return;
+    }
+    const cols = Math.floor(W / cw) - 2;
+    const procs = gpus.flatMap((g, gi) => g.procs.map((p) => ({ ...p, gi })));
+    // room: each GPU gets its stat lines + a history graph; the process table keeps at least 4 rows
+    const statLines = 4;
+    const procH = Math.max(lh * 6, Math.min(lh * (procs.length + 3), (bottom - Y) * 0.42));
+    const perGpu = (bottom - Y - procH - lh * 0.6) / gpus.length;
+    gpus.forEach((g, gi) => {
+        const fh = Math.max(lh * (statLines + 2.5), Math.min(perGpu - lh * 0.6, lh * (statLines + 10)));
+        const right = [g.vendor ? g.vendor.toUpperCase() : '', g.name].filter(Boolean).join(' · ');
+        frame(pen, X, Y, W, fh, `GPU${gi} ${cut(g.model || g.name, Math.max(8, cols - right.length - 12))}`, COL.gpu, right);
+        let yy = Y + lh * 1.1;
+        const x0 = X + cw;
+        const half = Math.floor(cols / 2);
+        const meterRow = (label, pct, extra, x, width, color) => {
+            c.fillStyle = DIM;
+            c.fillText(label, x, yy);
+            const cells = Math.max(4, Math.min(20, width - label.length - extra.length - 3));
+            meter(pen, x + (label.length + 1) * cw, yy, cells, pct ?? 0, color);
+            c.fillStyle = pct == null ? DIM : HI;
+            c.fillText(extra, x + (label.length + 2 + cells) * cw, yy);
+        };
+        const vramPct = g.vramTotal ? ((g.vramUsed || 0) / g.vramTotal) * 100 : null;
+        meterRow('GPU', g.busy, fmtPct(g.busy), x0, half);
+        meterRow('MEM', vramPct, g.vramTotal ? `${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : '—', x0 + half * cw, cols - half, '#ffc247');
+        yy += lh;
+        const sens = [
+            `TEMP ${g.temp == null ? '—' : g.temp.toFixed(0) + '°C'}${g.tempHot != null ? ` hot ${g.tempHot.toFixed(0)}°C` : ''}${g.tempMem != null ? ` mem ${g.tempMem.toFixed(0)}°C` : ''}`,
+            `POW ${g.power == null ? '—' : g.power.toFixed(0) + (g.powerCap ? `/${g.powerCap.toFixed(0)}` : '') + 'W'}`,
+            `FAN ${g.fan != null ? g.fan + 'RPM' : ''}${g.fanPct != null ? `${g.fan != null ? ' ' : ''}${g.fanPct}%` : g.fan == null ? '—' : ''}`,
+        ];
+        c.fillStyle = g.temp != null && g.temp >= 85 ? '#ff4d5e' : TXT;
+        c.fillText(cut(sens.join('  '), cols), x0, yy);
+        yy += lh;
+        const clk = [`GFX ${fmtMhz(g.sclk, g.sclkMax)}`, `MEM ${fmtMhz(g.mclk, g.mclkMax)}`,
+            g.encShared ? `ENC/DEC ${fmtPct(g.enc)}` : `ENC ${fmtPct(g.enc)} DEC ${fmtPct(g.dec)}`,
+            g.memBusy != null ? `MEMCTL ${fmtPct(g.memBusy)}` : '', g.gttTotal ? `GTT ${fmtBytes(g.gttUsed || 0)}/${fmtBytes(g.gttTotal)}` : ''].filter(Boolean);
+        c.fillStyle = TXT;
+        c.fillText(cut(clk.join('  '), cols), x0, yy);
+        yy += lh * 0.7;
+        // history: GPU % up from the middle line, VRAM % down from it (btop's net style)
+        const gh = h.gpus[gi];
+        const gTop = yy, gH = Y + fh - lh * 0.5 - gTop;
+        if (gh && gH > lh) {
+            const gw = W - 2 * cw;
+            dotGraph(pen, x0, gTop, gw, gH / 2, gh.busy.map((v) => v / 100), (k) => heat(k * 100));
+            dotGraph(pen, x0, gTop + gH / 2, gw, gH / 2, gh.vram.map((v) => v / 100), () => '#ffc247', false);
+            c.font = mono(700);
+            c.fillStyle = COL.gpu;
+            c.fillText(`gpu ${fmtPct(g.busy)}`, x0, gTop + fs * 0.6);
+            c.fillStyle = '#ffc247';
+            c.fillText(`vram ${fmtPct(vramPct)}`, x0, gTop + gH - fs * 0.6);
+            c.font = mono();
+        }
+        Y += fh + lh * 0.6;
+    });
+    // the processes using the GPU(s)
+    const ph = bottom - Y;
+    frame(pen, X, Y, W, ph, 'processes', COL.proc, `${procs.length} using the GPU`);
+    let yy = Y + lh * 1.05;
+    const multi = gpus.length > 1;
+    const pidW = 8, gpuW = multi ? 4 : 0, memW = 8, pctW = 6, medW = cols >= 52 ? 7 : 0;
+    const nameW = Math.max(6, cols - pidW - gpuW - memW - pctW - medW - 1);
+    const head = (xx, s0, right = false) => { c.textAlign = right ? 'right' : 'left'; c.fillText(s0, xx, yy); c.textAlign = 'left'; };
+    c.font = mono(700);
+    c.fillStyle = DIM;
+    let xx = X + cw;
+    head(xx, 'Pid');
+    xx += pidW * cw;
+    if (multi) {
+        head(xx, 'Gpu');
+        xx += gpuW * cw;
+    }
+    head(xx, 'Program');
+    const xr = X + W - cw;
+    if (medW)
+        head(xr, 'Enc/D', true);
+    head(xr - medW * cw, 'Gpu%', true);
+    head(xr - (medW + pctW) * cw, 'Vram', true);
+    c.font = mono();
+    if (!procs.length) {
+        yy += lh;
+        c.fillStyle = DIM;
+        c.fillText(cut(d && d.platform === 'linux' ? 'no process with an open GPU this user can see' : 'process list: Linux only', cols), X + cw, yy);
+    }
+    const room = Math.max(1, Math.floor((ph - lh * 1.6) / lh));
+    const sorted = procs.slice().sort((a, b) => (b.gpu ?? -1) - (a.gpu ?? -1) || (b.vram ?? -1) - (a.vram ?? -1) || a.pid - b.pid);
+    const fit = sorted.length > room ? Math.max(1, room - 1) : room;
+    for (const p of sorted.slice(0, fit)) {
+        yy += lh;
+        xx = X + cw;
+        c.fillStyle = DIM;
+        c.fillText(String(p.pid), xx, yy);
+        xx += pidW * cw;
+        if (multi) {
+            c.fillText(String(p.gi), xx, yy);
+            xx += gpuW * cw;
+        }
+        c.fillStyle = HI;
+        c.fillText(cut(p.name, nameW - 1), xx, yy);
+        c.textAlign = 'right';
+        if (medW) {
+            c.fillStyle = p.media ? '#9b7bff' : DIM;
+            c.fillText(p.media == null ? '—' : p.media.toFixed(0) + '%', xr, yy);
+        }
+        c.fillStyle = p.gpu == null ? DIM : heat(Math.min(100, p.gpu));
+        c.fillText(p.gpu == null ? '—' : (p.gpu >= 100 ? '100' : p.gpu.toFixed(1)), xr - medW * cw, yy);
+        c.fillStyle = '#ffc247';
+        c.fillText(p.vram == null ? '—' : fmtBytes(p.vram), xr - (medW + pctW) * cw, yy);
+        c.textAlign = 'left';
+    }
+    if (sorted.length > fit) {
+        c.fillStyle = DIM;
+        c.fillText(`+${sorted.length - fit} more`, X + cw, yy + lh);
+    }
+    c.restore();
+}
 export const createBoardCache = () => ({ cv: null, key: '', builds: 0 });
 const CACHE_MAX_PX = 2400; // the cached static layer is at most this wide; closer than that it is drawn directly
 /**
@@ -186,7 +386,7 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
             const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, hh) : Object.assign(document.createElement('canvas'), { width: w, height: hh });
             const g = cv.getContext('2d');
             g.scale(sc, sc);
-            drawBoard(g, L, h.last, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * sc >= minPx }, opts.full);
+            drawBoard(g, L, h, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * sc >= minPx }, opts.full);
             cache.cv = cv;
             cache.key = key;
             cache.builds++;
@@ -198,9 +398,9 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
     else {
         c.translate(at.x, at.y);
         c.scale(at.s, at.s);
-        drawBoard(c, L, h.last, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * at.s >= minPx }, opts.full);
+        drawBoard(c, L, h, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * at.s >= minPx }, opts.full);
     }
-    drawBoard(c, L, h.last, countries, t, font, info, { st: false, dy: true, lite, show: (u) => u * at.s >= minPx }, opts.full);
+    drawBoard(c, L, h, countries, t, font, info, { st: false, dy: true, lite, show: (u) => u * at.s >= minPx }, opts.full);
     if (opts.hot) {
         const part = boardParts(L, countries).find((p) => (p.id === 'header' ? 'header:' + p.sid : p.id) === opts.hot);
         if (part) {
@@ -241,7 +441,7 @@ export function boardPartTip(id, d, k) {
         return mem.swapTotal ? `Swap · ${fmtBytes(mem.swapUsed || 0)} / ${fmtBytes(mem.swapTotal)}` : 'Swap · none';
     if (id === 'gpu') {
         const g = d.gpu && d.gpu[0];
-        return g ? `GPU · ${g.name || 'GPU'} · ${g.busy == null ? '—' : g.busy.toFixed(0) + '%'}${g.vramTotal ? ` · VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : ''}` : 'PCIe x16 · no GPU reported';
+        return g ? `GPU · ${g.model || g.name || 'GPU'} · ${g.busy == null ? '—' : g.busy.toFixed(0) + '%'}${g.vramTotal ? ` · VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : ''}${g.temp != null ? ` · ${g.temp.toFixed(0)}°C` : ''}${g.power != null ? ` · ${g.power.toFixed(0)}W` : ''}${(d.gpu || []).length > 1 ? ` · +${d.gpu.length - 1} GPU` : ''}` : 'PCIe x16 · no GPU reported';
     }
     if (id === 'm2')
         return d.disk ? `M.2 NVMe · read ${fmtBytes(d.disk.read)}/s · write ${fmtBytes(d.disk.write)}/s` : 'M.2 NVMe · disk n/a';
@@ -255,8 +455,9 @@ export function boardPartTip(id, d, k) {
     }
     return '';
 }
-function drawBoard(c, L, d, countries, t, font, info, P, fullLabel) {
+function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
     const ST = P.st, DY = P.dy, lite = P.lite;
+    const d = hist.last;
     const on = !!d;
     const cpu = on ? Math.max(0, Math.min(100, (d.cpu && d.cpu.total) || 0)) : 0;
     const cores = on ? (d.cpu && d.cpu.cores) || [] : [];
@@ -492,14 +693,15 @@ function drawBoard(c, L, d, countries, t, font, info, P, fullLabel) {
         c.strokeStyle = hexA('#ff9f80', 0.3 + 0.6 * (gb || 0) / 100);
         c.lineWidth = 3;
         c.strokeRect(pc.x + 6, pc.y + 6, pc.w - 12, pc.h - 12);
-        const fr = pc.h * (L.portrait ? 0.34 : 0.36);
+        // two fans on the left, spinning with GPU busy (the fan RPM when the card reports it)
+        const fr = pc.h * 0.33, spin = gpu.fanPct != null ? gpu.fanPct / 100 : (gb || 0) / 100;
         for (let f = 0; f < 2; f++) {
-            const fx = pc.x + pc.w * (0.22 + f * 0.26), fy = pc.y + pc.h / 2;
+            const fx = pc.x + pc.w * (0.085 + f * 0.155), fy = pc.y + pc.h / 2;
             c.fillStyle = '#0c0e14';
             c.beginPath();
             c.arc(fx, fy, fr, 0, Math.PI * 2);
             c.fill();
-            const a0 = lite ? 0 : t * (0.5 + 8 * (gb || 0) / 100) * (f ? -1 : 1);
+            const a0 = lite ? 0 : t * (0.5 + 8 * spin) * (f ? -1 : 1);
             c.fillStyle = '#4d5366';
             for (let b = 0; b < 7; b++) {
                 const a = a0 + (b / 7) * Math.PI * 2;
@@ -514,11 +716,54 @@ function drawBoard(c, L, d, countries, t, font, info, P, fullLabel) {
             c.arc(fx, fy, fr * 0.25, 0, Math.PI * 2);
             c.fill();
         }
-        const tx0 = pc.x + pc.w * (L.portrait ? 0.6 : 0.66);
-        text(gb == null ? '—' : `${gb.toFixed(0)}%`, tx0, pc.y + pc.h * 0.3, L.portrait ? 26 : 34, gb == null ? SILK_D : heat(gb), 'left', 800);
-        text(cut(gpu.name || 'GPU', 22), tx0, pc.y + pc.h * 0.62, 12, SILK);
+        // big %, the name, VRAM + temperature / power
+        const tx0 = pc.x + pc.w * 0.34, small = L.portrait ? 10 : 12;
+        text(gb == null ? '—' : `${gb.toFixed(0)}%`, tx0, pc.y + pc.h * 0.27, L.portrait ? 24 : 34, gb == null ? SILK_D : heat(gb), 'left', 800);
+        text(cut(gpu.model || gpu.name || 'GPU', L.portrait ? 17 : 24), tx0, pc.y + pc.h * 0.54, small, SILK);
         if (gpu.vramTotal)
-            text(`VRAM ${fmtBytes(gpu.vramUsed || 0)}/${fmtBytes(gpu.vramTotal)}`, tx0, pc.y + pc.h * 0.8, 12, '#ff9f80');
+            text(`VRAM ${fmtBytes(gpu.vramUsed || 0)}/${fmtBytes(gpu.vramTotal)}`, tx0, pc.y + pc.h * 0.72, small, '#ffc247');
+        const tp = [gpu.temp != null ? `${gpu.temp.toFixed(0)}°C` : '', gpu.power != null ? `${gpu.power.toFixed(0)}W` : ''].filter(Boolean).join(' · ');
+        if (tp)
+            text(tp, tx0, pc.y + pc.h * 0.88, small, gpu.temp != null && gpu.temp >= 85 ? '#ff4d5e' : '#ff9f80');
+        // mini history: GPU % (orange) and VRAM % (amber), newest at the right
+        const gh = hist.gpus[0];
+        const gx = pc.x + pc.w * 0.63, gy = pc.y + 12, gw = pc.w * 0.34, ghh = pc.h - 36;
+        R(gx, gy, gw, ghh, '#10131b');
+        c.strokeStyle = hexA(SILK_D, 0.25);
+        c.lineWidth = 1;
+        for (let k = 1; k < 4; k++) {
+            c.beginPath();
+            c.moveTo(gx, gy + (ghh * k) / 4);
+            c.lineTo(gx + gw, gy + (ghh * k) / 4);
+            c.stroke();
+        }
+        if (gh) {
+            const line = (vals, col, fill) => {
+                const n = Math.max(2, Math.min(vals.length, 60)), v = vals.slice(-n);
+                if (v.length < 2)
+                    return;
+                const X = (i) => gx + gw - ((v.length - 1 - i) / (n - 1)) * gw, Y = (x) => gy + ghh - (Math.max(0, Math.min(100, x)) / 100) * ghh;
+                c.beginPath();
+                v.forEach((x, i) => (i ? c.lineTo(X(i), Y(x)) : c.moveTo(X(i), Y(x))));
+                if (fill) {
+                    c.lineTo(X(v.length - 1), gy + ghh);
+                    c.lineTo(X(0), gy + ghh);
+                    c.closePath();
+                    c.fillStyle = hexA(col, 0.25);
+                    c.fill();
+                }
+                else {
+                    c.strokeStyle = col;
+                    c.lineWidth = 2;
+                    c.stroke();
+                }
+            };
+            line(gh.vram, '#ffc247', true);
+            line(gh.busy, '#ff9f80', false);
+        }
+        text('GPU%', gx + 4, gy + 9, 9, '#ff9f80');
+        text('VRAM%', gx + 34, gy + 9, 9, '#ffc247');
+        text('▸ NVTOP', gx + gw, pc.y + pc.h - 13, small, CYAN, 'right');
     }
     else if (DY)
         text('PCIe x16 · no GPU reported', pc.x + pc.w / 2, pc.y + pc.h / 2 - 24, 13, SILK_D, 'center');

@@ -3,7 +3,7 @@
 // fixture text. Privacy: process command lines never leave the server; only a short process
 // name (first word of the kernel comm, e.g. "node") and numbers are sent to browsers.
 
-import type { Gpu, LinkEnd } from './types.mjs';
+import type { Gpu, GpuProc, LinkEnd } from './types.mjs';
 
 export interface CpuTimes { id: string; total: number; idle: number }
 export interface PidStat { pid: number; comm: string; state: string; ppid: number; ticks: number; start: number }
@@ -275,11 +275,250 @@ export function pickProcs<R extends ProcRow>(rows: R[], { top = 14, max = 24, mi
   return out.sort((a, b) => b.cpu - a.cpu || a.pid - b.pid);
 }
 
-/** AMD (amdgpu) card from sysfs text values; missing files → null fields. */
-export function parseGpu(name: string, { busy, vramUsed, vramTotal }: { busy?: unknown; vramUsed?: unknown; vramTotal?: unknown } = {}): Gpu | null {
-  const n = (v: unknown) => { const x = Number(String(v ?? '').trim()); return String(v ?? '').trim() !== '' && Number.isFinite(x) ? x : null; };
-  const g = { name, busy: n(busy), vramUsed: n(vramUsed), vramTotal: n(vramTotal) };
-  return g.busy === null && g.vramTotal === null ? null : g;
+// ------------------------------------------------------------ GPU (the board's nvtop view)
+
+/** sysfs text values of one DRM card (missing file = null / undefined); `hwmon` = file name → text. */
+export interface GpuFiles {
+  busy?: unknown; vramUsed?: unknown; vramTotal?: unknown; memBusy?: unknown; gttUsed?: unknown; gttTotal?: unknown;
+  vcn?: unknown; sclk?: unknown; mclk?: unknown; uevent?: unknown; model?: unknown; hwmon?: Record<string, unknown> | null;
+}
+/** The hwmon files a card's sampler reads (the same list in both servers). */
+export const HWMON_FILES = [
+  'temp1_input', 'temp1_label', 'temp2_input', 'temp2_label', 'temp3_input', 'temp3_label',
+  'power1_average', 'power1_input', 'power1_cap', 'fan1_input', 'fan1_max', 'pwm1', 'pwm1_max',
+  'freq1_input', 'freq1_label', 'freq2_input', 'freq2_label',
+];
+const DRIVER_VENDOR: Record<string, string> = { amdgpu: 'amd', radeon: 'amd', i915: 'intel', xe: 'intel', nvidia: 'nvidia', nouveau: 'nvidia' };
+const PCI_VENDOR: Record<string, string> = { '1002': 'AMD', '10de': 'NVIDIA', '8086': 'Intel' };
+
+/** A sysfs text value as a number: trimmed, non-empty and finite, else null. */
+function sysNum(v: unknown): number | null {
+  const t = String(v ?? '').trim();
+  const x = Number(t);
+  return t !== '' && Number.isFinite(x) ? x : null;
+}
+const r1 = (x: number) => Math.round(x * 10) / 10;
+
+/** device/uevent → { driver, slot (PCI_SLOT_NAME), vendor, device } (lower-case hex ids; '' when missing). */
+export function parseUevent(text: unknown): { driver: string; slot: string; vendor: string; device: string } {
+  const o = { driver: '', slot: '', vendor: '', device: '' };
+  for (const line of String(text || '').split('\n')) {
+    const i = line.indexOf('=');
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+    if (k === 'DRIVER') o.driver = v;
+    else if (k === 'PCI_SLOT_NAME') o.slot = v.toLowerCase();
+    else if (k === 'PCI_ID') { const j = v.indexOf(':'); if (j > 0) { o.vendor = v.slice(0, j).toLowerCase(); o.device = v.slice(j + 1).toLowerCase(); } }
+  }
+  return o;
+}
+
+/** pp_dpm_sclk / pp_dpm_mclk ("1: 1955Mhz *") → { cur (the starred level, or null), max } MHz, or null. */
+export function parseDpm(text: unknown): { cur: number | null; max: number } | null {
+  let cur: number | null = null, max: number | null = null;
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*[0-9]+:\s*([0-9]+)\s*[Mm][Hh][Zz]\s*(\*)?/.exec(line);
+    if (!m) continue;
+    const v = Number(m[1]);
+    if (max === null || v > max) max = v;
+    if (m[2] && cur === null) cur = v;
+  }
+  return max === null ? null : { cur, max };
+}
+
+/**
+ * The marketing name of a PCI device from pci.ids text: the bracketed name when there is one
+ * ("Navi 44 [Radeon RX 9050 / 9060 XT]" → "AMD Radeon RX 9050 / 9060 XT"), with the vendor in front.
+ */
+export function pciName(text: unknown, vendor: unknown, device: unknown): string | null {
+  const v = String(vendor || '').toLowerCase(), d = String(device || '').toLowerCase();
+  if (!/^[0-9a-f]{4}$/.test(v) || !/^[0-9a-f]{4}$/.test(d)) return null;
+  let inV = false;
+  for (const line of String(text || '').split('\n')) {
+    if (!line || line[0] === '#') continue;
+    if (line[0] !== '\t') {
+      if (inV) break;
+      inV = line.slice(0, 4).toLowerCase() === v && (line[4] === ' ' || line[4] === '\t');
+      continue;
+    }
+    if (!inV || line[1] === '\t') continue;
+    if (line.slice(1, 5).toLowerCase() === d && (line[5] === ' ' || line[5] === '\t')) {
+      const name = line.slice(6).trim();
+      const m = /\[([^\]]+)\]/.exec(name);
+      const core = m ? m[1].trim() : name;
+      if (!core) return null;
+      const pre = PCI_VENDOR[v] || '';
+      return pre && !core.startsWith(pre) ? pre + ' ' + core : core;
+    }
+  }
+  return null;
+}
+
+/**
+ * A DRM card from its sysfs text values (AMD amdgpu files; Intel / NVIDIA proprietary cards have no
+ * gpu_busy_percent / mem_info_vram_*: no row). Temperatures °C, power W, clocks MHz, fan RPM / %.
+ * `procs` is filled by the sampler (fdinfo).
+ */
+export function parseGpu(name: string, f: GpuFiles = {}): Gpu | null {
+  const busy = sysNum(f.busy), vramTotal = sysNum(f.vramTotal);
+  if (busy === null && vramTotal === null) return null;
+  const hw = f.hwmon || {};
+  const h = (k: string) => sysNum(hw[k]);
+  const label = (k: string) => String(hw[k] ?? '').trim().toLowerCase();
+  let temp: number | null = null, tempHot: number | null = null, tempMem: number | null = null;
+  for (let i = 1; i <= 3; i++) {
+    const v = h(`temp${i}_input`);
+    if (v === null) continue;
+    const c = r1(v / 1000), lab = label(`temp${i}_label`);
+    if (lab === 'junction' || lab === 'hotspot') { if (tempHot === null) tempHot = c; }
+    else if (lab === 'mem' || lab === 'memory') { if (tempMem === null) tempMem = c; }
+    else if (temp === null) temp = c;
+  }
+  const pw = h('power1_average') ?? h('power1_input'), cap = h('power1_cap');
+  const pwm = h('pwm1'), pwmMax = h('pwm1_max') ?? 255;
+  let sclkHz: number | null = null, mclkHz: number | null = null;
+  for (let i = 1; i <= 2; i++) {
+    const lab = label(`freq${i}_label`), v = h(`freq${i}_input`);
+    if (lab === 'sclk' && sclkHz === null) sclkHz = v;
+    else if (lab === 'mclk' && mclkHz === null) mclkHz = v;
+  }
+  const ds = parseDpm(f.sclk), dm = parseDpm(f.mclk);
+  const vcn = sysNum(f.vcn);
+  const model = String(f.model ?? '').trim();
+  return {
+    name, busy, vramUsed: sysNum(f.vramUsed), vramTotal,
+    vendor: DRIVER_VENDOR[parseUevent(f.uevent).driver] || null,
+    model: model || null,
+    memBusy: sysNum(f.memBusy), gttUsed: sysNum(f.gttUsed), gttTotal: sysNum(f.gttTotal),
+    sclk: sclkHz !== null ? Math.round(sclkHz / 1e6) : ds ? ds.cur : null, sclkMax: ds ? ds.max : null,
+    mclk: mclkHz !== null ? Math.round(mclkHz / 1e6) : dm ? dm.cur : null, mclkMax: dm ? dm.max : null,
+    enc: vcn, dec: vcn, encShared: vcn !== null,
+    temp, tempHot, tempMem,
+    power: pw === null ? null : r1(pw / 1e6), powerCap: cap === null ? null : r1(cap / 1e6),
+    fan: h('fan1_input'), fanMax: h('fan1_max'), fanPct: pwm === null || !(pwmMax > 0) ? null : Math.round((pwm / pwmMax) * 100),
+    procs: [],
+  };
+}
+
+/** One DRM client (an open GPU file) from /proc/<pid>/fdinfo/<fd>: memory in bytes, engine busy time in ns. */
+export interface DrmClient { driver: string; pdev: string; client: string; vram: number | null; gtt: number | null; gpuNs: number | null; mediaNs: number | null }
+const SIZE_UNIT: Record<string, number> = { B: 1, KiB: 1024, MiB: 1048576, GiB: 1073741824 };
+const MEDIA_ENGINES = ['enc', 'dec', 'vcn', 'jpeg', 'video', 'vce', 'uvd', 'vcs', 'vecs'];
+const COPY_ENGINES = ['sdma', 'dma', 'copy', 'bcs'];
+
+/**
+ * fdinfo text → DrmClient, or null when it is not a DRM client (no drm-client-id). The GPU time
+ * sums the 3D / compute engines (gfx, compute, render, …), media sums encode / decode (enc, dec,
+ * vcn, jpeg, video); copy engines (sdma) are left out, like nvtop.
+ */
+export function parseFdinfo(text: unknown): DrmClient | null {
+  const kv = new Map<string, string>();
+  for (const line of String(text || '').split('\n')) {
+    const i = line.indexOf(':');
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim();
+    if (!kv.has(k)) kv.set(k, line.slice(i + 1).trim());
+  }
+  const client = kv.get('drm-client-id');
+  if (!client) return null;
+  const size = (k: string): number | null => {
+    const s = kv.get(k);
+    if (s === undefined) return null;
+    const m = /^([0-9]+)\s*(B|KiB|MiB|GiB)?$/.exec(s);
+    return m ? Number(m[1]) * SIZE_UNIT[m[2] || 'B'] : null;
+  };
+  let gpuNs: number | null = null, mediaNs: number | null = null;
+  for (const [k, v] of kv) {
+    if (!k.startsWith('drm-engine-') || k.startsWith('drm-engine-capacity-')) continue;
+    const m = /^([0-9]+)\s*ns$/.exec(v);
+    if (!m) continue;
+    const eng = k.slice(11), ns = Number(m[1]);
+    if (MEDIA_ENGINES.some((p) => eng.startsWith(p))) mediaNs = (mediaNs ?? 0) + ns;
+    else if (!COPY_ENGINES.some((p) => eng.startsWith(p))) gpuNs = (gpuNs ?? 0) + ns;
+  }
+  return {
+    driver: kv.get('drm-driver') ?? '', pdev: (kv.get('drm-pdev') ?? '').toLowerCase(), client,
+    vram: size('drm-memory-vram') ?? size('drm-resident-vram') ?? size('drm-total-vram'),
+    gtt: size('drm-memory-gtt') ?? size('drm-resident-gtt') ?? size('drm-total-gtt'),
+    gpuNs, mediaNs,
+  };
+}
+
+/** A deduplicated DRM client of one process on one card, with its previous engine times (sampler). */
+export interface GpuClient {
+  card: string; pid: number; name: string; vram: number | null; gtt: number | null; gpuNs: number | null; mediaNs: number | null;
+  prev: { gpuNs: number | null; mediaNs: number | null; at: number } | null;
+}
+export type GpuProcRow = GpuProc & { card: string };
+
+/**
+ * The GPU process list (nvtop): clients summed per (card, pid); GPU % / media % = engine time
+ * since the previous scan over the wall time (null on a client's first scan), capped at 100;
+ * busiest first, then by VRAM; at most `max` per card.
+ */
+export function gpuProcRows(clients: GpuClient[], now: number, max = 16): GpuProcRow[] {
+  const by = new Map<string, GpuProcRow>();
+  const add = (a: number | null, b: number | null) => (b === null ? a : (a ?? 0) + b);
+  for (const c of clients) {
+    const dtNs = c.prev ? (now - c.prev.at) * 1e6 : 0;
+    const pct = (cur: number | null, old: number | null) => (cur === null || old === null || !(dtNs > 0) || cur < old ? null : ((cur - old) / dtNs) * 100);
+    const g = c.prev ? pct(c.gpuNs, c.prev.gpuNs) : null, m = c.prev ? pct(c.mediaNs, c.prev.mediaNs) : null;
+    const k = c.card + '\u0000' + c.pid;
+    let r = by.get(k);
+    if (!r) { r = { card: c.card, pid: c.pid, name: c.name, vram: null, gtt: null, gpu: null, media: null }; by.set(k, r); }
+    r.vram = add(r.vram, c.vram); r.gtt = add(r.gtt, c.gtt); r.gpu = add(r.gpu, g); r.media = add(r.media, m);
+  }
+  const rows = [...by.values()].map((r) => ({ ...r, gpu: r.gpu === null ? null : r1(Math.min(100, r.gpu)), media: r.media === null ? null : r1(Math.min(100, r.media)) }));
+  rows.sort((a, b) => (b.gpu ?? -1) - (a.gpu ?? -1) || (b.vram ?? -1) - (a.vram ?? -1) || a.pid - b.pid);
+  const per = new Map<string, number>();
+  return rows.filter((r) => { const n = per.get(r.card) || 0; per.set(r.card, n + 1); return n < max; });
+}
+
+/** nvidia-smi --query-gpu fields, in order (utilization.encoder / .decoder last: older drivers lack them). */
+export const NVIDIA_QUERY = 'index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,clocks.gr,clocks.mem,clocks.max.gr,clocks.max.mem,pci.bus_id';
+export const NVIDIA_QUERY_MEDIA = NVIDIA_QUERY + ',utilization.encoder,utilization.decoder';
+export const NVIDIA_APPS = 'pid,process_name,used_memory,gpu_bus_id';
+
+/**
+ * NVIDIA GPUs from `nvidia-smi --query-gpu=<NVIDIA_QUERY[_MEDIA]> --format=csv,noheader,nounits`
+ * and its compute apps (`--query-compute-apps=<NVIDIA_APPS>`, matched by PCI bus id): memory in
+ * bytes, no per-process GPU % (nvidia-smi does not give it cheaply).
+ */
+export function nvidiaGpus(smi: unknown, apps: unknown, max = 16): Gpu[] {
+  const MIB = 1048576;
+  const procs = new Map<string, GpuProc[]>();
+  for (const line of String(apps || '').split('\n')) {
+    const f = line.split(',').map((x) => x.trim());
+    if (f.length < 4) continue;
+    const pid = sysNum(f[0]);
+    if (pid === null || !Number.isInteger(pid) || pid <= 0) continue;
+    const mem = sysNum(f[2]), bus = f[3].toLowerCase();
+    const list = procs.get(bus) || [];
+    list.push({ pid, name: f[1].split('/').pop() || f[1], vram: mem === null ? null : mem * MIB, gtt: null, gpu: null, media: null });
+    procs.set(bus, list);
+  }
+  const out: Gpu[] = [];
+  for (const line of String(smi || '').split('\n')) {
+    const f = line.split(',').map((x) => x.trim());
+    if (f.length < 15) continue;
+    const n = (i: number) => (i < f.length ? sysNum(f[i]) : null);
+    const busy = n(2), used = n(4), total = n(5);
+    if (busy === null && total === null) continue;
+    const pw = n(7), cap = n(8), enc = n(15), dec = n(16);
+    const list = (procs.get(f[14].toLowerCase()) || []).slice().sort((a, b) => (b.vram ?? -1) - (a.vram ?? -1) || a.pid - b.pid).slice(0, max);
+    out.push({
+      name: 'nvidia' + f[0], busy, vramUsed: used === null ? null : used * MIB, vramTotal: total === null ? null : total * MIB,
+      vendor: 'nvidia', model: f[1] || null,
+      memBusy: n(3), gttUsed: null, gttTotal: null,
+      sclk: n(10), sclkMax: n(12), mclk: n(11), mclkMax: n(13),
+      enc, dec, encShared: false,
+      temp: n(6), tempHot: null, tempMem: null,
+      power: pw === null ? null : r1(pw), powerCap: cap === null ? null : r1(cap),
+      fan: null, fanMax: null, fanPct: n(9),
+      procs: list,
+    });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ formatting (browser + tests)

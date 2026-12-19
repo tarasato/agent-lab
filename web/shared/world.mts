@@ -26,8 +26,8 @@ export interface Country {
 /** What buildWorld() needs of a city: its size and (optionally) its land. */
 export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id: string; base: Point; h?: number }[] }
 /**
- * The one shared Datacenter: its own island in the sea, packed with the countries (the middle of
- * the list, so it lands near the centre of the map). `land` = where its coast may reach (world px),
+ * The one shared Datacenter: its own island in the sea at the exact centre of the world, the
+ * countries packed around it (radialPack). `land` = where its coast may reach (world px),
  * `core` = the spire every country's ley-line ends at.
  */
 export interface DcSite { x: number; y: number; w: number; h: number; land: Rect; core: Point }
@@ -162,7 +162,7 @@ export function shelfPack(sizes: { w: number; h: number }[], { sea = SEA, aspect
 /**
  * Lay out the world: one city per country (`build(country)`, default buildCity(quarters, {repos,
  * seed: country key}): every country keeps its own city plan),
- * shelf-packed toward 16:9 with SEA between coasts. Each country keeps its own local city
+ * packed around the Datacenter (which sits at the exact centre of the map) toward 16:9 with SEA between coasts. Each country keeps its own local city
  * (walk grid, A*) plus an offset {x, y} and a harbour (world coords, middle of its south coast).
  * Returns {w, h, countries: [...{city, x, y, w, h, harbour}], bySid, signature}.
  */
@@ -171,27 +171,16 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
-  // the Datacenter is one more lot, in the middle of the list (near the centre of the map)
   const sizes = cs.map((c) => ({ w: c.city.w, h: c.city.h }));
-  let at = -1;
-  let packed = shelfPack(sizes, { sea, aspect });
-  if (cs.length) {
-    // every slot in the order is tried: the one that puts the Datacenter nearest the middle of a
-    // well-shaped map wins (ties: the earlier slot), so it sits among the countries, not at an edge
-    let best = Infinity;
-    for (let i = 0; i <= cs.length; i++) {
-      const sz = sizes.slice(); sz.splice(i, 0, { w: DC_W, h: DC_H });
-      const pk = shelfPack(sz, { sea, aspect });
-      const p = pk.pos[i];
-      const off = Math.hypot((p.x + DC_W / 2 - pk.w / 2) / pk.w, (p.y + DC_H / 2 - pk.h / 2) / pk.h);
-      const score = Math.abs(Math.log(pk.w / pk.h / aspect)) + off + (i === dcSlot(cs.length) ? 0 : 1e-6);
-      if (score < best - 1e-9) { best = score; at = i; packed = pk; }
-    }
-  }
+  let packed: { w: number; h: number; pos: Point[] };
   let dc: DcSite | null = null;
-  if (at >= 0) {
-    const p = packed.pos.splice(at, 1)[0];
+  if (!cs.length) packed = shelfPack(sizes, { sea, aspect });
+  else {
+    // the Datacenter sits at the exact centre of the world; the countries are packed around it
+    const rp = radialPack({ w: DC_W, h: DC_H }, sizes, { sea, aspect });
+    const p = rp.hub;
     dc = { x: p.x, y: p.y, w: DC_W, h: DC_H, land: { x: p.x + DC_INSET, y: p.y + DC_INSET, w: DC_W - 2 * DC_INSET, h: DC_H - 2 * DC_INSET }, core: { x: p.x + DC_W / 2, y: p.y + DC_H / 2 } };
+    packed = rp;
   }
   const bySid: Record<string, WorldCountry<C, K>> = {};
   cs.forEach((c, i) => {
@@ -203,7 +192,48 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   return { w: packed.w, h: packed.h, countries: cs, bySid, dc, signature: worldSignature(list) };
 }
 
-/** Where the Datacenter goes in the packing order of n countries: the middle (after the first half). */
+/**
+ * Radial packing around a hub (the Datacenter): the hub lies at the centre, then every rectangle (in
+ * order) takes the free spot touching an already placed one (any side, aligned to its start / middle
+ * / end) that keeps the map smallest and closest to `aspect` around the hub — so the world grows in
+ * rings around it, deterministic, `sea` between all coasts. The world box is symmetric about the
+ * hub (sea around), so the hub's centre is the world's centre exactly.
+ * Returns {w, h, hub: {x, y}, pos: [{x, y}]}.
+ */
+export function radialPack(hub: { w: number; h: number }, sizes: { w: number; h: number }[], { sea = SEA, aspect = WORLD_ASPECT }: { sea?: number; aspect?: number } = {}): { w: number; h: number; hub: Point; pos: Point[] } {
+  type Box = { x: number; y: number; w: number; h: number };
+  // hub centred on (0, 0) while packing
+  const hx = -Math.round(hub.w / 2), hy = -Math.round(hub.h / 2);
+  const placed: Box[] = [{ x: hx, y: hy, w: hub.w, h: hub.h }];
+  const ext = (b: Box) => ({ ex: Math.max(Math.abs(b.x), Math.abs(b.x + b.w)), ey: Math.max(Math.abs(b.y), Math.abs(b.y + b.h)) });
+  let ex = Math.max(-hx, hx + hub.w), ey = Math.max(-hy, hy + hub.h);
+  const free = (b: Box) => placed.every((q) => b.x >= q.x + q.w + sea || q.x >= b.x + b.w + sea || b.y >= q.y + q.h + sea || q.y >= b.y + b.h + sea);
+  const pos: Point[] = [];
+  for (const s of sizes) {
+    let best: { b: Box; cost: number; ex: number; ey: number } | null = null;
+    for (const q of placed) {
+      const xs = [q.x, q.x + Math.round((q.w - s.w) / 2), q.x + q.w - s.w];
+      const ys = [q.y, q.y + Math.round((q.h - s.h) / 2), q.y + q.h - s.h];
+      const cands: Box[] = [];
+      for (const x of xs) cands.push({ x, y: q.y - sea - s.h, w: s.w, h: s.h }, { x, y: q.y + q.h + sea, w: s.w, h: s.h });
+      for (const y of ys) cands.push({ x: q.x - sea - s.w, y, w: s.w, h: s.h }, { x: q.x + q.w + sea, y, w: s.w, h: s.h });
+      for (const b of cands) {
+        if (!free(b)) continue;
+        const e = ext(b), nx = Math.max(ex, e.ex), ny = Math.max(ey, e.ey);
+        // a smaller map first (its half-size measured in 16:9 terms), then the spot nearer the hub
+        const cost = Math.max(nx / aspect, ny) * 1e3 + Math.hypot((b.x + b.w / 2) / aspect, b.y + b.h / 2);
+        if (!best || cost < best.cost - 1e-6) best = { b, cost, ex: nx, ey: ny };
+      }
+    }
+    placed.push(best!.b); ex = best!.ex; ey = best!.ey;
+    pos.push({ x: best!.b.x, y: best!.b.y });
+  }
+  const W = 2 * (ex + sea), H = 2 * (ey + sea);
+  const ox = ex + sea, oy = ey + sea;
+  return { w: W, h: H, hub: { x: hx + ox, y: hy + oy }, pos: pos.map((p) => ({ x: p.x + ox, y: p.y + oy })) };
+}
+
+/** Where the Datacenter went in the old shelf-packing order of n countries (kept for callers): the middle. */
 export const dcSlot = (n: number): number => Math.ceil(n / 2);
 
 /** The mainboard on the Datacenter island (world px), one expansion header per country; null in an empty world. */

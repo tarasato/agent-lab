@@ -6,9 +6,10 @@
 use crate::js;
 use crate::sources::LabAgent;
 use crate::sysparse::{
-    classify_procs, cpu_percents, is_claude_proc, jn, link_shells, parse_diskstats, parse_gpu, parse_loadavg,
-    parse_meminfo, parse_net_dev, parse_pid_stat, parse_proc_stat, pick_procs, proc_name, rate, CpuTimes, Link,
-    ProcInfo, ProcRow, Shell, StickyLink,
+    classify_procs, cpu_percents, gpu_proc_rows, is_claude_proc, jn, link_shells, nvidia_gpus, parse_diskstats,
+    parse_fdinfo, parse_gpu, parse_loadavg, parse_meminfo, parse_net_dev, parse_pid_stat, parse_proc_stat,
+    parse_uevent, pci_name, pick_procs, proc_name, rate, CpuTimes, GpuClient, GpuFiles, GpuProcRow, Link, ProcInfo,
+    ProcRow, Shell, StickyLink, Uevent, HWMON_FILES, NVIDIA_APPS, NVIDIA_MEDIA, NVIDIA_QUERY,
 };
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -60,21 +61,66 @@ fn read_cmdline(proc_root: &Path, pid: i64) -> String {
     read(&proc_root.join(pid.to_string()).join("cmdline")).unwrap_or_default().replace('\0', " ")
 }
 
-/// Cards with amdgpu-style sysfs files (gpu_busy_percent, mem_info_vram_*).
-fn read_gpus(sys_root: &Path) -> Vec<Value> {
-    let dir = sys_root.join("class").join("drm");
-    let Some(names) = read_dir_sorted(&dir) else { return Vec::new() };
-    let cards = names.into_iter().filter(|n| n.strip_prefix("card").is_some_and(all_digits));
-    let mut out = Vec::new();
-    for n in cards.take(4) {
-        let d = dir.join(&n).join("device");
-        let f = |x: &str| read(&d.join(x));
-        let (b, u, t) = (f("gpu_busy_percent"), f("mem_info_vram_used"), f("mem_info_vram_total"));
-        if let Some(g) = parse_gpu(&n, b.as_deref(), u.as_deref(), t.as_deref()) {
-            out.push(g);
+/// ms between fdinfo scans (per-process GPU use) and nvidia-smi runs
+const GPU_PROC_EVERY: f64 = 2000.0;
+/// ms before a process's open files are listed again
+const FD_RESCAN: f64 = 10000.0;
+const GPU_PROC_MAX: usize = 16;
+const DRM_PIDS_MAX: usize = 256;
+const FD_MAX: usize = 4096;
+
+/// pci.ids candidates: the system's on the real /sys, else `<sys_root>/pci.ids` (fixtures).
+fn pci_ids_paths(sys_root: &Path) -> Vec<PathBuf> {
+    let abs = std::path::absolute(sys_root).unwrap_or_else(|_| sys_root.to_path_buf());
+    if abs == Path::new("/sys") {
+        ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"]
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        vec![sys_root.join("pci.ids")]
+    }
+}
+
+/// One DRM card of a sample: its JSON row and PCI slot.
+struct Card {
+    g: Value,
+    slot: String,
+}
+
+/// `spawnSync(cmd, args, {timeout: 1500})` → Err(true) when the command does not exist, Err(false) on
+/// failure / timeout, Ok(stdout) on exit status 0.
+fn run_cmd(cmd: &str, args: &[String]) -> Result<String, bool> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child =
+        match Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => c,
+            Err(e) => return Err(e.kind() == std::io::ErrorKind::NotFound),
+        };
+    let t0 = std::time::Instant::now();
+    let mut out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = o.read_to_string(&mut s);
+        }
+        s
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let text = reader.join().unwrap_or_default();
+                return if st.success() { Ok(text) } else { Err(false) };
+            }
+            Ok(None) if t0.elapsed().as_millis() < 1500 => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(false);
+            }
         }
     }
-    out
 }
 
 /// One scanned process (`{...parsePidStat, claude}`).
@@ -113,6 +159,21 @@ pub struct Sampler {
     /// (pid, start bits) → shell command line (server-side only, for matching)
     cmd_cache: HashMap<(i64, u64), String>,
     boot_ms: f64,
+    // GPU (nvtop): per-process fdinfo scans every GPU_PROC_EVERY ms, nvidia-smi as often
+    gpu_proc_at: f64,
+    gpu_rows: Vec<GpuProcRow>,
+    /// "pdev|client|pid" → (gpuNs, mediaNs, at)
+    client_prev: HashMap<String, (Option<f64>, Option<f64>, f64)>,
+    /// (pid, start bits) → (at, fds that are /dev/dri/*)
+    fd_cache: HashMap<(i64, u64), (f64, Vec<String>)>,
+    /// "vendor:device" → marketing name
+    model_cache: HashMap<String, Option<String>>,
+    /// pci.ids text: None = not read yet
+    pci_ids: Option<Option<String>>,
+    nv_at: f64,
+    nv_list: Vec<Value>,
+    nv_media: bool,
+    nv_off: bool,
 }
 
 impl Sampler {
@@ -127,7 +188,212 @@ impl Sampler {
             claude_cache: HashMap::new(),
             cmd_cache: HashMap::new(),
             boot_ms: 0.0,
+            gpu_proc_at: f64::NEG_INFINITY,
+            gpu_rows: Vec::new(),
+            client_prev: HashMap::new(),
+            fd_cache: HashMap::new(),
+            model_cache: HashMap::new(),
+            pci_ids: None,
+            nv_at: f64::NEG_INFINITY,
+            nv_list: Vec::new(),
+            nv_media: true,
+            nv_off: false,
         }
+    }
+
+    fn model_of(&mut self, ue: &Uevent) -> Option<String> {
+        let k = format!("{}:{}", ue.vendor, ue.device);
+        if let Some(m) = self.model_cache.get(&k) {
+            return m.clone();
+        }
+        if self.pci_ids.is_none() {
+            let mut t = None;
+            for f in pci_ids_paths(&self.opts.sys_root) {
+                t = read(&f).filter(|x| !x.is_empty());
+                if t.is_some() {
+                    break;
+                }
+            }
+            self.pci_ids = Some(t);
+        }
+        let m = match self.pci_ids.as_ref().unwrap() {
+            Some(t) => pci_name(t, &ue.vendor, &ue.device),
+            None => None,
+        };
+        self.model_cache.insert(k, m.clone());
+        m
+    }
+
+    /// Cards with amdgpu-style sysfs files (gpu_busy_percent, mem_info_vram_*), with hwmon sensors and clocks.
+    fn read_cards(&mut self) -> Vec<Card> {
+        let dir = self.opts.sys_root.join("class").join("drm");
+        let Some(names) = read_dir_sorted(&dir) else { return Vec::new() };
+        let cards: Vec<String> =
+            names.into_iter().filter(|n| n.strip_prefix("card").is_some_and(all_digits)).take(4).collect();
+        let mut out = Vec::new();
+        for n in cards {
+            let d = dir.join(&n).join("device");
+            let f = |x: &str| read(&d.join(x));
+            let uevent = f("uevent");
+            let ue = parse_uevent(uevent.as_deref().unwrap_or(""));
+            let hwmon = read_dir_sorted(&d.join("hwmon"))
+                .and_then(|v| v.into_iter().find(|x| x.strip_prefix("hwmon").is_some_and(all_digits)))
+                .map(|h| {
+                    HWMON_FILES
+                        .iter()
+                        .filter_map(|k| read(&d.join("hwmon").join(&h).join(k)).map(|t| (k.to_string(), t)))
+                        .collect::<HashMap<_, _>>()
+                });
+            let (busy, vram_total) = (f("gpu_busy_percent"), f("mem_info_vram_total"));
+            if busy.is_none() && vram_total.is_none() {
+                continue;
+            }
+            let product = crate::sysparse::js_trim(f("product_name").as_deref().unwrap_or("")).to_string();
+            let model = if product.is_empty() { self.model_of(&ue) } else { Some(product) };
+            let files = GpuFiles {
+                busy,
+                vram_used: f("mem_info_vram_used"),
+                vram_total,
+                mem_busy: f("mem_busy_percent"),
+                gtt_used: f("mem_info_gtt_used"),
+                gtt_total: f("mem_info_gtt_total"),
+                vcn: f("vcn_busy_percent"),
+                sclk: f("pp_dpm_sclk"),
+                mclk: f("pp_dpm_mclk"),
+                uevent,
+                model,
+                hwmon,
+            };
+            if let Some(g) = parse_gpu(&n, &files) {
+                out.push(Card { g, slot: ue.slot });
+            }
+        }
+        out
+    }
+
+    /// The fd numbers of a process's open /dev/dri/* files (unreadable = none).
+    fn drm_fds(&self, pid: i64) -> Vec<String> {
+        let dir = self.opts.proc_root.join(pid.to_string()).join("fd");
+        let Some(names) = read_dir_sorted(&dir) else { return Vec::new() };
+        names
+            .into_iter()
+            .filter(|n| all_digits(n))
+            .take(FD_MAX)
+            .filter(|n| std::fs::read_link(dir.join(n)).is_ok_and(|t| t.to_string_lossy().starts_with("/dev/dri/")))
+            .collect()
+    }
+
+    /// Per-process GPU use from fdinfo (how nvtop does it for AMD / Intel): one row per (card, pid).
+    fn scan_gpu_procs(&mut self, now: f64, procs: &[Proc], cards: &[Card]) -> Vec<GpuProcRow> {
+        let name_of = |c: &Card| c.g["name"].as_str().unwrap_or("").to_string();
+        let slot_card: HashMap<String, String> =
+            cards.iter().filter(|c| !c.slot.is_empty()).map(|c| (c.slot.clone(), name_of(c))).collect();
+        let only = if cards.len() == 1 { Some(name_of(&cards[0])) } else { None };
+        let (mut seen, mut live) = (HashSet::new(), HashSet::new());
+        let mut next = HashMap::new();
+        let mut clients = Vec::new();
+        let mut with_fds = 0;
+        for x in procs {
+            let ck = (x.pid, x.start.to_bits());
+            live.insert(ck);
+            let stale = self.fd_cache.get(&ck).is_none_or(|e| now - e.0 >= FD_RESCAN);
+            if stale {
+                let fds = self.drm_fds(x.pid);
+                self.fd_cache.insert(ck, (now, fds));
+            }
+            let fds = self.fd_cache[&ck].1.clone();
+            if fds.is_empty() {
+                continue;
+            }
+            with_fds += 1;
+            if with_fds > DRM_PIDS_MAX {
+                break;
+            }
+            for fd in fds {
+                let text =
+                    read(&self.opts.proc_root.join(x.pid.to_string()).join("fdinfo").join(&fd)).unwrap_or_default();
+                let Some(c) = parse_fdinfo(&text) else { continue };
+                let key = format!("{}|{}", c.pdev, c.client);
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                let card = if c.pdev.is_empty() { only.clone() } else { slot_card.get(&c.pdev).cloned() };
+                let Some(card) = card else { continue };
+                let pk = format!("{key}|{}", x.pid);
+                next.insert(pk.clone(), (c.gpu_ns, c.media_ns, now));
+                clients.push(GpuClient {
+                    card,
+                    pid: x.pid,
+                    name: proc_name(&x.comm),
+                    vram: c.vram,
+                    gtt: c.gtt,
+                    gpu_ns: c.gpu_ns,
+                    media_ns: c.media_ns,
+                    prev: self.client_prev.get(&pk).copied(),
+                });
+            }
+        }
+        self.fd_cache.retain(|k, _| live.contains(k));
+        self.client_prev = next;
+        gpu_proc_rows(&clients, now, GPU_PROC_MAX)
+    }
+
+    /// NVIDIA via nvidia-smi (only while the driver is loaded: /proc/driver/nvidia/gpus).
+    fn nvidia(&mut self, now: f64) -> Vec<Value> {
+        if self.nv_off || now - self.nv_at < GPU_PROC_EVERY {
+            return self.nv_list.clone();
+        }
+        self.nv_at = now;
+        if !self.opts.proc_root.join("driver").join("nvidia").join("gpus").exists() {
+            self.nv_list = Vec::new();
+            return Vec::new();
+        }
+        let q = |media: bool| {
+            vec![
+                format!("--query-gpu={NVIDIA_QUERY}{}", if media { NVIDIA_MEDIA } else { "" }),
+                "--format=csv,noheader,nounits".to_string(),
+            ]
+        };
+        let mut r = run_cmd("nvidia-smi", &q(self.nv_media));
+        if r == Err(true) {
+            self.nv_off = true;
+            self.nv_list = Vec::new();
+            return Vec::new();
+        }
+        if r.is_err() && self.nv_media {
+            self.nv_media = false;
+            r = run_cmd("nvidia-smi", &q(false));
+        }
+        let Ok(smi) = r else {
+            self.nv_list = Vec::new();
+            return Vec::new();
+        };
+        let apps = run_cmd(
+            "nvidia-smi",
+            &[format!("--query-compute-apps={NVIDIA_APPS}"), "--format=csv,noheader,nounits".to_string()],
+        )
+        .unwrap_or_default();
+        self.nv_list = nvidia_gpus(&smi, &apps, GPU_PROC_MAX);
+        self.nv_list.clone()
+    }
+
+    /// gpu[] of a sample: the DRM cards (with their process lists) then the NVIDIA GPUs.
+    fn read_gpus(&mut self, now: f64, procs: &[Proc]) -> Vec<Value> {
+        let mut cards = self.read_cards();
+        if !cards.is_empty() && now - self.gpu_proc_at >= GPU_PROC_EVERY {
+            self.gpu_rows = self.scan_gpu_procs(now, procs, &cards);
+            self.gpu_proc_at = now;
+        }
+        for r in &self.gpu_rows {
+            if let Some(c) = cards.iter_mut().find(|c| c.g["name"].as_str() == Some(r.card.as_str())) {
+                if let Some(a) = c.g["procs"].as_array_mut() {
+                    a.push(r.to_proc());
+                }
+            }
+        }
+        let mut out: Vec<Value> = cards.into_iter().map(|c| c.g).collect();
+        out.extend(self.nvidia(now));
+        out
     }
 
     fn scan_procs(&mut self) -> Vec<Proc> {
@@ -206,7 +472,7 @@ impl Sampler {
                 "disk".into(),
                 json!({"read": jn(rate(p.disk.0, cur.disk.0, dt)), "write": jn(rate(p.disk.1, cur.disk.1, dt))}),
             );
-            out.insert("gpu".into(), Value::Array(read_gpus(&self.opts.sys_root)));
+            out.insert("gpu".into(), Value::Array(self.read_gpus(now, &cur.procs)));
             let uptime = if self.boot_ms != 0.0 && !self.boot_ms.is_nan() {
                 jn(js::js_round((now - self.boot_ms) / 1000.0))
             } else {

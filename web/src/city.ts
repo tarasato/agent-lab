@@ -19,7 +19,7 @@ import * as C from '/lib/city.mjs';
 import * as W from '/lib/world.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
-import { renderBoardAt, boardParts, boardPartTip, drawBoardLists, createBoardCache, createHistory } from './btop.js';
+import { renderBoardAt, boardParts, boardPartTip, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import type { SysHistory, BtopInfo, BoardCountry } from './btop.js';
 import type { BoardPlace } from '/lib/board.mjs';
@@ -229,7 +229,8 @@ export function createWorld(env: CityEnv) {
   let links: W.DcLink[] = [];          // every country's ley-line to the shared Datacenter
   let dcB: BoardPlace | null = null;   // where the mainboard lies on the Datacenter island (world px)
   let dcFly = false;                   // the auto camera frames the mainboard (tap the island / B)
-  let procsOpen = false;               // the process list panel (tap the PCH)
+  let procsOpen = false;               // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
+  let panelKind: 'pch' | 'gpu' = 'pch';
   let procsBox: Rect | null = null, procsX: Rect | null = null;
   let boardHot: string | null = null;  // the board part last tapped (outlined, its tooltip shown)
   const boardCache = createBoardCache();
@@ -856,7 +857,7 @@ export function createWorld(env: CityEnv) {
   function tapAt(p: Point, touch: boolean) {
     const hit = pick(p, touch);
     if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
-    if (hit && hit.kind === 'procs') { if (hit.id === 'close') procsOpen = false; return; }
+    if (hit && hit.kind === 'procs') { if (hit.id === 'close') { procsOpen = false; boardHot = null; } return; }
     if (hit && hit.kind === 'control' && hit.act === 'board') { flyToBoard(); return; }
     if (hit && hit.kind === 'control') { onAct(hit.act!, hit.sid || null); return; }
     if (hit && hit.kind === 'board') { boardTap(hit, p); return; }
@@ -877,7 +878,10 @@ export function createWorld(env: CityEnv) {
   /** A tap on a part of the in-world mainboard: a header flies to its country, the PCH opens the process list, the plate opens the full view, the rest names itself. */
   function boardTap(hit: Hit, p: Point) {
     if (hit.id.startsWith('header:')) { boardHot = null; flyTo(hit.sid); return; }
-    if (hit.id === 'pch') { procsOpen = !procsOpen; boardHot = procsOpen ? 'pch' : null; return; }
+    if (hit.id === 'pch' || hit.id === 'gpu') {
+      procsOpen = !(procsOpen && panelKind === hit.id);
+      panelKind = hit.id; boardHot = procsOpen ? hit.id : null; hideTip(); return;
+    }
     if (hit.id === 'full') { onAct('fullboard', null); return; }
     boardHot = boardHot === hit.id ? null : hit.id;
     const r = view.getBoundingClientRect(), kx = r.width ? r.width / view.width : 1;
@@ -1014,7 +1018,7 @@ export function createWorld(env: CityEnv) {
       const bd = env.board ? env.board() : null;
       const part = hit.id.startsWith('header:') ? 'header' : hit.id;
       const tip = boardPartTip(part, bd ? bd.hist.last : null, part === 'header' ? boardCountries().find((k) => k.sid === hit.sid) : null);
-      return part === 'header' ? `${tip} · ${T.city.flyHere}` : part === 'full' ? T.city.dc.fullTip : tip;
+      return part === 'header' ? `${tip} · ${T.city.flyHere}` : part === 'full' ? T.city.dc.fullTip : part === 'gpu' && bd && bd.hist.last && bd.hist.last.gpu.length ? `${tip} · ${T.city.dc.nvtopTip}` : tip;
     }
     if (hit.kind === 'procs') return hit.id === 'close' ? T.city.dc.close : '';
     if (hit.kind === 'repo') { const K = countries.get(hit.sid!); const b = K && K.city!.byId[hit.id] as C.RepoBlock | undefined; return b ? `${T.city.repo}: ${b.label}` : ''; }
@@ -1051,6 +1055,7 @@ export function createWorld(env: CityEnv) {
     if (e.key === '0' || e.key === 'Home') { overview(); return true; }
     if (e.key === '+' || e.key === '=') { zoomBy(1.4); return true; }
     if (e.key === '-' || e.key === '_') { zoomBy(1 / 1.4); return true; }
+    if (e.key === 'Escape' && procsOpen) { procsOpen = false; boardHot = null; return true; }
     if (e.key === 'Escape' && selected) { select(null); return true; }
     return false;
   }
@@ -1333,17 +1338,19 @@ export function createWorld(env: CityEnv) {
     const { hist, info } = boardData();
     const xs = (touchUI ? 36 : 26) * D;
     c.save();
-    rr(c, box.x - 2 * D, box.y - 2 * D, box.w + 4 * D, box.h + 4 * D, 8 * D, 'rgba(4,6,12,0.96)', 'rgba(255,79,216,0.8)', 1.5 * D);
+    rr(c, box.x - 2 * D, box.y - 2 * D, box.w + 4 * D, box.h + 4 * D, 8 * D, 'rgba(4,6,12,0.96)', panelKind === 'gpu' ? 'rgba(255,159,128,0.85)' : 'rgba(255,79,216,0.8)', 1.5 * D);
     const head = xs + 8 * D;
-    c.font = font(Math.round(12 * D), 800); c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#ff9bea';
-    c.fillText(clip(c, `PCH · ${T.city.dc.lists}`, box.w - head - 16 * D), box.x + 10 * D, box.y + head / 2);
+    const gpuP = panelKind === 'gpu';
+    c.font = font(Math.round(12 * D), 800); c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = gpuP ? '#ff9f80' : '#ff9bea';
+    c.fillText(clip(c, gpuP ? T.city.dc.nvtop : `PCH · ${T.city.dc.lists}`, box.w - head - 16 * D), box.x + 10 * D, box.y + head / 2);
     const lb = { x: box.x, y: box.y + head, w: box.w, h: box.h - head };
-    if (hist.last) drawBoardLists(c, lb, hist, info, null);
+    if (gpuP) drawNvtop(c, lb, hist, D);
+    else if (hist.last) drawBoardLists(c, lb, hist, info, null);
     else { c.fillStyle = '#7fb8a4'; c.fillText(boardPartTip('cpu', null), lb.x + 10 * D, lb.y + 16 * D); }
     procsX = { x: box.x + box.w - xs - 6 * D, y: box.y + 4 * D, w: xs, h: xs };
     const cx = procsX.x + xs / 2, cy = procsX.y + xs / 2;
     c.fillStyle = 'rgba(20,24,40,0.95)'; c.beginPath(); c.arc(cx, cy, xs / 2, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = '#ff9bea'; c.lineWidth = 1.5 * D; c.stroke();
+    c.strokeStyle = panelKind === 'gpu' ? '#ff9f80' : '#ff9bea'; c.lineWidth = 1.5 * D; c.stroke();
     c.font = font(Math.round(xs * 0.5), 800); c.textAlign = 'center'; c.fillStyle = '#ffffff'; c.fillText('✕', cx, cy + D * 0.5);
     c.restore();
     procsBox = box;
@@ -2105,7 +2112,7 @@ export function createWorld(env: CityEnv) {
       const first = countries.get(hudSid() as string);
       return {
         world, links, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, hudBox, banners,
-        board: dcB, dcFly, procsOpen, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
+        board: dcB, dcFly, procsOpen, panelKind, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
         buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,
         /** Screen px of an actor's feet (world = country offset + local). */

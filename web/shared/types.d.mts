@@ -190,7 +190,24 @@ export interface SysProc {
   test: boolean;
   link: LinkEnd | null;
 }
-export interface Gpu { name: string; busy: number | null; vramUsed: number | null; vramTotal: number | null }
+/** A process using a GPU (nvtop): VRAM / GTT bytes, GPU % (3D + compute) and media % (encode / decode); null = unknown yet. */
+export interface GpuProc { pid: number; name: string; vram: number | null; gtt: number | null; gpu: number | null; media: number | null }
+/**
+ * One GPU (AMD from sysfs + fdinfo, NVIDIA from nvidia-smi): busy %, memory bytes, clocks MHz,
+ * temperatures °C, power W, fan RPM / %, encode / decode % (encShared: one engine does both, AMD VCN).
+ * null = the machine does not report it.
+ */
+export interface Gpu {
+  name: string; busy: number | null; vramUsed: number | null; vramTotal: number | null;
+  vendor: string | null; model: string | null;
+  memBusy: number | null; gttUsed: number | null; gttTotal: number | null;
+  sclk: number | null; sclkMax: number | null; mclk: number | null; mclkMax: number | null;
+  enc: number | null; dec: number | null; encShared: boolean;
+  temp: number | null; tempHot: number | null; tempMem: number | null;
+  power: number | null; powerCap: number | null;
+  fan: number | null; fanMax: number | null; fanPct: number | null;
+  procs: GpuProc[];
+}
 export interface SysSample {
   t: number;
   platform: string;
