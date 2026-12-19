@@ -700,15 +700,15 @@ test('world: the Datacenter island IS the mainboard — drawn in the world, leve
   const builds = h.city.debug.boardCache.builds;
   texts.length = 0; h.tick(16, 5);
   assert.equal(h.city.debug.boardCache.builds, builds, 'the static layer is not rebuilt frame by frame');
-  for (const s of ['40%', 'CPU · 4 CORES', 'LOAD 1.00 1.00 1.00', 'Aurora', 'Brimstone', 'Cinder', '1 CREW PROCS']) assert.ok(texts.some((t) => t.s === s), `drawn on the island: ${s}`);
-  assert.ok(texts.some((t) => t.s.startsWith('DDR · 50%')), 'RAM on the DIMMs');
+  for (const s of ['40%', '4 THREADS', 'LOAD 1.00 1.00 1.00', 'Aurora', 'Brimstone', 'Cinder', '1 CREW PROCS', 'RAM', 'NETWORK', 'LEGEND']) assert.ok(texts.some((t) => t.s === s), `drawn on the island: ${s}`);
+  assert.ok(texts.some((t) => /^\S+ \/ \S+ used · \S+ free to use$/.test(t.s)), 'close up: the RAM card rows');
   const { cam, board } = h.city.debug;
   const k = h.view.width / cam.w;
   const at = (r) => ({ x: (board.x + (r.x + r.w / 2) * board.s - cam.x) * k, y: (board.y + (r.y + r.h / 2) * board.s - cam.y) * k });
   const tap = (p) => { for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: p.x, clientY: p.y }); };
   // a part names itself with its live numbers
   tap(at(board.L.cpu));
-  assert.match(h.tips.at(-1).text, /^CPU · 4 cores · 40%/, 'CPU tooltip from the sample');
+  assert.match(h.tips.at(-1).text, /^CPU · 4 threads · 40%/, 'CPU tooltip from the sample');
   assert.equal(h.city.debug.boardHot, 'cpu');
   // the PCH opens the process list panel; its ✕ closes it
   tap(at(board.L.pch));
@@ -814,7 +814,8 @@ test('mainboard (Datacenter view): one header per country, the PCH toggles the l
   assert.equal(wide.maxScroll, 0, 'the landscape board fits');
   for (const n of ['Country 0', 'Country 7', 'asleep', '2 working · 1 idle']) assert.ok(texts.some((t) => t.s === n), n);
   assert.ok(texts.some((t) => t.s === '40%'), 'total CPU on the socket');
-  assert.ok(texts.some((t) => t.s.startsWith('DDR · 50%')), 'RAM use on the DIMMs');
+  assert.ok(texts.some((t) => t.s === '3.7G / 7.5G used · 3.7G free to use'), 'RAM use on the RAM card');
+  assert.ok(texts.some((t) => t.s === 'Used') && texts.some((t) => t.s === 'Available'), 'an older server (no parts): used / available rows');
   assert.ok(texts.some((t) => t.s.startsWith('PCIe x16 · no GPU')), 'no GPU: the empty slot');
   // a phone: the tall board fills the width and scrolls; the lists only when asked, over the board
   const phone = drawBtop(ctx, { x: 0, y: 0, w: 390, h: 500 }, hist, { ...info, dpr: 1 });
@@ -892,4 +893,44 @@ test('world: one drive per physical disk on the mainboard — model, mount, rate
   const lit = (bps) => { let n = 0; for (let i = 0; i < 1000; i++) n += diskLed(bps, i / 997) ? 1 : 0; return n; };
   assert.equal(lit(0), 0); assert.equal(lit(500), 0, 'under 1 KB/s = off');
   assert.ok(lit(4e3) > 0 && lit(4e3) < lit(5e6) && lit(5e6) < lit(5e8), 'duty follows throughput');
+});
+
+test('detailed Datacenter: RAM rows per category, swap devices (zram packing), real memory slots + advisory, top RAM, interfaces, CPU clocks / temp, legend', async () => {
+  const { drawBtop, createHistory, pushSample, dimmAdvice, dimmSlotName, boardPartTip } = await import('../public/btop.js');
+  const { parseDimms } = await import('../lib/sysparse.mjs');
+  const fs = await import('node:fs');
+  globalThis.performance ||= { now: () => 0 };
+  const dimms = parseDimms(fs.readFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), 'utf8'));
+  assert.deepEqual(dimms.map(dimmSlotName), ['CH A · DIMM 0', 'CH A · DIMM 1', 'CH B · DIMM 0', 'CH B · DIMM 1']);
+  assert.equal(dimmAdvice(dimms), 'running 3600 of 5200 MT/s · uneven 3-stick setup (CH A 2 · CH B 1) · mixed 5200/5600 sticks');
+  assert.equal(dimmAdvice(dimms.map((x) => ({ ...x, conf: x.speed }))), null, 'at the rated speed: nothing to say');
+  assert.equal(dimmAdvice(null), null);
+  const G = 1024 ** 3;
+  const d = {
+    t: 1, platform: 'linux', cpu: { total: 30, cores: Array.from({ length: 12 }, (_, i) => i * 8) }, cores: 12, load: [1, 2, 3],
+    mem: { total: 46.7 * G, used: 18 * G, avail: 28.7 * G, swapTotal: 4 * G, swapUsed: 3.9 * G,
+      parts: { apps: 13.5 * G, shared: 3.4 * G, kernel: 0.7 * G, buffers: 0.1 * G, cache: 22.4 * G, free: 6.6 * G, huge: 0, hugeFree: 0 },
+      swaps: [{ name: 'zram0', kind: 'zram', size: 4 * G, used: 3.9 * G, prio: 100, zram: { orig: 3.9 * G, compr: 1.8 * G, mem: 1.9 * G, algo: 'zstd' } }] },
+    net: { rx: 4700, tx: 1600, ifaces: [{ name: 'eno1', kind: 'eth', up: false, speed: null, signal: null, rx: 0, tx: 0 }, { name: 'wlp11s0', kind: 'wifi', up: true, speed: null, signal: -50, rx: 4700, tx: 1600 }] },
+    disk: { read: 0, write: 0, disks: [] }, gpu: [], uptime: 3600, procs: [], nproc: 400,
+    cpuHw: { model: 'AMD Ryzen 5 7500F 6-Core Processor', temp: 69.4, freq: Array(12).fill(5034) },
+    memTop: [{ pid: 1, name: 'steam', rss: 0.8 * G }, { pid: 2, name: 'clippy-driver', rss: 0.7 * G }],
+    dimms,
+  };
+  const hist = createHistory(); pushSample(hist, d);
+  const ctx = fakeCtx();
+  for (const box of [{ x: 0, y: 0, w: 1600, h: 900 }, { x: 0, y: 0, w: 390, h: 800 }]) {
+    texts.length = 0;
+    const r = drawBtop(ctx, box, hist, { dpr: 1, linkOf: () => null, countries: [], t: 1, scroll: 0 });
+    let all = texts.map((t) => t.s);
+    if (r.maxScroll) for (let sc = 200; sc <= r.maxScroll + 200; sc += 200) { texts.length = 0; drawBtop(ctx, box, hist, { dpr: 1, linkOf: () => null, countries: [], t: 1, scroll: sc }); all = all.concat(texts.map((t) => t.s)); }
+    for (const s of ['Apps', 'Shared · tmpfs', 'Kernel', 'Buffers', 'Cache', 'Free', '13.5G  29%', 'zram0 · zstd', 'CH A · DIMM 0', 'CH B · DIMM 0', 'empty socket', '16.0G DDR5',
+      'steam', 'NETWORK', 'no link', '-50 dBm', '69°C', 'C0', '5.03 GHz', 'LEGEND'])
+      assert.ok(all.includes(s), `${box.w}: ${s}`);
+    assert.ok(all.some((s) => s.startsWith('holds 3.9G in 1.9G of RAM')), 'zram: what it holds and what it costs');
+    assert.ok(all.some((s) => s.includes('5200→3600 MT/s')), 'rated → configured speed per stick');
+    assert.ok(all.some((s) => s.startsWith('⚠ running 3600 of 5200 MT/s')), 'the advisory');
+  }
+  assert.match(boardPartTip('ram', d), /Shared · tmpfs 3\.4G .*running 3600 of 5200 MT\/s/);
+  assert.match(boardPartTip('net', d), /wlp11s0 ▲ 1\.6K\/s ▼ 4\.6K\/s/);
 });

@@ -137,5 +137,53 @@ const NV = ['0, RTX, 37, 12, 2048, 24576, 61, 123.45, 350.00, 30, 1710, 9751, 21
 const NA = ['1, /a/b, 10, 00000000:01:00.0', '2, c, [N/A], 00000000:01:00.0', '3, /x/, 5, 00000000:02:00.0', 'q, w, e, r'];
 for (let i = 0; i < 12; i++) call('nvidiaGpus', NV.filter(() => rnd() < 0.7).join('\n'), NA.filter(() => rnd() < 0.7).join('\n'), pick([1, 16]));
 
+// RAM rows: meminfo parts, swaps, zram, cpuinfo, hwmon / cpufreq numbers, per-interface net, top RAM, dmidecode slots
+const MK2 = ['MemTotal', 'MemFree', 'Buffers', 'Cached', 'SReclaimable', 'Shmem', 'SUnreclaim', 'KernelStack', 'PageTables', 'HugePages_Total', 'HugePages_Free', 'Hugepagesize', 'toString', 'Bad(x)'];
+for (let i = 0; i < 50; i++) {
+  const ls = [];
+  for (let j = 0; j < int(14); j++) ls.push(`${pick(MK2)}:${pick(WS)}${pick(['0', '10', '2048', '16000000', '48958272', '9'.repeat(400), 'x', ''])}${pick([' kB', ''])}`);
+  call('parseMemParts', ls.join(pick(['\n', '\r\n'])));
+}
+call('parseMemParts', null);
+const SWN = ['/dev/zram0', '/dev/zram12', '/dev/nvme0n1p3', '/swap\\040file', '/swapfile', 'Filename', '/dev/zramx', ''];
+for (let i = 0; i < 40; i++) {
+  const ls = rnd() < 0.5 ? ['Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority'] : [];
+  for (let j = 0; j < int(4); j++) ls.push([pick(SWN), pick(['partition', 'file', 'x']), pick(TOK), pick(TOK), pick(TOK), ...(rnd() < 0.2 ? [] : [])].slice(0, 2 + int(4)).join(pick(WS)));
+  call('parseSwaps', ls.join('\n'));
+}
+for (let i = 0; i < 30; i++) call('parseMmStat', Array.from({ length: int(10) }, () => pick(TOK)).join(pick(WS)) + pick(['', '\n']));
+for (const t of [null, '', 'lzo-rle lzo lz4 lz4hc [zstd] deflate 842\n', '[lz4]', 'lzo [ ] x', '[a b] [c]', 'zstd', '[]']) call('parseCompAlgo', t);
+for (const t of [null, '', 'processor\t: 0\nmodel name\t: AMD Ryzen 5 7500F 6-Core Processor\n', 'Model\t\t: Raspberry Pi 4 Model B Rev 1.4', 'model name :   \nmodel name : Intel(R)   Core(TM)  i7\r\n', 'model name\t: x\r', 'cpu model : y', 'Model:z  w']) call('parseCpuModel', t);
+for (const t of [...HV, '69375', '-1500']) { call('milliC', t); call('cpuMhz', t); }
+call('milliC', null); call('cpuMhz', null);
+for (let i = 0; i < 30; i++) {
+  const ls = ['Inter-|   Receive', ' face |bytes'];
+  for (let j = 0; j < int(6); j++) ls.push(`${pick(IF)}:${Array.from({ length: int(18) }, () => pick(['0', '1000', '77', 'x', '1e3'])).join(pick(WS))}`);
+  call('parseNetList', ls.join('\n'));
+}
+for (let i = 0; i < 30; i++) {
+  const mk = () => Array.from({ length: int(4) }, () => ({ name: pick(['eth0', 'wlan0', 'tun0', 'enp5s0']), rx: pick([0, 1000, 5000, null, 1e15]), tx: pick([0, 700, 9000]) }));
+  call('netRates', rnd() < 0.2 ? null : mk(), mk(), pick([0, 1000, 2000, -5, 333, null]));
+}
+for (const t of [null, '', 'Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\nwlp11s0: 0000   60.  -50.  -256        0      0      0      0      0        0\n', 'wlan0: 0 1 . 3', 'wlan0: 0 1', 'a|b: 1 2 3', 'wlan0: 0 1 -x. 2', 'w: 0 70 -61 0\nx: 1 2 3.. 4']) call('parseWireless', t);
+for (let i = 0; i < 30; i++) {
+  const procs = Array.from({ length: int(12) }, () => ({ pid: 1 + int(40), comm: pick(COMM), rss: pick([0, 1, 568, 236000, 236000, null, -3]) }));
+  call('memTopRows', procs, pick([1, 3, 5]));
+}
+const DK = ['Size', 'Locator', 'Bank Locator', 'Type', 'Speed', 'Configured Memory Speed', 'Configured Clock Speed', 'Manufacturer', 'Part Number', 'Rank', 'Configured Voltage', 'Serial Number', 'toString'];
+const DVAL = ['16 GiB', '8192 MB', 'No Module Installed', '1.5 TB', '512 kB', 'DIMM 0', 'P0 CHANNEL A', 'DDR5', '5200 MT/s', '3600 MHz', 'Unknown', 'Not Specified', 'Team Group Inc', 'UD5-5200      ', '1', '1.1 V', '', 'x', 'none', '  a   b  '];
+for (let i = 0; i < 40; i++) {
+  const blocks = [];
+  for (let b = 0; b < int(5); b++) {
+    const ls = [`Handle 0x00${b}, DMI type ${pick(['16', '17'])}, 92 bytes`, pick(['Memory Device', 'Physical Memory Array', ' Memory Device ', 'memory device'])];
+    for (let j = 0; j < int(12); j++) ls.push(`${pick(['\t', '\t', '  ', '\t\t'])}${pick(DK)}:${pick([' ', '', '\t'])}${pick(DVAL)}`);
+    blocks.push(ls.join('\n'));
+  }
+  call('parseDimms', blocks.join(pick(['\n\n', '\n \n', '\n\t\n', '\n'])));
+}
+call('parseDimms', fs.readFileSync(path.join(here, '../../../../test/fixtures/dimm-3sticks.txt'), 'utf8'));
+call('parseDimms', null);
+for (const t of DVAL) call('dmiSize', t);
+
 fs.writeFileSync(path.join(here, 'sysparse.json'), JSON.stringify(cases, null, 0).replace(/\},\{"fn"/g, '},\n{"fn"') + '\n');
 console.log(`${cases.length} cases`);

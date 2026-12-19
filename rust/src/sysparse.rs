@@ -300,6 +300,301 @@ pub fn parse_net_dev(text: &str) -> (f64, f64) {
     (rx, tx)
 }
 
+/// `parseMemParts(text)`: where the RAM goes, in bytes (the categories add up to MemTotal).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MemParts {
+    pub apps: f64,
+    pub shared: f64,
+    pub kernel: f64,
+    pub buffers: f64,
+    pub cache: f64,
+    pub free: f64,
+    pub huge: f64,
+    pub huge_free: f64,
+}
+
+impl MemParts {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "apps": jn(self.apps), "shared": jn(self.shared), "kernel": jn(self.kernel), "buffers": jn(self.buffers),
+            "cache": jn(self.cache), "free": jn(self.free), "huge": jn(self.huge), "hugeFree": jn(self.huge_free),
+        })
+    }
+}
+
+/// /proc/meminfo → apps (what is left after the rest), shared (Shmem: tmpfs, shared memory), kernel
+/// (SUnreclaim + KernelStack + PageTables), buffers, cache (Cached + SReclaimable − Shmem), free,
+/// huge (reserved huge pages) + hugeFree. None = no MemTotal.
+pub fn parse_mem_parts(text: &str) -> Option<MemParts> {
+    let mut kv: HashMap<String, f64> = HashMap::new();
+    for line in text.split('\n') {
+        if let Some(m) = MEMINFO_RE.captures(line) {
+            kv.insert(m[1].to_string(), js_to_number(&m[2]));
+        }
+    }
+    let raw = |k: &str| kv.get(k).copied().filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0);
+    let k = |n: &str| raw(n) * 1024.0;
+    let total = k("MemTotal");
+    if total == 0.0 || total.is_nan() {
+        return None;
+    }
+    let huge_sz = k("Hugepagesize");
+    let huge = raw("HugePages_Total") * huge_sz;
+    let huge_free = raw("HugePages_Free") * huge_sz;
+    let (free, buffers, shared) = (k("MemFree"), k("Buffers"), k("Shmem"));
+    let cache = js_max(0.0, k("Cached") + k("SReclaimable") - shared);
+    let kernel = k("SUnreclaim") + k("KernelStack") + k("PageTables");
+    let apps = js_max(0.0, total - free - buffers - cache - shared - kernel - huge);
+    Some(MemParts { apps, shared, kernel, buffers, cache, free, huge, huge_free })
+}
+
+/// One swap device (`SwapRow`, bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwapRow {
+    pub name: String,
+    pub kind: &'static str,
+    pub size: f64,
+    pub used: f64,
+    pub prio: f64,
+}
+
+impl SwapRow {
+    pub fn to_value(&self) -> Value {
+        json!({"name": self.name, "kind": self.kind, "size": jn(self.size), "used": jn(self.used), "prio": jn(self.prio)})
+    }
+}
+
+static OCT_ESC_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\\([0-7]{3})", "g"));
+
+/// `\ooo` escapes (/proc/mounts, /proc/swaps) → `String.fromCharCode(parseInt(o, 8))`.
+fn unescape_octal(s: &str) -> String {
+    OCT_ESC_RE
+        .replace_all(s, |c: &regex::Captures| {
+            u32::from_str_radix(&c[1], 8).ok().and_then(char::from_u32).map(String::from).unwrap_or_default()
+        })
+        .into_owned()
+}
+
+/// `parseSwaps(text)`: /proc/swaps → one entry per device (zram by name, partitions / files by path).
+pub fn parse_swaps(text: &str) -> Vec<SwapRow> {
+    static ZRAM_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^\/dev\/(zram\d+)$", ""));
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let f = js_split_ws(js_trim(line));
+        if f.len() < 5 || f[0] == "Filename" {
+            continue;
+        }
+        let name = unescape_octal(f[0]);
+        let z = ZRAM_RE.captures(&name).map(|m| m[1].to_string());
+        let kind = if z.is_some() {
+            "zram"
+        } else if f[1] == "file" {
+            "file"
+        } else {
+            "partition"
+        };
+        out.push(SwapRow {
+            name: z.unwrap_or(name),
+            kind,
+            size: num_or0(Some(f[2])) * 1024.0,
+            used: num_or0(Some(f[3])) * 1024.0,
+            prio: num_or0(Some(f[4])),
+        });
+    }
+    out
+}
+
+/// `parseMmStat(text)`: zram mm_stat → (orig, compr, mem) bytes.
+pub fn parse_mm_stat(text: &str) -> Option<(f64, f64, f64)> {
+    let f: Vec<f64> = js_split_ws(js_trim(text)).into_iter().take(3).map(js_to_number).collect();
+    (f.len() == 3 && f.iter().all(|x| x.is_finite())).then(|| (f[0], f[1], f[2]))
+}
+
+/// `parseCompAlgo(text)`: the bracketed (selected) zram compressor.
+pub fn parse_comp_algo(text: &str) -> Option<String> {
+    static ALGO_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\[([^\]\s]+)\]", ""));
+    ALGO_RE.captures(text).map(|m| m[1].to_string())
+}
+
+/// `parseCpuModel(text)`: the first "model name" / "Model" of /proc/cpuinfo, spaces squeezed.
+pub fn parse_cpu_model(text: &str) -> Option<String> {
+    static MODEL_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(?:model name|Model)\s*:\s*(.+)$", ""));
+    for line in text.split('\n') {
+        if let Some(m) = MODEL_RE.captures(line) {
+            let v = js_split_ws(js_trim(&m[1])).join(" ");
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// hwmon driver names that report the CPU package temperature, the most specific first.
+pub const CPU_HWMON: [&str; 4] = ["k10temp", "zenpower", "coretemp", "cpu_thermal"];
+
+/// `milliC(text)`: hwmon millidegrees → °C with one decimal.
+pub fn milli_c(text: Option<&str>) -> Option<f64> {
+    sys_num(text).map(|x| js::js_round(x / 100.0) / 10.0)
+}
+
+/// `cpuMhz(text)`: scaling_cur_freq kHz → MHz (0 = unreadable).
+pub fn cpu_mhz(text: Option<&str>) -> f64 {
+    match sys_num(text) {
+        Some(x) if x >= 0.0 => js::js_round(x / 1000.0),
+        _ => 0.0,
+    }
+}
+
+/// `dmiSize(text)`: dmidecode size → bytes (1024-based), None for "No Module Installed" etc.
+pub fn dmi_size(text: &str) -> Option<f64> {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| js::js_regex(r"^(\d+(?:\.\d+)?)\s*(bytes|B|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$", ""));
+    let m = RE.captures(js_trim(text))?;
+    let k = match m[2].chars().next().unwrap_or('b').to_ascii_uppercase() {
+        'K' => 1,
+        'M' => 2,
+        'G' => 3,
+        'T' => 4,
+        _ => 0,
+    };
+    Some(js::js_round(js_to_number(&m[1]) * 1024f64.powi(k)))
+}
+
+fn dmi_num(text: Option<&str>) -> Option<f64> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(\d+(?:\.\d+)?)(?:\s|$)", ""));
+    RE.captures(js_trim(text.unwrap_or(""))).map(|m| js_to_number(&m[1]))
+}
+
+fn dmi_str(text: Option<&str>) -> Option<String> {
+    static NONE_RE: LazyLock<Regex> =
+        LazyLock::new(|| js::js_regex(r"^(Not Specified|Unknown|None|Not Provided|To Be Filled By O\.E\.M\.)$", "i"));
+    let t = js_split_ws(js_trim(text.unwrap_or(""))).join(" ");
+    (!t.is_empty() && !NONE_RE.is_match(&t)).then_some(t)
+}
+
+/// One memory slot (`Dimm`): size None = empty slot; speeds MT/s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dimm {
+    pub locator: String,
+    pub bank: Option<String>,
+    pub size: Option<f64>,
+    pub kind: Option<String>,
+    pub speed: Option<f64>,
+    pub conf: Option<f64>,
+    pub maker: Option<String>,
+    pub part: Option<String>,
+    pub rank: Option<f64>,
+    pub volt: Option<f64>,
+}
+
+impl Dimm {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "locator": self.locator, "bank": self.bank, "size": ov(self.size), "type": self.kind,
+            "speed": ov(self.speed), "conf": ov(self.conf), "maker": self.maker, "part": self.part,
+            "rank": ov(self.rank), "volt": ov(self.volt),
+        })
+    }
+}
+
+/// `parseDimms(text)`: `dmidecode -t memory` → one entry per DMI type 17 "Memory Device" (no serials).
+pub fn parse_dimms(text: &str) -> Vec<Dimm> {
+    static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\n[ \t]*\n", ""));
+    static LINE_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^\t([^\t:][^:]*):[ \t]*(.*)$", ""));
+    let mut out = Vec::new();
+    for block in BLOCK_RE.split(text) {
+        let lines: Vec<&str> = block.split('\n').collect();
+        if !lines.iter().any(|l| js_trim(l) == "Memory Device") {
+            continue;
+        }
+        let mut kv: IndexMap<String, String> = IndexMap::new();
+        for l in &lines {
+            if let Some(m) = LINE_RE.captures(l) {
+                kv.entry(m[1].to_string()).or_insert_with(|| m[2].to_string());
+            }
+        }
+        let g = |k: &str| kv.get(k).map(|s| s.as_str());
+        let size = g("Size").and_then(dmi_size);
+        out.push(Dimm {
+            locator: dmi_str(g("Locator")).unwrap_or_else(|| "?".into()),
+            bank: dmi_str(g("Bank Locator")),
+            size,
+            kind: if size.is_none() { None } else { dmi_str(g("Type")) },
+            speed: dmi_num(g("Speed")),
+            conf: dmi_num(g("Configured Memory Speed").or_else(|| g("Configured Clock Speed"))),
+            maker: dmi_str(g("Manufacturer")),
+            part: dmi_str(g("Part Number")),
+            rank: dmi_num(g("Rank")),
+            volt: dmi_num(g("Configured Voltage")),
+        });
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
+}
+
+/// One interface's /proc/net/dev byte counters (`NetCounters`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetCounters {
+    pub name: String,
+    pub rx: f64,
+    pub tx: f64,
+}
+
+/// `parseNetList(text)`: one entry per real interface, in file order.
+pub fn parse_net_list(text: &str) -> Vec<NetCounters> {
+    let mut out: Vec<NetCounters> = Vec::new();
+    for line in text.split('\n') {
+        let Some(i) = line.find(':') else { continue };
+        let name = js_trim(&line[..i]);
+        if name.is_empty() || SKIP_IF.is_match(name) || out.iter().any(|x| x.name == name) {
+            continue;
+        }
+        let f: Vec<f64> = js_split_ws(js_trim(&line[i + 1..])).into_iter().map(js_to_number).collect();
+        if f.len() < 9 {
+            continue;
+        }
+        let z = |x: f64| if x.is_nan() { 0.0 } else { x };
+        out.push(NetCounters { name: name.to_string(), rx: z(f[0]), tx: z(f[8]) });
+    }
+    out
+}
+
+/// `netRates(prev, cur, dtMs)`: each interface's bytes / s (0 when new, reset or a bad interval).
+pub fn net_rates(prev: &[NetCounters], cur: &[NetCounters], dt_ms: f64) -> Vec<NetCounters> {
+    let per = |a: f64, b: f64| if dt_ms > 0.0 && b >= a { js::js_round(((b - a) * 1000.0) / dt_ms) } else { 0.0 };
+    cur.iter()
+        .map(|d| match prev.iter().find(|x| x.name == d.name) {
+            None => NetCounters { name: d.name.clone(), rx: 0.0, tx: 0.0 },
+            Some(p) => NetCounters { name: d.name.clone(), rx: per(p.rx, d.rx), tx: per(p.tx, d.tx) },
+        })
+        .collect()
+}
+
+/// `parseWireless(text)`: /proc/net/wireless → (name, signal dBm).
+pub fn parse_wireless(text: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let Some(i) = line.find(':') else { continue };
+        let name = js_trim(&line[..i]);
+        let f = js_split_ws(js_trim(&line[i + 1..]));
+        if name.is_empty() || f.len() < 3 || name.contains('|') {
+            continue;
+        }
+        let x = js_to_number(f[2].strip_suffix('.').unwrap_or(f[2]));
+        if x.is_finite() && !f[2].is_empty() {
+            out.push((name.to_string(), x));
+        }
+    }
+    out
+}
+
+fn net_counters_value(d: &NetCounters) -> Value {
+    json!({"name": d.name, "rx": jn(d.rx), "tx": jn(d.tx)})
+}
+
 /// Whole disks only (partitions, loop and ram devices would count the same bytes twice).
 static DISK_RE: LazyLock<Regex> =
     LazyLock::new(|| js::js_regex(r"^(sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)$", ""));
@@ -458,6 +753,8 @@ pub struct PidStat {
     pub ppid: i64,
     pub ticks: f64,
     pub start: f64,
+    /// resident set, in pages (field 24)
+    pub rss: f64,
 }
 
 /// /proc/<pid>/stat → `{pid, comm, state, ppid, ticks, start}` (ticks = utime + stime, start in
@@ -482,7 +779,39 @@ pub fn parse_pid_stat(text: &str) -> Option<PidStat> {
         ppid: num_or0(Some(f[1])) as i64,
         ticks: num_or0(Some(f[11])) + num_or0(Some(f[12])),
         start: num_or0(Some(f[19])),
+        rss: num_or0(f.get(21).copied()),
     })
+}
+
+/// Bytes per memory page (as USER_HZ = 100: 4 KiB on every mainstream Linux build).
+pub const PAGE_BYTES: f64 = 4096.0;
+
+/// One of the processes holding the most RAM (`MemTop`): resident set in bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemTop {
+    pub pid: i64,
+    pub name: String,
+    pub rss: f64,
+}
+
+impl MemTop {
+    pub fn to_value(&self) -> Value {
+        json!({"pid": self.pid, "name": self.name, "rss": jn(self.rss)})
+    }
+}
+
+/// `memTopRows(procs, n)`: the n processes with the biggest resident set (ties: lower pid first).
+/// `procs` = (pid, comm, rss pages).
+pub fn mem_top_rows(procs: &[(i64, &str, f64)], n: usize) -> Vec<MemTop> {
+    let mut v: Vec<&(i64, &str, f64)> = procs.iter().filter(|p| p.2 > 0.0).collect();
+    v.sort_by(|a, b| {
+        let d = b.2 - a.2;
+        if d != 0.0 && !d.is_nan() {
+            return if d > 0.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+        }
+        a.0.cmp(&b.0)
+    });
+    v.into_iter().take(n).map(|p| MemTop { pid: p.0, name: proc_name(p.1), rss: p.2 * PAGE_BYTES }).collect()
 }
 
 /// `procName(comm)`: first word only ("npm test" → "npm"), thread-name suffixes dropped
@@ -1359,9 +1688,43 @@ pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
         "rate" => jn(rate(numv(arg(0)), numv(arg(1)), numv(arg(2)))),
         "parsePidStat" => parse_pid_stat(&text(0))
             .map(|p| {
-                json!({"pid": p.pid, "comm": p.comm, "state": p.state, "ppid": p.ppid, "ticks": jn(p.ticks), "start": jn(p.start)})
+                json!({"pid": p.pid, "comm": p.comm, "state": p.state, "ppid": p.ppid, "ticks": jn(p.ticks), "start": jn(p.start), "rss": jn(p.rss)})
             })
             .unwrap_or(Value::Null),
+        "parseMemParts" => parse_mem_parts(&text(0)).map(|m| m.to_value()).unwrap_or(Value::Null),
+        "parseSwaps" => Value::Array(parse_swaps(&text(0)).iter().map(SwapRow::to_value).collect()),
+        "parseMmStat" => parse_mm_stat(&text(0))
+            .map(|(o, c, m)| json!({"orig": jn(o), "compr": jn(c), "mem": jn(m)}))
+            .unwrap_or(Value::Null),
+        "parseDimms" => Value::Array(parse_dimms(&text(0)).iter().map(Dimm::to_value).collect()),
+        "dmiSize" => dmi_size(&text(0)).map(jn).unwrap_or(Value::Null),
+        "parseCompAlgo" => parse_comp_algo(&text(0)).map(Value::String).unwrap_or(Value::Null),
+        "parseCpuModel" => parse_cpu_model(&text(0)).map(Value::String).unwrap_or(Value::Null),
+        "milliC" => milli_c(Some(&text(0))).map(jn).unwrap_or(Value::Null),
+        "cpuMhz" => jn(cpu_mhz(Some(&text(0)))),
+        "parseNetList" => Value::Array(parse_net_list(&text(0)).iter().map(net_counters_value).collect()),
+        "netRates" => {
+            let list = |v: &Value| -> Vec<NetCounters> {
+                v.as_array()
+                    .map(|a| {
+                        a.iter().map(|d| NetCounters { name: s(&d["name"]), rx: numv(&d["rx"]), tx: numv(&d["tx"]) }).collect()
+                    })
+                    .unwrap_or_default()
+            };
+            Value::Array(net_rates(&list(arg(0)), &list(arg(1)), numv(arg(2))).iter().map(net_counters_value).collect())
+        }
+        "parseWireless" => {
+            Value::Array(parse_wireless(&text(0)).into_iter().map(|(n, x)| json!({"name": n, "signal": jn(x)})).collect())
+        }
+        "memTopRows" => {
+            let rows: Vec<(i64, String, f64)> = arg(0)
+                .as_array()
+                .map(|a| a.iter().map(|p| (numv(&p["pid"]) as i64, s(&p["comm"]), numv(&p["rss"]))).collect())
+                .unwrap_or_default();
+            let refs: Vec<(i64, &str, f64)> = rows.iter().map(|(p, c, r)| (*p, c.as_str(), *r)).collect();
+            let n = if arg(1).is_null() { 5 } else { numv(arg(1)) as usize };
+            Value::Array(mem_top_rows(&refs, n).iter().map(MemTop::to_value).collect())
+        }
         "procName" => json!(proc_name(&text(0))),
         "looksLikeTest" => json!(looks_like_test(&text(0))),
         "isClaudeProc" => json!(is_claude_proc(&text(0), &text(1))),
