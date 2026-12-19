@@ -9,9 +9,13 @@
 // and prints its output unchanged, and in parallel posts the JSON to Agent Lab on this machine
 // (127.0.0.1:6767/statusline, 300 ms timeout, errors ignored). The server keeps only the
 // fields the wall monitor shows (paths reduced to the last folder name).
+// Before posting it adds `agent_lab` (lib/sessmode.mjs): ultracode on / off, the permission mode
+// and the workflow size, read from the session's own files — Claude Code's JSON has none of them.
+// Your command still gets the original input unchanged.
 // Without "-- <command>" it prints nothing (Agent Lab only).
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { sessionModes } from '../lib/sessmode.mjs';
 
 const argv = process.argv.slice(2);
 const sep = argv.indexOf('--');
@@ -27,17 +31,23 @@ process.stdin.on('end', () => {
   let code = 0;
   const finish = () => { if (posted && childDone) process.exit(code); };
 
-  const req = http.request({ host: '127.0.0.1', port, path: '/statusline', method: 'POST', timeout: 300, headers: { 'Content-Type': 'application/json', 'Content-Length': input.length } }, (res) => { res.resume(); res.on('end', () => { posted = true; finish(); }); });
-  req.on('timeout', () => req.destroy());
-  req.on('error', () => { posted = true; finish(); });
-  req.end(input);
-  setTimeout(() => { posted = true; finish(); }, 350);
-
   if (cmd.length) {
     const child = spawn(cmd[0], cmd.slice(1), { stdio: ['pipe', 'inherit', 'inherit'], shell: false });
     child.on('error', () => { childDone = true; code = 0; finish(); });
     child.on('exit', (c) => { childDone = true; code = c ?? 0; finish(); });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
-  } else finish();
+  }
+
+  let body = input;
+  try {
+    const j = JSON.parse(input.toString('utf8').replace(/^\uFEFF/, ''));
+    const modes = sessionModes(j);
+    if (modes) body = Buffer.from(JSON.stringify({ ...j, agent_lab: modes }));
+  } catch { /* post the input as it is */ }
+  const req = http.request({ host: '127.0.0.1', port, path: '/statusline', method: 'POST', timeout: 300, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } }, (res) => { res.resume(); res.on('end', () => { posted = true; finish(); }); });
+  req.on('timeout', () => req.destroy());
+  req.on('error', () => { posted = true; finish(); });
+  req.end(body);
+  setTimeout(() => { posted = true; finish(); }, 350);
 });

@@ -587,6 +587,11 @@ function drawEnvIcon(id, cnv) {
             A.propReactor(11, 30, t, { level: 0.2 }, null);
             A.propReactor(29, 30, t, { level: 1 }, null);
             break;
+        case 'env-ultra':
+            CA.drawUltraBeacon(20, 30, 40, t, 28);
+            sc.fillStyle = '#7ff6ff';
+            sc.fillRect(18, 28, 4, 4);
+            break;
         case 'env-sky':
             A.drawWindow(t, 0, 6, { night: 0 });
             A.drawWindow(t, 20, 6, { night: 1 });

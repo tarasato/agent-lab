@@ -1067,6 +1067,34 @@ export function drawDistrict(b) {
 }
 // ------------------------------------------------------------ blended sci-fi + magic districts
 // Static additions drawn over each district building (BLEND) and animated ones (BLEND_FX).
+/**
+ * Ultracode beacon: a magenta beam of light rising from the floating crystal (cx, cy), runes
+ * climbing it, and a slowly turning rune ring on the ground (baseY) around the tower.
+ */
+export function drawUltraBeacon(cx, cy, baseY, t, height = 90) {
+    const pulse = 0.5 + 0.5 * Math.sin(t * 4);
+    const top = cy - height;
+    const g = ctx.createLinearGradient(0, top, 0, cy);
+    g.addColorStop(0, hexA(CPAL.magenta, 0));
+    g.addColorStop(0.7, hexA(CPAL.magenta, 0.35 + 0.15 * pulse));
+    g.addColorStop(1, hexA('#ffffff', 0.7));
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - 3, top, 6, height);
+    ctx.fillStyle = hexA('#ffffff', 0.55 + 0.3 * pulse);
+    ctx.fillRect(cx - 0.5, top + height * 0.25, 1, height * 0.75);
+    for (let i = 0; i < 4; i++) {
+        const k = (t * 0.6 + i / 4) % 1;
+        px(cx + (i % 2 ? 4 : -5), cy - k * height, hexA(i % 2 ? CPAL.violet : CPAL.magenta, 1 - k));
+    }
+    glow(cx, cy, 22 + 6 * pulse, CPAL.magenta, 0.3);
+    const ry = baseY - 4;
+    ctx.save();
+    ctx.translate(cx, ry);
+    ctx.scale(1, 0.32);
+    ctx.rotate(t * 0.5);
+    runeCircle(0, 0, 30, 30, CPAL.magenta, 0.35 + 0.25 * pulse, 7);
+    ctx.restore();
+}
 function runeCircle(cx, cy, rx, ry, c, a = 0.4, points = 5) {
     ctx.strokeStyle = hexA(c, a);
     ctx.lineWidth = 1;
@@ -1239,6 +1267,8 @@ const BLEND_FX = {
     citadel(b, t, info, fx, on) {
         // holo rings around the Archmage tower (brighter with the reactor / effort level)
         const cx = b.body.x + b.body.w / 2;
+        if (info.ultra)
+            drawUltraBeacon(cx, b.body.y - 8, b.body.y + b.body.h, t);
         const lvl = info.reactor == null ? 0.4 : info.reactor;
         for (let i = 0; i < 2; i++) {
             const ry = b.body.y + 6 + i * 8 + Math.sin(t * 2 + i) * 1.5;

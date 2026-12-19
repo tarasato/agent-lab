@@ -341,7 +341,8 @@ const REPO_KINDS = ['repo', 'submodule', 'worktree'];
 /**
  * Keep only the status-line fields Agent Lab shows (same as the user's status line script):
  * folder, model, effort, fast mode, agent, vim mode, context window, 5h / 7d limits, cost,
- * duration, lines added / removed. Accepts Claude Code's statusline stdin JSON, or an
+ * duration, lines added / removed, plus ultracode / permission mode / workflow size (`agent_lab`,
+ * added by scripts/statusline-tee.mjs). Accepts Claude Code's statusline stdin JSON, or an
  * already-reduced object. Paths are cut to the last folder name.
  */
 export function statuslineFields(d: Json | null | undefined): StatusLine {
@@ -350,6 +351,7 @@ export function statuslineFields(d: Json | null | undefined): StatusLine {
   const num = (x: unknown): number | undefined => (Number.isFinite(x) ? x as number : undefined);
   const str = (x: unknown, n = 40): string | undefined => (typeof x === 'string' && x ? short(x, n) : undefined);
   const cwd = g(d, 'workspace', 'current_dir') || d.cwd || d.folder;
+  const mode = (x: unknown): string | undefined => (typeof x === 'string' && /^[\w-]{1,24}$/.test(x) ? x : undefined);
   const lim = (w: Json | null | undefined) => (w && typeof w === 'object' && Number.isFinite(w.used_percentage) ? { pct: w.used_percentage, resets: num(w.resets_at) } : undefined);
   const out: Record<string, unknown> = {
     folder: cwd ? short(baseName(cwd), 40) : undefined,
@@ -367,6 +369,11 @@ export function statuslineFields(d: Json | null | undefined): StatusLine {
     durationMs: num(g(d, 'cost', 'total_duration_ms') ?? d.durationMs),
     added: num(g(d, 'cost', 'total_lines_added') ?? d.added),
     removed: num(g(d, 'cost', 'total_lines_removed') ?? d.removed),
+    // not in Claude Code's status line JSON: scripts/statusline-tee.mjs adds them as `agent_lab`
+    // (lib/sessmode.mjs reads them from the session's own files)
+    ultra: g(d, 'agent_lab', 'ultracode') === true || d.ultra === true ? true : undefined,
+    perm: mode(g(d, 'agent_lab', 'permission_mode') ?? d.perm),
+    wfSize: mode(g(d, 'agent_lab', 'workflow_size') ?? d.wfSize),
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out as StatusLine;

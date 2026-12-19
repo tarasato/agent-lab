@@ -5,6 +5,7 @@
 //   5h / 7d limits → two power gauges + a beacon on the cabinet (amber ≥ 50 %, red ≥ 80 %)
 //   cost           → coins in the jar on the cabinet (log scale)
 //   effort         → reactor core glow (low … max); fast mode spins it faster
+//   ultracode      → an arcane beacon over the citadel (a magenta beam + rune ring) while it is on
 //   duration       → sky through the windows: day → dusk → night
 //   compaction     → cleaning robots sweep the floor (one per compacting agent, at most 3)
 //   busy crew      → light pulses run along the wall pipe, in the colours of the active
@@ -13,7 +14,7 @@
 // Only numbers and script-authored phase labels are used, never message text.
 // A stale status line (the main conversation paused > 2 min) keeps its last limits / cost / effort
 // on display (`stale: true`, `exact: false`), and the sky extrapolates its last duration.
-import { freshSl, lastSl, liveWindow, ctxInfo, durationInfo, agentCounts } from './statusline.mjs';
+import { freshSl, lastSl, liveWindow, ctxInfo, durationInfo, agentCounts, sessionMode } from './statusline.mjs';
 import { groupAgents } from './groups.mjs';
 import type { AgentGroup } from './groups.mjs';
 import type { Agent, Session } from './types.mjs';
@@ -85,7 +86,8 @@ export function ambience(s: Session | null | undefined, nowMs: number, { idleAft
 
   // effort → reactor
   const effort = sl && typeof sl.effort === 'string' && sl.effort ? sl.effort.toLowerCase() : null;
-  const reactor = { effort, level: effort && EFFORT_LEVELS[effort] !== undefined ? EFFORT_LEVELS[effort] : null, fast: !!(sl && sl.fast) };
+  const md = sessionMode(s);
+  const reactor = { effort, level: effort && EFFORT_LEVELS[effort] !== undefined ? EFFORT_LEVELS[effort] : null, fast: !!(sl && sl.fast), ultra: md.ultra, perm: md.perm };
 
   // duration → sky
   const d = durationInfo(s, nowMs);
@@ -129,6 +131,7 @@ export function ambienceLegend(): LegendEntry[] {
     { id: 'env-limits', tools: ['rate_limits.five_hour', 'rate_limits.seven_day'], triggers: [`beacon amber ≥ ${TONE_WARN}%`, `beacon red ≥ ${TONE_CRIT}%`] },
     { id: 'env-cost', tools: ['cost.total_cost_usd'], triggers: ['$1 → 2 coins', '$3 → 4', '$7 → 6', `$63+ → ${COIN_MAX} (full)`] },
     { id: 'env-reactor', tools: ['effort.level', 'fast_mode'], triggers: Object.keys(EFFORT_LEVELS) },
+    { id: 'env-ultra', tools: ['/effort → Ultracode on', 'statusline-tee agent_lab'], triggers: ['ultracode on → beacon', 'off → none'] },
     { id: 'env-sky', tools: ['cost.total_duration_ms'], triggers: [`day < ${DUSK_FROM_H} h`, `dusk ${DUSK_FROM_H}–${NIGHT_FROM_H} h`, `night ≥ ${NIGHT_FROM_H} h`] },
     { id: 'env-clean', tools: ['PreCompact'], triggers: [`1 robot per compacting agent (max ${CREW_MAX})`] },
     { id: 'env-hum', tools: ['SubagentStart', 'workflow phases'], triggers: [`1–${HUM_FULL} working agents`, 'pulse colour = phase colour'] },

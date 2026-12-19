@@ -33,6 +33,12 @@ export interface StatusLine {
   durationMs?: number;
   added?: number;
   removed?: number;
+  /** ultracode is on for the session (agent_lab.ultracode, from the transcript) */
+  ultra?: true;
+  /** permission mode of the session (agent_lab.permission_mode: default / auto / plan / acceptEdits …) */
+  perm?: string;
+  /** dynamic workflow size guideline (agent_lab.workflow_size, from ~/.claude.json) */
+  wfSize?: string;
 }
 export interface RateLimit { pct: number; resets?: number }
 

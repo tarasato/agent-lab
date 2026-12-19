@@ -19,7 +19,7 @@ test('no status line: standby gauges, jar and reactor; context + duration estima
   assert.deepEqual([e.ctx.pct, e.ctx.tone, e.ctx.est], [75, 'warn', true]);
   assert.deepEqual(e.limits, { five: null, seven: null, alarm: 'none' });
   assert.deepEqual(e.cost, { usd: null, coins: 0, fill: 0 });
-  assert.deepEqual(e.reactor, { effort: null, level: null, fast: false });
+  assert.deepEqual(e.reactor, { effort: null, level: null, fast: false, ultra: false, perm: null });
   assert.equal(e.sky.phase, 'day'); assert.equal(e.sky.est, true);
   // nothing known at all
   const z = ambience(ses(), NOW);
@@ -150,11 +150,13 @@ test('guide: every ambience effect has an entry with text, source and levels', (
   const legend = buildLegend();
   const env = legend.filter((e) => e.env);
   assert.deepEqual(env.map((e) => e.id), ambienceLegend().map((e) => e.id));
-  assert.deepEqual(env.map((e) => e.id), ['env-ctx', 'env-limits', 'env-cost', 'env-reactor', 'env-sky', 'env-clean', 'env-hum']);
+  assert.deepEqual(env.map((e) => e.id), ['env-ctx', 'env-limits', 'env-cost', 'env-reactor', 'env-ultra', 'env-sky', 'env-clean', 'env-hum']);
   for (const e of env) {
     assert.ok(e.tools.length && e.triggers.length, e.id);
     const [name, meaning] = I18N.en.city.legend[e.id]; // the guide shows the city wording
     assert.ok(name && meaning, e.id);
+    const th = I18N.th.city.legend[e.id];
+    assert.ok(th && th[0] && th[1], `th ${e.id}`);
   }
   assert.ok(I18N.en.city.env && I18N.en.guide.source && I18N.en.guide.levels);
   assert.deepEqual(env.find((e) => e.id === 'env-reactor').triggers, Object.keys(EFFORT_LEVELS));

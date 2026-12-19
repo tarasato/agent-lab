@@ -777,6 +777,9 @@ fn limit(d: &Value, long: &str, short_key: &str) -> Option<Value> {
     }
 }
 
+/// `/^[\w-]{1,24}$/` (ASCII \w, as in JS): a mode name from `agent_lab`.
+static MODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,24}$").unwrap());
+
 /// `statuslineFields(d)`: keep only the shown status line fields (always an object).
 pub fn statusline_fields(d: &Value) -> Value {
     let mut out = Map::new();
@@ -800,7 +803,14 @@ pub fn statusline_fields(d: &Value) -> Value {
             None => fin(get(d, "ctxUsed")),
         }
     };
-    let fields: [(&str, Option<Value>); 15] = [
+    // ultracode / permission mode / workflow size: `agent_lab`, added by scripts/statusline-tee.mjs
+    let mode = |x: Option<&Value>| match x {
+        Some(Value::String(t)) if MODE_RE.is_match(t) => Some(s(t)),
+        _ => None,
+    };
+    let ultra =
+        g(d, &["agent_lab", "ultracode"]) == Some(&Value::Bool(true)) || get(d, "ultra") == Some(&Value::Bool(true));
+    let fields: [(&str, Option<Value>); 18] = [
         ("folder", cwd.map(|c| s(&short(&base_name(&js_string(c)), 40)))),
         ("model", str_(nullish(g(d, &["model", "display_name"]), get(d, "model")), 40)),
         ("effort", str_(nullish(g(d, &["effort", "level"]), get(d, "effort")), 20)),
@@ -820,6 +830,9 @@ pub fn statusline_fields(d: &Value) -> Value {
         ("durationMs", fin(nullish(g(d, &["cost", "total_duration_ms"]), get(d, "durationMs")))),
         ("added", fin(nullish(g(d, &["cost", "total_lines_added"]), get(d, "added")))),
         ("removed", fin(nullish(g(d, &["cost", "total_lines_removed"]), get(d, "removed")))),
+        ("ultra", ultra.then_some(Value::Bool(true))),
+        ("perm", mode(nullish(g(d, &["agent_lab", "permission_mode"]), get(d, "perm")))),
+        ("wfSize", mode(nullish(g(d, &["agent_lab", "workflow_size"]), get(d, "wfSize")))),
     ];
     for (k, v) in fields {
         if let Some(v) = v {
