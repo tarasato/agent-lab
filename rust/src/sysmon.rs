@@ -12,6 +12,10 @@ use crate::sysparse::{
     GpuProcRow, Link, ProcInfo, ProcRow, Shell, StickyLink, Uevent, HWMON_FILES, NVIDIA_APPS, NVIDIA_MEDIA,
     NVIDIA_QUERY,
 };
+use crate::sysparse::{
+    cpu_mhz, mem_top_rows, milli_c, net_rates, parse_comp_algo, parse_cpu_model, parse_dimms, parse_mem_parts,
+    parse_mm_stat, parse_net_list, parse_swaps, parse_wireless, Dimm, NetCounters, CPU_HWMON,
+};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -69,6 +73,23 @@ const FD_RESCAN: f64 = 10000.0;
 const GPU_PROC_MAX: usize = 16;
 const DRM_PIDS_MAX: usize = 256;
 const FD_MAX: usize = 4096;
+/// swap devices listed
+const SWAPS_MAX: usize = 8;
+/// network interfaces listed
+const IFACES_MAX: usize = 8;
+/// processes in the "top RAM" list
+const MEM_TOP: usize = 5;
+
+/// `dimmPath(procRoot)`: the memory-slot report a root boot service publishes (dmidecode text):
+/// the real one on the real /proc, else `<procRoot>/../run/doodee-lab/dimm.txt` (fixtures).
+pub fn dimm_path(proc_root: &Path) -> PathBuf {
+    let abs = std::path::absolute(proc_root).unwrap_or_else(|_| proc_root.to_path_buf());
+    if abs == Path::new("/proc") {
+        PathBuf::from("/run/doodee-lab/dimm.txt")
+    } else {
+        abs.parent().unwrap_or(Path::new("/")).join("run").join("doodee-lab").join("dimm.txt")
+    }
+}
 
 /// pci.ids candidates: the system's on the real /sys, else `<sys_root>/pci.ids` (fixtures).
 fn pci_ids_paths(sys_root: &Path) -> Vec<PathBuf> {
@@ -132,6 +153,7 @@ struct Proc {
     comm: String,
     ticks: f64,
     start: f64,
+    rss: f64,
     claude: bool,
 }
 
@@ -141,6 +163,7 @@ struct Cur {
     t: f64,
     cpus: Vec<CpuTimes>,
     net: (f64, f64),
+    nets: Vec<NetCounters>,
     disks: Vec<DiskCounters>,
     procs: Vec<Proc>,
 }
@@ -177,6 +200,12 @@ pub struct Sampler {
     nv_off: bool,
     /// disk name → (model, size bytes) read from /sys once per disk
     disk_cache: HashMap<String, (Option<String>, Option<f64>)>,
+    /// /proc/cpuinfo model name: None = not read yet
+    cpu_model: Option<Option<String>>,
+    /// the CPU's hwmon directory: None = not looked for yet
+    cpu_hwmon: Option<Option<PathBuf>>,
+    /// the memory slots (dimm.txt, read until found, then kept: it changes only at boot)
+    dimms: Option<Vec<Dimm>>,
 }
 
 impl Sampler {
@@ -202,7 +231,103 @@ impl Sampler {
             nv_media: true,
             nv_off: false,
             disk_cache: HashMap::new(),
+            cpu_model: None,
+            cpu_hwmon: None,
+            dimms: None,
         }
+    }
+
+    /// `readMem()`: the totals, where the RAM goes (parts) and each swap device (zram with its compression).
+    fn read_mem(&self) -> Value {
+        let pr = &self.opts.proc_root;
+        let text = read(&pr.join("meminfo")).unwrap_or_default();
+        let swaps: Vec<Value> = parse_swaps(&read(&pr.join("swaps")).unwrap_or_default())
+            .into_iter()
+            .take(SWAPS_MAX)
+            .map(|sw| {
+                let mut zram = Value::Null;
+                if sw.kind == "zram" {
+                    let b = self.opts.sys_root.join("block").join(&sw.name);
+                    if let Some((o, c, m)) = parse_mm_stat(&read(&b.join("mm_stat")).unwrap_or_default()) {
+                        let algo = parse_comp_algo(&read(&b.join("comp_algorithm")).unwrap_or_default());
+                        zram = json!({"orig": jn(o), "compr": jn(c), "mem": jn(m), "algo": algo});
+                    }
+                }
+                let mut v = sw.to_value();
+                v.as_object_mut().unwrap().insert("zram".into(), zram);
+                v
+            })
+            .collect();
+        let mut m = parse_meminfo(&text).to_value();
+        let o = m.as_object_mut().unwrap();
+        o.insert("parts".into(), parse_mem_parts(&text).map(|p| p.to_value()).unwrap_or(Value::Null));
+        o.insert("swaps".into(), Value::Array(swaps));
+        m
+    }
+
+    /// `readCpuHw()`: model, package temperature (hwmon), each core's clock (cpufreq).
+    fn read_cpu_hw(&mut self, cpus: &[CpuTimes]) -> Value {
+        if self.cpu_model.is_none() {
+            self.cpu_model = Some(parse_cpu_model(&read(&self.opts.proc_root.join("cpuinfo")).unwrap_or_default()));
+        }
+        if self.cpu_hwmon.is_none() {
+            let dir = self.opts.sys_root.join("class").join("hwmon");
+            let named: Vec<(String, String)> = read_dir_sorted(&dir)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| n.strip_prefix("hwmon").is_some_and(all_digits))
+                .map(|n| {
+                    let nm =
+                        crate::sysparse::js_trim(&read(&dir.join(&n).join("name")).unwrap_or_default()).to_string();
+                    (n, nm)
+                })
+                .collect();
+            let hit = CPU_HWMON.iter().find_map(|want| named.iter().find(|x| x.1 == *want)).map(|x| dir.join(&x.0));
+            self.cpu_hwmon = Some(hit);
+        }
+        let temp = match self.cpu_hwmon.as_ref().unwrap() {
+            Some(d) => milli_c(read(&d.join("temp1_input")).as_deref()),
+            None => None,
+        };
+        let cpu_dir = self.opts.sys_root.join("devices").join("system").join("cpu");
+        let f: Vec<f64> = cpus
+            .iter()
+            .skip(1)
+            .map(|c| cpu_mhz(read(&cpu_dir.join(&c.id).join("cpufreq").join("scaling_cur_freq")).as_deref()))
+            .collect();
+        let freq: Vec<Value> = if f.iter().any(|x| *x > 0.0) { f.into_iter().map(jn).collect() } else { Vec::new() };
+        json!({"model": self.cpu_model.clone().unwrap(), "temp": temp.map(jn).unwrap_or(Value::Null), "freq": freq})
+    }
+
+    /// `readIfaces()`: each real interface with its rates, kind, link state, speed and Wi-Fi signal.
+    fn read_ifaces(&self, prev: &[NetCounters], cur: &[NetCounters], dt: f64) -> Vec<Value> {
+        let wl = parse_wireless(&read(&self.opts.proc_root.join("net").join("wireless")).unwrap_or_default());
+        net_rates(prev, cur, dt)
+            .into_iter()
+            .take(IFACES_MAX)
+            .map(|r| {
+                let b = self.opts.sys_root.join("class").join("net").join(&r.name);
+                let w = wl.iter().find(|x| x.0 == r.name);
+                let wifi = b.join("wireless").exists() || w.is_some();
+                let kind = if wifi {
+                    "wifi"
+                } else if b.join("device").exists() {
+                    "eth"
+                } else {
+                    "virtual"
+                };
+                let rd = |f: &str| crate::sysparse::js_trim(&read(&b.join(f)).unwrap_or_default()).to_string();
+                let state = rd("operstate");
+                let up = state == "up" || (state == "unknown" && rd("carrier") == "1");
+                let sp = crate::sysparse::js_to_number(&rd("speed"));
+                json!({
+                    "name": r.name, "kind": kind, "up": up,
+                    "speed": if up && sp > 0.0 { jn(sp) } else { Value::Null },
+                    "signal": w.map(|x| jn(x.1)).unwrap_or(Value::Null),
+                    "rx": jn(r.rx), "tx": jn(r.tx),
+                })
+            })
+            .collect()
     }
 
     fn model_of(&mut self, ue: &Uevent) -> Option<String> {
@@ -421,7 +546,15 @@ impl Sampler {
                     c
                 }
             };
-            out.push(Proc { pid: st.pid, ppid: st.ppid, comm: st.comm, ticks: st.ticks, start: st.start, claude });
+            out.push(Proc {
+                pid: st.pid,
+                ppid: st.ppid,
+                comm: st.comm,
+                ticks: st.ticks,
+                start: st.start,
+                rss: st.rss,
+                claude,
+            });
         }
         out
     }
@@ -467,15 +600,17 @@ impl Sampler {
             let up_text = read(&pr.join("uptime")).unwrap_or_default();
             let up = crate::sysparse::js_to_number(crate::sysparse::js_split_ws(&up_text)[0]);
             self.boot_ms = if up.is_finite() && up > 0.0 { now - up * 1000.0 } else { ps.btime * 1000.0 };
+            let net_text = read(&pr.join("net").join("dev")).unwrap_or_default();
             Cur {
                 t: now,
                 cpus: ps.cpus,
-                net: parse_net_dev(&read(&pr.join("net").join("dev")).unwrap_or_default()),
+                net: parse_net_dev(&net_text),
+                nets: parse_net_list(&net_text),
                 disks: parse_disk_list(&read(&pr.join("diskstats")).unwrap_or_default()),
                 procs: self.scan_procs(),
             }
         } else {
-            Cur { t: now, cpus: os::cpus(), net: (0.0, 0.0), disks: Vec::new(), procs: Vec::new() }
+            Cur { t: now, cpus: os::cpus(), net: (0.0, 0.0), nets: Vec::new(), disks: Vec::new(), procs: Vec::new() }
         };
         let Some(p) = self.prev.take() else {
             for x in &cur.procs {
@@ -497,10 +632,11 @@ impl Sampler {
             out.insert("cores".into(), json!(host_cores()));
             let load = parse_loadavg(&read(&pr.join("loadavg")).unwrap_or_default());
             out.insert("load".into(), load.map(|l| json!([jn(l[0]), jn(l[1]), jn(l[2])])).unwrap_or(Value::Null));
-            out.insert("mem".into(), parse_meminfo(&read(&pr.join("meminfo")).unwrap_or_default()).to_value());
+            out.insert("mem".into(), self.read_mem());
+            let ifaces = self.read_ifaces(&p.nets, &cur.nets, dt);
             out.insert(
                 "net".into(),
-                json!({"rx": jn(rate(p.net.0, cur.net.0, dt)), "tx": jn(rate(p.net.1, cur.net.1, dt))}),
+                json!({"rx": jn(rate(p.net.0, cur.net.0, dt)), "tx": jn(rate(p.net.1, cur.net.1, dt)), "ifaces": ifaces}),
             );
             let disks = self.read_disks(&p.disks, &cur.disks, dt);
             let sum = |k: &str| disks.iter().map(|d| d[k].as_f64().unwrap_or(0.0)).sum::<f64>();
@@ -516,6 +652,25 @@ impl Sampler {
             let rows = self.proc_rows(&cur.procs, dt, agents, sid_root);
             out.insert("procs".into(), Value::Array(rows.iter().map(ProcRow::to_value).collect()));
             out.insert("nproc".into(), json!(cur.procs.len()));
+            out.insert("cpuHw".into(), self.read_cpu_hw(&cur.cpus));
+            let top: Vec<(i64, &str, f64)> = cur.procs.iter().map(|x| (x.pid, x.comm.as_str(), x.rss)).collect();
+            out.insert(
+                "memTop".into(),
+                Value::Array(mem_top_rows(&top, MEM_TOP).iter().map(|m| m.to_value()).collect()),
+            );
+            if self.dimms.is_none() {
+                let list = read(&dimm_path(&pr)).map(|t| parse_dimms(&t)).unwrap_or_default();
+                if !list.is_empty() {
+                    self.dimms = Some(list);
+                }
+            }
+            out.insert(
+                "dimms".into(),
+                self.dimms
+                    .as_ref()
+                    .map(|v| Value::Array(v.iter().map(Dimm::to_value).collect()))
+                    .unwrap_or(Value::Null),
+            );
         } else {
             // Node fallback order: ... gpu, procs, nproc, uptime
             out.insert("cores".into(), json!(host_cores()));

@@ -33,7 +33,7 @@ import {
 } from '../lib/mapping.mjs';
 import { createState, applyEvent, snapshot } from '../lib/state.mjs';
 import {
-  parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, parseDiskList, diskKind, diskOfDev, diskMount, diskRates, rate, parsePidStat,
+  parseProcStat, cpuPercents, parseMeminfo, parseLoadavg, parseNetDev, parseDiskstats, parseDiskList, parseMemParts, parseSwaps, parseDimms, diskKind, diskOfDev, diskMount, diskRates, rate, parsePidStat,
   procName, looksLikeTest, isClaudeProc, classifyProcs, cmdMatches, linkShells, pickProcs, parseGpu,
   parseUevent, parseDpm, pciName, parseFdinfo, gpuProcRows, nvidiaGpus,
 } from '../lib/sysparse.mjs';
@@ -459,6 +459,11 @@ function applySeq(name, events, now = NOW, every = 1) {
   add('cpuPercents', [a, a], cpuPercents(a, a));
   add('cpuPercents', [a.slice(0, 2), b], cpuPercents(a.slice(0, 2), b));
   for (const t of ['MemTotal:       16000000 kB\nMemFree:  1000 kB\nMemAvailable:    4000000 kB\nSwapTotal:  2000000 kB\nSwapFree:   1500000 kB\nActive(anon): 12 kB\n', 'MemTotal: 100 kB\nMemFree: 10 kB\nBuffers: 5 kB\nCached: 25 kB\n', '', 'MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n', 'MemTotal: 10 kB\nMemAvailable: 20 kB\n']) add('parseMeminfo', [t], parseMeminfo(t));
+  const mi = 'MemTotal:       48958272 kB\nMemFree:        11136868 kB\nMemAvailable:   33693116 kB\nBuffers:          120048 kB\nCached:         24861188 kB\nShmem:           3265596 kB\nSReclaimable:    1438868 kB\nSUnreclaim:       537084 kB\nKernelStack:       37404 kB\nPageTables:       136768 kB\nHugePages_Total:       0\nHugePages_Free:        0\nHugepagesize:       2048 kB\n';
+  for (const t of [mi, mi.replace('HugePages_Total:       0', 'HugePages_Total:     512').replace('HugePages_Free:        0', 'HugePages_Free:      100'), '', 'MemTotal: 100 kB\nMemFree: 200 kB\n']) add('parseMemParts', [t], parseMemParts(t));
+  for (const t of ['Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0                              partition\t4194300\t\t4185280\t\t100\n/swap\\040file file 1024 0 -2\n', '']) add('parseSwaps', [t], parseSwaps(t));
+  const dimmTxt = fs.readFileSync(new URL('../test/fixtures/dimm-3sticks.txt', import.meta.url), 'utf8');
+  for (const t of [dimmTxt, '', 'Memory Device\n\tSize: 8192 MB\n\tLocator: ChannelA-DIMM0\n']) add('parseDimms', [t], parseDimms(t));
   for (const t of ['0.52 1.10 2.00 3/1920 4242\n', '', '1.00 0.50 0.25 1/100 9\n', 'x y z', '1 2']) add('parseLoadavg', [t], parseLoadavg(t));
   const net = 'Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 9999999    100    0    0    0     0          0         0 9999999     100    0    0    0     0       0          0\nenp5s0: 1000     10    0    0    0     0          0         0     2000      20    0    0    0     0       0          0\nwlan0:500 5 0 0 0 0 0 0 700 7 0 0 0 0 0 0\ndocker0: 777 1 0 0 0 0 0 0 777 1 0 0 0 0 0 0\nvethab12: 777 1 0 0 0 0 0 0 777 1 0 0 0 0 0 0\n';
   for (const t of [net, '', 'h\nh\neth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n']) add('parseNetDev', [t], parseNetDev(t));

@@ -206,7 +206,7 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
         }
         "rate" => json!(sp::rate(f64_of(a0), f64_of(a1), f64_of(arg(input, 2)))),
         "parsePidStat" => sp::parse_pid_stat(&str_nullish(a0))
-            .map(|p| json!({"pid": p.pid, "comm": p.comm, "state": p.state, "ppid": p.ppid, "ticks": p.ticks, "start": p.start}))
+            .map(|p| json!({"pid": p.pid, "comm": p.comm, "state": p.state, "ppid": p.ppid, "ticks": p.ticks, "start": p.start, "rss": p.rss}))
             .unwrap_or(Value::Null),
         "procName" => json!(sp::proc_name(&str_or_empty(a0))),
         "looksLikeTest" => json!(sp::looks_like_test(&str_or_empty(a0))),
@@ -296,7 +296,9 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
             to_value(&sp::pick_procs(&rows, top, max, min))
         }
         "parseGpu" | "parseUevent" | "parseDpm" | "pciName" | "parseFdinfo" | "gpuProcRows" | "nvidiaGpus" | "parseDiskList"
-        | "diskKind" | "diskOfDev" | "diskMount" | "diskRates" => {
+        | "diskKind" | "diskOfDev" | "diskMount" | "diskRates" | "parseMemParts" | "parseSwaps" | "parseMmStat"
+        | "parseCompAlgo" | "parseCpuModel" | "milliC" | "cpuMhz" | "parseNetList" | "netRates" | "parseWireless"
+        | "memTopRows" | "parseDimms" | "dmiSize" => {
             sp::parity_call(f, input).unwrap_or(Value::Null)
         }
         // transcript.mjs

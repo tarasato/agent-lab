@@ -219,20 +219,50 @@ export interface SysDisk {
   size: number | null;
   read: number; write: number; rops: number; wops: number;
 }
+/** Where the RAM goes (bytes; parseMemParts): the categories add up to the total. */
+export interface MemParts { apps: number; shared: number; kernel: number; buffers: number; cache: number; free: number; huge: number; hugeFree: number }
+/** One swap device (/proc/swaps; bytes): zram by name ("zram0"), partitions / files by path. */
+export interface SwapRow { name: string; kind: 'zram' | 'partition' | 'file'; size: number; used: number; prio: number }
+/** zram's own numbers (/sys/block/zram<N>/mm_stat, comp_algorithm): data stored, its compressed size, RAM taken. */
+export interface ZramStat { orig: number; compr: number; mem: number; algo: string | null }
+/** A sampled swap device: SwapRow + zram's numbers (null when not zram / unreadable). */
+export type SysSwap = SwapRow & { zram: ZramStat | null };
+/** One of the processes holding the most RAM: resident set in bytes. */
+export interface MemTop { pid: number; name: string; rss: number }
+/** One memory slot (dmidecode -t memory, published by a boot service): size null = empty slot; speeds MT/s. */
+export interface Dimm {
+  locator: string; bank: string | null; size: number | null; type: string | null;
+  speed: number | null; conf: number | null; maker: string | null; part: string | null; rank: number | null; volt: number | null;
+}
+/** One network interface in a sample: bytes / s, link speed Mb/s (null = unknown, e.g. Wi-Fi), Wi-Fi signal dBm. */
+export interface SysIface { name: string; kind: 'eth' | 'wifi' | 'virtual'; up: boolean; speed: number | null; signal: number | null; rx: number; tx: number }
+export interface SysMem {
+  total: number; used: number; avail: number; swapTotal: number; swapUsed: number;
+  /** Linux only (older servers send neither) */
+  parts?: MemParts | null;
+  swaps?: SysSwap[];
+}
 export interface SysSample {
   t: number;
   platform: string;
   cpu: { total: number; cores: number[] };
   cores: number;
   load: number[] | null;
-  mem: { total: number; used: number; avail: number; swapTotal: number; swapUsed: number };
-  net: { rx: number; tx: number } | null;
+  mem: SysMem;
+  /** ifaces: each real interface (Linux; older servers: absent) */
+  net: { rx: number; tx: number; ifaces?: SysIface[] } | null;
   /** read / write = all disks together (bytes / s); disks = each physical disk (sampler order: by name) */
   disk: { read: number; write: number; disks?: SysDisk[] } | null;
   gpu: Gpu[];
   uptime: number | null;
   procs: SysProc[];
   nproc: number | null;
+  /** CPU model (/proc/cpuinfo), package temperature °C (hwmon k10temp / coretemp…) and each core's clock MHz (cpufreq); Linux only */
+  cpuHw?: { model: string | null; temp: number | null; freq: number[] };
+  /** the processes holding the most RAM (Linux only) */
+  memTop?: MemTop[];
+  /** the memory slots (Linux, when /run/doodee-lab/dimm.txt exists; null = not available) */
+  dimms?: Dimm[] | null;
 }
 
 // ------------------------------------------------------------------ thought log (local only)

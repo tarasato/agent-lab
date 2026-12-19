@@ -457,3 +457,88 @@ test('sampler: one entry per physical disk with model (/sys/block), mount (/proc
   assert.equal(d.disk.read, 1000 * 8 * 512, 'the partition is not counted twice, zram not at all');
   assert.equal(d.disk.write, 2 * 8 * 512, 'a disk never written before shows its first write');
 });
+
+test('RAM rows: /proc/meminfo parts add up to MemTotal; swaps (zram by name, \\ooo paths); mm_stat; comp_algorithm', async () => {
+  const { parseMemParts, parseSwaps, parseMmStat, parseCompAlgo } = await import('../lib/sysparse.mjs');
+  const mi = 'MemTotal: 48958272 kB\nMemFree: 11136868 kB\nMemAvailable: 33693116 kB\nBuffers: 120048 kB\nCached: 24861188 kB\nShmem: 3265596 kB\nSReclaimable: 1438868 kB\nSUnreclaim: 537084 kB\nKernelStack: 37404 kB\nPageTables: 136768 kB\nHugePages_Total: 0\nHugePages_Free: 0\nHugepagesize: 2048 kB\n';
+  const p = parseMemParts(mi);
+  const K = 1024;
+  assert.equal(p.shared, 3265596 * K, 'Shmem = tmpfs + shared memory');
+  assert.equal(p.cache, (24861188 + 1438868 - 3265596) * K, 'Cached + SReclaimable without Shmem (Cached counts it too)');
+  assert.equal(p.kernel, (537084 + 37404 + 136768) * K);
+  assert.equal(p.apps + p.shared + p.kernel + p.buffers + p.cache + p.free + p.huge, 48958272 * K, 'the rows add up to the total');
+  const h = parseMemParts(mi.replace('HugePages_Total: 0', 'HugePages_Total: 512').replace('HugePages_Free: 0', 'HugePages_Free: 100'));
+  assert.deepEqual([h.huge, h.hugeFree], [512 * 2048 * K, 100 * 2048 * K], 'HugePages_* are page counts, not kB');
+  assert.equal(parseMemParts(''), null);
+  assert.deepEqual(parseSwaps('Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0                              partition\t4194300\t\t4185280\t\t100\n/my\\040swap file 1024 0 -2\n'), [
+    { name: 'zram0', kind: 'zram', size: 4194300 * K, used: 4185280 * K, prio: 100 },
+    { name: '/my swap', kind: 'file', size: 1024 * K, used: 0, prio: -2 },
+  ]);
+  assert.deepEqual(parseMmStat('4171395072 1979971718 2010451968        0 2513215488    20593    27128   210703   454646\n'), { orig: 4171395072, compr: 1979971718, mem: 2010451968 });
+  assert.equal(parseMmStat(''), null);
+  assert.equal(parseCompAlgo('lzo-rle lzo lz4 lz4hc [zstd] deflate 842\n'), 'zstd');
+  assert.equal(parseCompAlgo('lz4'), null);
+});
+
+test('memory slots from dmidecode -t memory: populated + empty sockets, speeds, no serial numbers', async () => {
+  const { parseDimms, dmiSize } = await import('../lib/sysparse.mjs');
+  const d = parseDimms(fs.readFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), 'utf8'));
+  assert.equal(d.length, 4, 'the Physical Memory Array block is not a slot');
+  assert.deepEqual(d[0], { locator: 'DIMM 0', bank: 'P0 CHANNEL A', size: 16 * 1024 ** 3, type: 'DDR5', speed: 5200, conf: 3600, maker: 'Team Group Inc', part: 'UD5-5200', rank: 1, volt: 1.1 });
+  assert.deepEqual(d[2], { locator: 'DIMM 0', bank: 'P0 CHANNEL B', size: null, type: null, speed: null, conf: null, maker: null, part: null, rank: null, volt: null }, 'empty socket');
+  assert.equal(d[3].speed, 5600);
+  assert.ok(!JSON.stringify(d).includes('Serial') && !JSON.stringify(d).includes('00000000'));
+  assert.deepEqual(['8192 MB', '16 GiB', 'No Module Installed', ''].map(dmiSize), [8192 * 1024 ** 2, 16 * 1024 ** 3, null, null]);
+  assert.deepEqual(parseDimms(''), []);
+});
+
+test('CPU model / temperature / clocks, per-interface net, top RAM parsers', async () => {
+  const { parseCpuModel, milliC, cpuMhz, parseNetList, netRates, parseWireless, memTopRows, parsePidStat } = await import('../lib/sysparse.mjs');
+  assert.equal(parseCpuModel('processor\t: 0\nmodel name\t: AMD Ryzen 5  7500F 6-Core Processor\n'), 'AMD Ryzen 5 7500F 6-Core Processor');
+  assert.equal(parseCpuModel(''), null);
+  assert.deepEqual([milliC('69375\n'), milliC(''), cpuMhz('5037242\n'), cpuMhz('x')], [69.4, null, 5037, 0]);
+  const net = 'h\nh\n    lo: 99 0 0 0 0 0 0 0 99 0\n  eno1: 1000 1 0 0 0 0 0 0 2000 2 0 0 0 0 0 0\nwlp11s0: 500 5 0 0 0 0 0 0 700 7 0 0 0 0 0 0\ndocker0: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n';
+  const a = parseNetList(net);
+  assert.deepEqual(a, [{ name: 'eno1', rx: 1000, tx: 2000 }, { name: 'wlp11s0', rx: 500, tx: 700 }]);
+  const b = parseNetList(net.replace('wlp11s0: 500', 'wlp11s0: 2500'));
+  assert.deepEqual(netRates(a, b, 2000), [{ name: 'eno1', rx: 0, tx: 0 }, { name: 'wlp11s0', rx: 1000, tx: 0 }]);
+  assert.deepEqual(parseWireless('Inter-| sta-|   Quality\n face | tus | link level noise\nwlp11s0: 0000   60.  -50.  -256 0 0\n'), [{ name: 'wlp11s0', signal: -50 }]);
+  assert.equal(parsePidStat('4242 (npm test (x)) S 4200 4242 4200 0 -1 4194304 100 0 0 0 150 50 0 0 20 0 1 0 763940 6414336 568 1844 0').rss, 568);
+  assert.deepEqual(memTopRows([{ pid: 3, comm: 'a', rss: 10 }, { pid: 1, comm: 'node-MainThread', rss: 10 }, { pid: 2, comm: 'k', rss: 0 }, { pid: 4, comm: 'big', rss: 99 }], 2),
+    [{ pid: 4, name: 'big', rss: 99 * 4096 }, { pid: 1, name: 'node', rss: 10 * 4096 }]);
+});
+
+test('sampler: RAM parts, swaps with zram numbers, memory slots, CPU temp + clocks, interfaces, top RAM', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-ram-'));
+  const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
+  fakeProc(proc, { stat: STAT_A, procs: [{ pid: 7, ppid: 1, comm: 'big', ticks: 0, start: 1 }] });
+  fs.writeFileSync(path.join(proc, '7', 'stat'), '7 (big) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 9999 2500 0');
+  fs.writeFileSync(path.join(proc, 'meminfo'), 'MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nShmem: 50 kB\nCached: 300 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n');
+  fs.writeFileSync(path.join(proc, 'swaps'), 'Filename Type Size Used Priority\n/dev/zram0 partition 2048 1024 100\n');
+  fs.writeFileSync(path.join(proc, 'cpuinfo'), 'model name\t: Test CPU\n');
+  fs.writeFileSync(path.join(proc, 'net', 'dev'), 'h\nh\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n');
+  fs.mkdirSync(path.join(sys, 'block', 'zram0'), { recursive: true });
+  fs.writeFileSync(path.join(sys, 'block', 'zram0', 'mm_stat'), '1048576 262144 300000 0 0 0 0 0 0\n');
+  fs.writeFileSync(path.join(sys, 'block', 'zram0', 'comp_algorithm'), 'lzo [zstd]\n');
+  for (const [n, name] of [['hwmon0', 'nvme'], ['hwmon1', 'k10temp']]) { fs.mkdirSync(path.join(sys, 'class', 'hwmon', n), { recursive: true }); fs.writeFileSync(path.join(sys, 'class', 'hwmon', n, 'name'), name + '\n'); fs.writeFileSync(path.join(sys, 'class', 'hwmon', n, 'temp1_input'), n === 'hwmon1' ? '55125\n' : '30000\n'); }
+  for (const c of ['cpu0', 'cpu1']) { fs.mkdirSync(path.join(sys, 'devices', 'system', 'cpu', c, 'cpufreq'), { recursive: true }); fs.writeFileSync(path.join(sys, 'devices', 'system', 'cpu', c, 'cpufreq', 'scaling_cur_freq'), c === 'cpu0' ? '4200000\n' : '3000000\n'); }
+  fs.mkdirSync(path.join(sys, 'class', 'net', 'eth0', 'device'), { recursive: true });
+  fs.writeFileSync(path.join(sys, 'class', 'net', 'eth0', 'operstate'), 'up\n');
+  fs.writeFileSync(path.join(sys, 'class', 'net', 'eth0', 'speed'), '1000\n');
+  fs.mkdirSync(path.join(root, 'run', 'doodee-lab'), { recursive: true });
+  fs.copyFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), path.join(root, 'run', 'doodee-lab', 'dimm.txt'));
+  const s = createSampler({ procRoot: proc, sysRoot: sys, platform: 'linux' });
+  assert.equal(s.sample(1000), null);
+  fs.writeFileSync(path.join(proc, 'stat'), STAT_B);
+  fs.writeFileSync(path.join(proc, 'net', 'dev'), 'h\nh\neth0: 2100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n');
+  const d = s.sample(2000);
+  assert.deepEqual(Object.keys(d.mem), ['total', 'used', 'avail', 'swapTotal', 'swapUsed', 'parts', 'swaps']);
+  assert.equal(d.mem.parts.shared, 50 * 1024);
+  assert.deepEqual(d.mem.swaps, [{ name: 'zram0', kind: 'zram', size: 2048 * 1024, used: 1024 * 1024, prio: 100, zram: { orig: 1048576, compr: 262144, mem: 300000, algo: 'zstd' } }]);
+  assert.deepEqual(d.net.ifaces, [{ name: 'eth0', kind: 'eth', up: true, speed: 1000, signal: null, rx: 2000, tx: 0 }]);
+  assert.deepEqual(d.cpuHw, { model: 'Test CPU', temp: 55.1, freq: [4200, 3000] }, 'k10temp, not the first hwmon');
+  assert.deepEqual(d.memTop, [{ pid: 7, name: 'big', rss: 2500 * 4096 }]);
+  assert.equal(d.dimms.length, 4);
+  assert.deepEqual(d.dimms.map((x) => x.size && x.part), ['UD5-5200', 'UD5-5200', null, 'UD5-5600']);
+  assert.deepEqual(Object.keys(d).slice(-3), ['cpuHw', 'memTop', 'dimms']);
+});

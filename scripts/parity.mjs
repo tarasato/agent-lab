@@ -55,15 +55,45 @@ const STAT_A = 'cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncp
 /** /proc/diskstats with k MB read from nvme1n1 and k first writes to sda. */
 const DISKSTATS = (k) => ` 259 0 nvme0n1 100 0 800 0 50 0 400 0 0 0 0\n 259 1 nvme0n1p1 10 0 80 0 0 0 0 0 0 0 0\n 259 2 nvme0n1p2 90 0 720 0 50 0 400 0 0 0 0\n 259 3 nvme1n1 ${10 + k * 8} 0 ${80 + k * 2048} 0 5 0 40 0 0 0 0\n 8 0 sda 3 0 24 0 ${k} 0 ${k * 8} 0 0 0 0\n 253 0 zram0 9 0 72 0 9 0 72 0 0 0 0\n 7 0 loop0 5 0 999 0 0 0 0 0 0 0 0\n`;
 
+/** /proc/net/dev with k KB received on eth0 and k KB sent on wlan0 (lo / docker left out). */
+const NETDEV = (k) => `h\nh\n    lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n  eth0: ${100 + k * 1024} 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n wlan0: 50 0 0 0 0 0 0 0 ${70 + k * 1024} 0 0 0 0 0 0 0\n  tun0: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n  eno2: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\ndocker0: 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0\n`;
+
 /** /proc + /sys fixture (shape of test/sysmon.test.mjs): Claude Code 100 with a hook shell 150 and a Bash shell 200. */
 function fakeProc(root) {
   const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
   fs.mkdirSync(path.join(proc, 'net'), { recursive: true });
   fs.writeFileSync(path.join(proc, 'stat'), STAT_A);
-  fs.writeFileSync(path.join(proc, 'meminfo'), 'MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n');
+  // RAM rows: meminfo categories, a zram swap + a swap file, huge pages, the memory slots (dmidecode
+  // text a boot service publishes under <root>/run/doodee-lab), CPU model / k10temp / cpufreq,
+  // interfaces with sysfs link state and Wi-Fi signal
+  fs.writeFileSync(path.join(proc, 'meminfo'), 'MemTotal: 48958272 kB\nMemFree: 11136868 kB\nMemAvailable: 33693116 kB\nBuffers: 120048 kB\nCached: 24861188 kB\nSwapTotal: 4195324 kB\nSwapFree: 10000 kB\nShmem: 3265596 kB\nSReclaimable: 1438868 kB\nSUnreclaim: 537084 kB\nKernelStack: 37404 kB\nPageTables: 136768 kB\nHugePages_Total: 16\nHugePages_Free: 4\nHugepagesize: 2048 kB\n');
+  fs.writeFileSync(path.join(proc, 'swaps'), 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0                              partition\t4194300\t\t4185280\t\t100\n/swap\\040file file 1024 44 -2\n');
+  fs.mkdirSync(path.join(sys, 'block', 'zram0'), { recursive: true });
+  fs.writeFileSync(path.join(sys, 'block', 'zram0', 'mm_stat'), '4171395072 1979971718 2010451968        0 2513215488    20593    27128   210703   454646\n');
+  fs.writeFileSync(path.join(sys, 'block', 'zram0', 'comp_algorithm'), 'lzo-rle lzo lz4 lz4hc [zstd] deflate 842\n');
+  fs.mkdirSync(path.join(root, 'run', 'doodee-lab'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'test', 'fixtures', 'dimm-3sticks.txt'), path.join(root, 'run', 'doodee-lab', 'dimm.txt'));
+  fs.writeFileSync(path.join(proc, 'cpuinfo'), 'processor\t: 0\nmodel name\t: AMD Ryzen 5 7500F 6-Core Processor\nprocessor\t: 1\nmodel name\t: AMD Ryzen 5 7500F 6-Core Processor\n');
+  for (const [n, name, t] of [['hwmon0', 'nvme', '41850'], ['hwmon5', 'k10temp', '69375']]) {
+    fs.mkdirSync(path.join(sys, 'class', 'hwmon', n), { recursive: true });
+    fs.writeFileSync(path.join(sys, 'class', 'hwmon', n, 'name'), name + '\n'); fs.writeFileSync(path.join(sys, 'class', 'hwmon', n, 'temp1_input'), t + '\n');
+  }
+  for (const [c, f] of [['cpu0', '5037242'], ['cpu1', '3600000']]) {
+    fs.mkdirSync(path.join(sys, 'devices', 'system', 'cpu', c, 'cpufreq'), { recursive: true });
+    fs.writeFileSync(path.join(sys, 'devices', 'system', 'cpu', c, 'cpufreq', 'scaling_cur_freq'), f + '\n');
+  }
+  const ifs = { eth0: { device: true, operstate: 'up', speed: '1000' }, wlan0: { device: true, wireless: true, operstate: 'up', speed: '' }, tun0: { operstate: 'unknown', carrier: '1' }, eno2: { device: true, operstate: 'down' } };
+  for (const [n, o] of Object.entries(ifs)) {
+    const b = path.join(sys, 'class', 'net', n);
+    fs.mkdirSync(b, { recursive: true });
+    if (o.device) fs.mkdirSync(path.join(b, 'device'));
+    if (o.wireless) fs.mkdirSync(path.join(b, 'wireless'));
+    for (const k of ['operstate', 'carrier', 'speed']) if (o[k] != null) fs.writeFileSync(path.join(b, k), o[k] + '\n');
+  }
+  fs.writeFileSync(path.join(proc, 'net', 'wireless'), 'Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n wlan0: 0000   60.  -50.  -256        0      0      0      0      0        0\n');
   fs.writeFileSync(path.join(proc, 'loadavg'), '1.00 0.50 0.25 1/100 9\n');
   fs.writeFileSync(path.join(proc, 'uptime'), '1000.00 0.50\n');
-  fs.writeFileSync(path.join(proc, 'net', 'dev'), 'h\nh\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n');
+  fs.writeFileSync(path.join(proc, 'net', 'dev'), NETDEV(0));
   // disks: an NVMe with partitions (root + a whole-disk mount elsewhere), a SATA disk never
   // written to, zram swap and a loop device (not disks); models / sizes in /sys/block
   fs.writeFileSync(path.join(proc, 'diskstats'), DISKSTATS(0));
@@ -78,11 +108,11 @@ function fakeProc(root) {
     { pid: 150, ppid: 100, comm: 'sh', start: 9000 },
     { pid: 200, ppid: 100, comm: 'bash', cmdline: 'bash\0-c\0npm test', start: 10000 },
     { pid: 201, ppid: 200, comm: 'npm test', start: 10001 },
-    { pid: 500, ppid: 1, comm: 'chromium', start: 50 },
+    { pid: 500, ppid: 1, comm: 'chromium', start: 50, rss: 236000 },
   ];
   for (const p of procs) {
     fs.mkdirSync(path.join(proc, String(p.pid)), { recursive: true });
-    fs.writeFileSync(path.join(proc, String(p.pid), 'stat'), `${p.pid} (${p.comm}) S ${p.ppid} 1 1 0 -1 0 0 0 0 0 7 3 0 0 20 0 1 0 ${p.start} 0 0`);
+    fs.writeFileSync(path.join(proc, String(p.pid), 'stat'), `${p.pid} (${p.comm}) S ${p.ppid} 1 1 0 -1 0 0 0 0 0 7 3 0 0 20 0 1 0 ${p.start} 0 ${p.rss || 0}`);
     fs.writeFileSync(path.join(proc, String(p.pid), 'cmdline'), p.cmdline || p.comm);
   }
   // an AMD card (nvtop view): sysfs + hwmon + pci.ids, chromium 500 with two fds on one DRM client
@@ -591,6 +621,7 @@ const SCENARIOS = [
       { name: 'idle 1 s', advance: 1000 },
       { name: 'GPU: chromium\'s gfx time grows 1 s (fdinfo, nvtop list)', fs: (c) => { for (const n of ['5', '6']) fs.writeFileSync(path.join(c.proc, '500', 'fdinfo', n), fs.readFileSync(path.join(c.proc, '500', 'fdinfo', n), 'utf8').replace('67098079526 ns', '68098079526 ns')); }, advance: 3000 },
       { name: 'disks: 3 MB read from nvme1n1, first writes to sda (per-disk rates, IOPS)', fs: (c) => fs.writeFileSync(path.join(c.proc, 'diskstats'), DISKSTATS(3)), advance: 2000 },
+      { name: 'net: 4 KB in on eth0, 4 KB out on wlan0 (per-interface rates)', fs: (c) => fs.writeFileSync(path.join(c.proc, 'net', 'dev'), NETDEV(4)), advance: 2000 },
       { name: 'idle 15 s (heartbeat + sweep + sync)', advance: 15000 },
       { name: 'GET /api/state again', http: [{ path: '/api/state' }] },
     ],

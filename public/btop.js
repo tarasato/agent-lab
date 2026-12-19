@@ -6,7 +6,7 @@
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
 import { btopPlan } from '/lib/touch.mjs';
-import { boardLayout, boardDrives, along, MAX_DRIVES } from '/lib/board.mjs';
+import { boardLayout, boardDrives, along, MAX_DRIVES, MAX_IFACES, MAX_SWAPS, MAX_DIMMS, RAM_ROWS } from '/lib/board.mjs';
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
 /** Rolling history of samples for the graphs. */
 export function createHistory() {
@@ -65,6 +65,11 @@ export function sysDisks(d) {
         return d.disk.disks;
     return [{ name: '', kind: 'nvme', model: null, mount: '', size: null, read: d.disk.read || 0, write: d.disk.write || 0, rops: 0, wops: 0 }];
 }
+/** What the portrait board makes room for (rows of the RAM and network cards). */
+export function boardCounts(d) {
+    const m = d && d.mem;
+    return { ifaces: sysIfaces(d).length, swaps: m && m.swaps ? m.swaps.length : 1, dimms: d && d.dimms ? d.dimms.length : 0, huge: !!(m && m.parts && m.parts.huge > 0) };
+}
 /** Drive slots the board draws for a sample (1..MAX_DRIVES). */
 const driveCount = (d) => Math.max(1, Math.min(MAX_DRIVES, sysDisks(d).length));
 const KIND_LABEL = { nvme: 'M.2 NVMe', sata: 'SATA', mmc: 'eMMC', virtio: 'virtio' };
@@ -107,7 +112,7 @@ export function drawBtop(c, box, h, info) {
     const listW = side ? Math.round(box.w * 0.34) : 0;
     const bb = { x: box.x, y: box.y, w: box.w - listW, h: box.h };
     const portrait = bb.h > bb.w * 1.05;
-    const L = boardLayout(portrait, countries.length, driveCount(d));
+    const L = boardLayout(portrait, countries.length, driveCount(d), boardCounts(d));
     const pad = 6 * dpr;
     // landscape: the whole board fits; portrait: it fills the width and scrolls when taller
     const sw = (bb.w - 2 * pad) / L.BW;
@@ -447,8 +452,7 @@ export function boardParts(L, countries, nDrives = 1) {
         out.push({ id: 'full', ...L.full });
     L.headers.forEach((r, i) => { if (countries[i])
         out.push({ id: 'header', sid: countries[i].sid, ...r }); });
-    const d0 = L.dimms[0], dl = L.dimms[L.dimms.length - 1];
-    out.push({ id: 'pch', ...L.pch }, { id: 'vrm', ...L.vrm }, { id: 'cpu', ...L.cpu }, { id: 'ram', x: d0.x - 4, y: d0.y - 6, w: dl.x + dl.w + 4 - (d0.x - 4), h: d0.h + 12 }, { id: 'swap', ...L.swap }, { id: 'gpu', ...L.pcie }, ...boardDrives(L, nDrives).map((r, i) => ({ id: 'm2', sid: String(i), ...r })), { id: 'nic', x: L.io.x, y: L.io.y, w: L.nic.x + L.nic.w - L.io.x, h: L.io.h }, { id: 'sys', x: L.cmos.x - L.cmos.r, y: Math.min(L.cmos.y - L.cmos.r, L.info.y), w: L.info.x + L.info.w - (L.cmos.x - L.cmos.r), h: Math.max(L.cmos.r * 2, L.info.h) });
+    out.push({ id: 'pch', ...L.pch }, { id: 'vrm', ...L.vrm }, { id: 'cpu', ...L.cpu }, { id: 'ram', ...L.ram }, { id: 'net', ...L.net }, { id: 'legend', ...L.legend }, { id: 'gpu', ...L.pcie }, ...boardDrives(L, nDrives).map((r, i) => ({ id: 'm2', sid: String(i), ...r })), { id: 'nic', x: L.io.x, y: L.io.y, w: L.nic.x + L.nic.w - L.io.x, h: L.io.h }, { id: 'sys', x: L.cmos.x - L.cmos.r, y: Math.min(L.cmos.y - L.cmos.r, L.info.y), w: L.info.x + L.info.w - (L.cmos.x - L.cmos.r), h: Math.max(L.cmos.r * 2, L.info.h) });
     return out;
 }
 /** What a part of the board stands for, with its live numbers (tooltip / long-press). Only the sample's numbers. */
@@ -460,14 +464,26 @@ export function boardPartTip(id, d, k, drive = 0) {
     if (!d)
         return 'waiting for the first sample…';
     const mem = d.mem || {};
-    if (id === 'cpu')
-        return `CPU · ${(d.cpu && d.cpu.cores && d.cpu.cores.length) || d.cores || '?'} cores · ${((d.cpu && d.cpu.total) || 0).toFixed(0)}%${d.load ? ` · load ${d.load.map((x) => x.toFixed(2)).join(' ')}` : ''}`;
+    if (id === 'legend')
+        return 'Legend · load colours, RAM categories, disk / network lights';
+    if (id === 'cpu') {
+        const hw = d.cpuHw;
+        return `CPU${hw && hw.model ? ` · ${hw.model}` : ''} · ${(d.cpu && d.cpu.cores && d.cpu.cores.length) || d.cores || '?'} threads · ${((d.cpu && d.cpu.total) || 0).toFixed(0)}%${hw && hw.temp != null ? ` · ${hw.temp.toFixed(0)}°C` : ''}${d.load ? ` · load ${d.load.map((x) => x.toFixed(2)).join(' ')}` : ''}`;
+    }
+    if (id === 'net') {
+        const f = sysIfaces(d);
+        return f.length ? 'Network · ' + f.map((x) => `${x.name} ${x.up ? `▲ ${fmtBytes(x.tx)}/s ▼ ${fmtBytes(x.rx)}/s` : 'no link'}`).join(' · ') : 'Network · n/a';
+    }
     if (id === 'vrm')
         return `VRM · power phases lit with total CPU (${((d.cpu && d.cpu.total) || 0).toFixed(0)}%)`;
-    if (id === 'ram')
-        return mem.total ? `RAM · ${fmtBytes(mem.used || 0)} / ${fmtBytes(mem.total)} (${(((mem.used || 0) / mem.total) * 100).toFixed(0)}%)` : 'RAM · n/a';
-    if (id === 'swap')
-        return mem.swapTotal ? `Swap · ${fmtBytes(mem.swapUsed || 0)} / ${fmtBytes(mem.swapTotal)}` : 'Swap · none';
+    if (id === 'ram') {
+        if (!mem.total)
+            return 'RAM · n/a';
+        const p = mem.parts, T = mem.total;
+        const rows = p ? ' · ' + RAM_CATS.map((k) => `${k.label} ${fmtBytes(p[k.k])}`).join(' · ') : '';
+        const adv = dimmAdvice(d.dimms);
+        return `RAM · ${fmtBytes(mem.used || 0)} / ${fmtBytes(T)} (${(((mem.used || 0) / T) * 100).toFixed(0)}%)${rows}${mem.swapTotal ? ` · swap ${fmtBytes(mem.swapUsed || 0)} / ${fmtBytes(mem.swapTotal)}` : ''}${adv ? ' · ' + adv : ''}`;
+    }
     if (id === 'gpu') {
         const g = d.gpu && d.gpu[0];
         return g ? `GPU · ${g.model || g.name || 'GPU'} · ${g.busy == null ? '—' : g.busy.toFixed(0) + '%'}${g.vramTotal ? ` · VRAM ${fmtBytes(g.vramUsed || 0)}/${fmtBytes(g.vramTotal)}` : ''}${g.temp != null ? ` · ${g.temp.toFixed(0)}°C` : ''}${g.power != null ? ` · ${g.power.toFixed(0)}W` : ''}${(d.gpu || []).length > 1 ? ` · +${d.gpu.length - 1} GPU` : ''}` : 'PCIe x16 · no GPU reported';
@@ -506,6 +522,14 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
     const R = (x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x, y, w, h); };
     const text = (s0, x, y, u, col, align = 'left', w = 700) => { if (!s0 || !P.show(u))
         return; c.font = font(u, w); c.fillStyle = col; c.textAlign = align; c.textBaseline = 'middle'; c.fillText(s0, x, y); };
+    // cut to the room, measured in the font actually used (the full view enlarges small text)
+    const fitW = (s0, u, w, wt = 700) => {
+        if (!s0)
+            return '';
+        c.font = font(u, wt);
+        const fw = c.measureText(s0).width;
+        return fw <= w ? s0 : cut(s0, Math.max(3, Math.floor((s0.length * w) / fw)));
+    };
     const glowAt = (x, y, rad, col, a) => { if (lite)
         return; const g = c.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, hexA(col, a)); g.addColorStop(1, hexA(col, 0)); c.fillStyle = g; c.fillRect(x - rad, y - rad, rad * 2, rad * 2); };
     // the PCB: solder mask, a faint grid, mounting holes with rune rings (the magic half)
@@ -610,10 +634,15 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             R(io.x + io.w - 20, jy + 38, 10, 6, blink ? '#ffc247' : '#3a2e14');
         }
         chipGlow(c, L.nic, t, net ? MAGIC : null, Math.max(rx, tx));
-        const nx = L.portrait ? L.nic.x + L.nic.w + 12 : L.nic.x + L.nic.w / 2, ny = L.portrait ? L.nic.y + 20 : L.nic.y + L.nic.h + 16, na = L.portrait ? 'left' : 'center';
-        text(net ? `▲ ${fmtBytes(net.tx)}/s` : 'net n/a', nx, ny, 14, '#c9b8ff', na);
-        text(net ? `▼ ${fmtBytes(net.rx)}/s` : '', nx, ny + 20, 14, '#9fe8ff', na);
+        // landscape: the network card below says it per interface; the phone board shows the total by the NIC
+        if (L.portrait) {
+            const nx = L.nic.x + L.nic.w + 12, ny = L.nic.y + 20;
+            text(fitW(net ? `▲ ${fmtBytes(net.tx)}/s` : 'net n/a', 14, L.pch.x - nx - 6), nx, ny, 14, '#c9b8ff');
+            text(fitW(net ? `▼ ${fmtBytes(net.rx)}/s` : '', 14, L.pch.x - nx - 6), nx, ny + 20, 14, '#9fe8ff');
+        }
     }
+    drawNetCard(c, L, d, t, P, text, fitW, R);
+    drawLegend(c, L, P, text, fitW, R);
     // VRM: power phases (chokes) glowing with total CPU
     const v = L.vrm, phases = 8, pw = v.w / phases;
     const lit = Math.round((cpu / 100) * phases + (cpu > 1 ? 0.5 : 0));
@@ -631,8 +660,10 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
     }
     if (DY)
         text(`VRM · ${lit}/${phases} PHASES`, v.x, v.y - 10, 13, SILK_D);
-    // CPU socket: retention frame, IHS, one die per core lit by its load; total + load avg on silkscreen
+    // CPU socket: retention frame, IHS, one die per core lit by its load (core number, %, clock);
+    // total, temperature, model, average clock and load avg on the silkscreen
     const cp = L.cpu;
+    const hw = d && d.cpuHw ? d.cpuHw : null;
     if (ST) {
         R(cp.x - 8, cp.y - 8, cp.w + 16, cp.h + 16, '#3a3f4c');
         R(cp.x, cp.y, cp.w, cp.h, '#1a1d26');
@@ -649,17 +680,27 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         c.strokeStyle = hexA(MAGIC, 0.35);
         c.lineWidth = 2;
         c.beginPath();
-        c.arc(0, 0, cp.w * 0.44, 0, Math.PI * 2);
+        c.arc(0, 0, Math.min(cp.w, cp.h) * 0.44, 0, Math.PI * 2);
         c.stroke();
         for (let i = 0; i < 12; i++) {
-            const a = (i / 12) * Math.PI * 2;
-            R(Math.cos(a) * cp.w * 0.44 - 3, Math.sin(a) * cp.w * 0.44 - 3, 6, 6, hexA(MAGIC, 0.6));
+            const a = (i / 12) * Math.PI * 2, rr = Math.min(cp.w, cp.h) * 0.44;
+            R(Math.cos(a) * rr - 3, Math.sin(a) * rr - 3, 6, 6, hexA(MAGIC, 0.6));
         }
         c.restore();
         const n = Math.max(1, cores.length || 1);
-        const gcols = Math.ceil(Math.sqrt(n)), grows = Math.ceil(n / gcols);
-        const inner = L.portrait ? { x: cp.x + 22, y: cp.y + 20, w: cp.w - 44, h: cp.h - 102 } : { x: cp.x + 34, y: cp.y + 30, w: cp.w - 68, h: cp.h - 112 };
+        const inner = L.portrait ? { x: cp.x + 20, y: cp.y + 18, w: cp.w - 40, h: cp.h - 104 } : { x: cp.x + 30, y: cp.y + 28, w: cp.w - 60, h: cp.h - 116 };
+        // the grid: dies about 1.3 : 1, as few empty places as possible (12 cores → 4 × 3, not 5 + 5 + 2)
+        let gcols = 1, best = Infinity;
+        for (let cc = 1; cc <= n; cc++) {
+            const rr = Math.ceil(n / cc), score = Math.abs(Math.log((inner.w / cc) / (inner.h / rr) / 1.3)) + (cc * rr - n) / n;
+            if (score < best) {
+                best = score;
+                gcols = cc;
+            }
+        }
+        const grows = Math.ceil(n / gcols);
         const cw0 = inner.w / gcols, ch0 = inner.h / grows;
+        const freq = hw && hw.freq && hw.freq.length === cores.length ? hw.freq : null;
         for (let i = 0; i < n; i++) {
             const v0 = cores.length ? Math.max(0, Math.min(100, cores[i])) : 0;
             const x = inner.x + (i % gcols) * cw0, y = inner.y + Math.floor(i / gcols) * ch0;
@@ -667,56 +708,32 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             R(x + 4, y + 4, cw0 - 8, ch0 - 8, cores.length ? mixHex('#1a2230', heat(v0), 0.25 + 0.75 * v0 / 100) : '#1a2230');
             if (v0 > 60)
                 glowAt(x + cw0 / 2, y + ch0 / 2, cw0 * 0.6, heat(v0), 0.25);
-            if (cw0 >= 34 && ch0 >= 26)
-                text(String(Math.round(v0)), x + cw0 / 2, y + ch0 / 2, Math.min(18, ch0 * 0.42), v0 > 55 ? '#0b0d14' : SILK, 'center', 800);
+            if (cw0 < 34 || ch0 < 26 || !cores.length)
+                continue;
+            const ink = v0 >= 35 ? '#0b0d14' : '#ffffff', sub = v0 >= 35 ? '#1b2030' : SILK;
+            const big = ch0 >= 56;
+            if (big)
+                text(`C${i}`, x + 9, y + 13, 10, sub, 'left', 700);
+            text(`${Math.round(v0)}%`, x + cw0 / 2, y + ch0 / 2 + (big ? 1 : 0), Math.min(20, ch0 * 0.36), ink, 'center', 800);
+            if (big && freq && freq[i])
+                text(`${(freq[i] / 1000).toFixed(2)} GHz`, x + cw0 / 2, y + ch0 - 13, 10, sub, 'center', 700);
         }
-        text(`${cpu.toFixed(0)}%`, cp.x + 30, cp.y + cp.h - 56, L.portrait ? 28 : 36, heat(cpu), 'left', 800);
-        text(`CPU · ${cores.length || (d && d.cores) || '?'} CORES`, cp.x + cp.w - 26, cp.y + cp.h - 58, 13, SILK, 'right');
+        const by0 = cp.y + cp.h - (L.portrait ? 80 : 84);
+        text(`${cpu.toFixed(0)}%`, cp.x + 26, by0 + 24, L.portrait ? 30 : 36, heat(cpu), 'left', 800);
+        if (hw && hw.temp != null)
+            text(`${hw.temp.toFixed(0)}°C`, cp.x + 26, by0 + 60, 16, hw.temp >= 90 ? '#ff4d5e' : hw.temp >= 75 ? '#ffd23f' : '#9fe8ff', 'left', 800);
+        const rx0 = cp.x + cp.w - 22, tw0 = cp.w - 150;
+        const avg = freq ? freq.reduce((a, b) => a + b, 0) / freq.length : 0;
+        text(fitW(hw && hw.model ? hw.model.replace(/\s+(CPU\s+)?Processor$/i, '').replace(/\(R\)|\(TM\)/g, '') : 'CPU', 12, tw0), rx0, by0 + 12, 12, SILK, 'right');
+        text(fitW(`${cores.length || (d && d.cores) || '?'} THREADS${avg ? ` · AVG ${(avg / 1000).toFixed(2)} GHz` : ''}`, 12, tw0), rx0, by0 + 34, 12, SILK, 'right');
         if (d && d.load)
-            text(`LOAD ${d.load.map((x) => x.toFixed(2)).join(' ')}`, cp.x + cp.w - 26, cp.y + cp.h - 30, 12, SILK_D, 'right');
+            text(fitW(`LOAD ${d.load.map((x) => x.toFixed(2)).join(' ')}`, 12, tw0), rx0, by0 + 56, 12, SILK_D, 'right');
         if (d && d.platform !== 'linux')
             text(`${d.platform}: CPU + memory only`, cp.x + cp.w / 2, cp.y + cp.h + 2, 12, SILK_D, 'center');
     }
-    // RAM: four DIMMs filling chip by chip with memory used; the swap bank beside them
-    const chips = 8, total = L.dimms.length * chips, litChips = Math.round(memK * total);
-    L.dimms.forEach((r, i) => {
-        if (ST) {
-            R(r.x - 4, r.y - 6, r.w + 8, r.h + 12, '#1d2230');
-            R(r.x - 4, r.y - 6, r.w + 8, 6, '#c9cfe0');
-            R(r.x - 4, r.y + r.h, r.w + 8, 6, '#c9cfe0');
-            R(r.x, r.y, r.w, r.h, '#13321f');
-            for (let k = 0; k < 6; k++)
-                R(r.x + 3 + k * ((r.w - 6) / 6), r.y + r.h - 18, 3, 14, GOLD);
-        }
-        if (DY)
-            for (let k = 0; k < chips; k++) {
-                const idx = i * chips + k, ch = (r.h - 30) / chips;
-                const y = r.y + 6 + k * ch;
-                const full = idx < litChips;
-                const col = memK > 0.9 ? '#ff4d5e' : memK > 0.75 ? '#ffd23f' : '#ffc247';
-                R(r.x + 4, y + 2, r.w - 8, ch - 6, full ? col : '#1b1e26');
-                if (full)
-                    R(r.x + 4, y + 2, r.w - 8, 2, '#fff3c8');
-            }
-    });
-    const d0 = L.dimms[0];
-    if (DY) {
-        text(`DDR · ${mem.total ? (memK * 100).toFixed(0) + '%' : 'n/a'}`, d0.x - 4, d0.y - 22, 15, '#ffc247', 'left', 800);
-        if (mem.total)
-            text(`${fmtBytes(mem.used || 0)} / ${fmtBytes(mem.total)}`, d0.x - 4, d0.y + d0.h + 22, 13, SILK, 'left');
-    }
-    // swap bank: a short pink stick
-    const sw = L.swap, swK = mem.swapTotal ? (mem.swapUsed || 0) / mem.swapTotal : 0;
-    if (ST) {
-        R(sw.x - 3, sw.y - 4, sw.w + 6, sw.h + 8, '#2a1d2c');
-        R(sw.x, sw.y, sw.w, sw.h, '#33142a');
-        text(L.portrait ? 'SW' : 'SWAP', sw.x + sw.w / 2, sw.y - 12, 11, '#ff9bd9', 'center');
-    }
-    const sl = (sw.h - 8) * swK;
-    if (DY && sl > 0) {
-        R(sw.x + 4, sw.y + sw.h - 4 - sl, sw.w - 8, sl, '#ff9bd9');
-        R(sw.x + 4, sw.y + sw.h - 4 - sl, sw.w - 8, 2, '#ffe0f4');
-    }
+    // RAM card: zoomed out, the memory sticks filling with memory used; close up (and in the full
+    // view) one labelled row per category, the swap devices, the real memory slots and the top RAM list
+    drawRamCard(c, L, d, t, P, text, fitW, R, (u) => parseFloat(font(u).split(' ')[1]) || u);
     // PCIe x16: the GPU card when the machine reports one, else the empty slot
     const pc = L.pcie;
     if (ST) {
@@ -731,9 +748,10 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         c.lineWidth = 3;
         c.strokeRect(pc.x + 6, pc.y + 6, pc.w - 12, pc.h - 12);
         // two fans on the left, spinning with GPU busy (the fan RPM when the card reports it)
-        const fr = pc.h * 0.33, spin = gpu.fanPct != null ? gpu.fanPct / 100 : (gb || 0) / 100;
-        for (let f = 0; f < 2; f++) {
-            const fx = pc.x + pc.w * (0.085 + f * 0.155), fy = pc.y + pc.h / 2;
+        const fr = Math.min(pc.h * 0.33, pc.w * 0.075), spin = gpu.fanPct != null ? gpu.fanPct / 100 : (gb || 0) / 100;
+        const fans = pc.w >= 600 ? 2 : 1;
+        for (let f = 0; f < fans; f++) {
+            const fx = pc.x + 14 + fr + f * (2 * fr + 8), fy = pc.y + pc.h / 2;
             c.fillStyle = '#0c0e14';
             c.beginPath();
             c.arc(fx, fy, fr, 0, Math.PI * 2);
@@ -754,17 +772,18 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             c.fill();
         }
         // big %, the name, VRAM + temperature / power
-        const tx0 = pc.x + pc.w * 0.34, small = L.portrait ? 10 : 12;
+        const gw = Math.min(pc.w * 0.3, 190), gx = pc.x + pc.w - gw - 12;
+        const tx0 = pc.x + 14 + fans * (2 * fr + 8) + 14, small = L.portrait ? 10 : 12, tw = gx - tx0 - 8;
         text(gb == null ? '—' : `${gb.toFixed(0)}%`, tx0, pc.y + pc.h * 0.27, L.portrait ? 24 : 34, gb == null ? SILK_D : heat(gb), 'left', 800);
-        text(cut(gpu.model || gpu.name || 'GPU', L.portrait ? 17 : 24), tx0, pc.y + pc.h * 0.54, small, SILK);
+        text(fitW(gpu.model || gpu.name || 'GPU', small, tw), tx0, pc.y + pc.h * 0.54, small, SILK);
         if (gpu.vramTotal)
-            text(`VRAM ${fmtBytes(gpu.vramUsed || 0)}/${fmtBytes(gpu.vramTotal)}`, tx0, pc.y + pc.h * 0.72, small, '#ffc247');
+            text(fitW(`VRAM ${fmtBytes(gpu.vramUsed || 0)}/${fmtBytes(gpu.vramTotal)}`, small, tw), tx0, pc.y + pc.h * 0.72, small, '#ffc247');
         const tp = [gpu.temp != null ? `${gpu.temp.toFixed(0)}°C` : '', gpu.power != null ? `${gpu.power.toFixed(0)}W` : ''].filter(Boolean).join(' · ');
         if (tp)
-            text(tp, tx0, pc.y + pc.h * 0.88, small, gpu.temp != null && gpu.temp >= 85 ? '#ff4d5e' : '#ff9f80');
+            text(fitW(tp, small, tw), tx0, pc.y + pc.h * 0.88, small, gpu.temp != null && gpu.temp >= 85 ? '#ff4d5e' : '#ff9f80');
         // mini history: GPU % (orange) and VRAM % (amber), newest at the right
         const gh = hist.gpus[0];
-        const gx = pc.x + pc.w * 0.63, gy = pc.y + 12, gw = pc.w * 0.34, ghh = pc.h - 36;
+        const gy = pc.y + 12, ghh = pc.h - 36;
         R(gx, gy, gw, ghh, '#10131b');
         c.strokeStyle = hexA(SILK_D, 0.25);
         c.lineWidth = 1;
@@ -856,12 +875,6 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             text('disk n/a', tx0, m.y + m.h / 2, 11, SILK_D);
             return;
         }
-        // cut to the room on the label, measured in the font actually used (the full view enlarges small text)
-        const fitW = (s0, u, w) => {
-            c.font = font(u, 700);
-            const fw = c.measureText(s0).width;
-            return fw <= w ? s0 : cut(s0, Math.max(4, Math.floor((s0.length * w) / fw)));
-        };
         const fit = (s0, u) => fitW(s0, u, tw);
         const head = dk.name ? dk.model || dk.name : 'ALL DISKS';
         const where = dk.name ? [dk.name, dk.size ? fmtBytes(dk.size) : '', dk.mount || 'not mounted'].filter(Boolean).join(' · ') : '';
@@ -955,6 +968,333 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         text('no country connected yet', L.BW / 2, L.BH - 30, 13, SILK_D, 'center');
     if (DY && !d)
         text('waiting for the first sample…', L.cpu.x + L.cpu.w / 2, L.cpu.y + L.cpu.h / 2, 16, SILK_D, 'center');
+}
+/** The RAM categories, in the order the rows show them (parseMemParts keys), with their colours. */
+export const RAM_CATS = [
+    { k: 'apps', label: 'Apps', col: '#ffc247', note: 'memory of running programs' },
+    { k: 'shared', label: 'Shared · tmpfs', col: '#ff7ad9', note: 'tmpfs (/tmp) + shared memory' },
+    { k: 'kernel', label: 'Kernel', col: '#ff6b5e', note: 'unreclaimable slab, stacks, page tables' },
+    { k: 'buffers', label: 'Buffers', col: '#9fd8ff', note: 'block device buffers' },
+    { k: 'cache', label: 'Cache', col: '#4f9dff', note: 'file cache, given back when needed' },
+    { k: 'free', label: 'Free', col: '#4fd16a', note: 'not used at all' },
+];
+const HUGE_COL = '#c9a0ff', SWAP_COL = '#ff9bd9';
+/** "P0 CHANNEL A" + "DIMM 0" → "CH A · DIMM 0" (the bank as the board prints it, shortened). */
+export function dimmSlotName(x) {
+    const bank = x.bank ? x.bank.replace(/^P\d+\s+/i, '').replace(/^CHANNEL\s*/i, 'CH ') : '';
+    return bank ? `${bank} · ${x.locator}` : x.locator;
+}
+/** "Team Group Inc" → "Team Group" (company suffixes off, to leave room for the part number). */
+const shortMaker = (m) => (m || '').replace(/[,.]?\s+(Inc\.?|Co\.?,?\s*Ltd\.?|Corp(oration)?\.?|Ltd\.?|LLC|GmbH)$/i, '').trim();
+/**
+ * A short advisory when the memory runs slower than its sticks are rated for, from the slots' own
+ * numbers only: "running 3600 of 5200 MT/s · uneven 3-stick setup (CH A 2 · CH B 1) · mixed
+ * 5200/5600 kits". null = nothing to say (no data, or running at the rated speed).
+ */
+export function dimmAdvice(dimms) {
+    const pop = (dimms || []).filter((x) => x.size != null);
+    const conf = pop.map((x) => x.conf).filter((x) => x != null);
+    const rated = pop.map((x) => x.speed).filter((x) => x != null);
+    if (!conf.length || !rated.length)
+        return null;
+    const run = Math.max(...conf), lo = Math.min(...rated), hi = Math.max(...rated);
+    if (run >= lo)
+        return null;
+    const out = [`running ${run} of ${lo} MT/s`];
+    const banks = new Map();
+    for (const x of dimms || [])
+        if (x.bank)
+            banks.set(x.bank, (banks.get(x.bank) || 0) + (x.size != null ? 1 : 0));
+    const counts = [...banks.values()];
+    if (counts.length > 1 && Math.min(...counts) !== Math.max(...counts)) {
+        out.push(`uneven ${pop.length}-stick setup (${[...banks].map(([b, k]) => `${dimmSlotName({ bank: b, locator: '' }).replace(/ · $/, '')} ${k}`).join(' · ')})`);
+    }
+    else if (pop.length % 2)
+        out.push(`${pop.length} sticks (odd)`);
+    if (hi !== lo)
+        out.push(`mixed ${[...new Set(rated)].sort((a, b) => a - b).join('/')} sticks`);
+    return out.join(' · ');
+}
+/** Words of s0 in lines that fit w (measured by fit; the last line cut). */
+function wrapFit(fit, s0, u, w, maxLines) {
+    const words = s0.split(' '), out = [];
+    let cur = '';
+    for (const wd of words) {
+        const next = cur ? cur + ' ' + wd : wd;
+        if (fit(next, u, w) === next || !cur)
+            cur = next;
+        else {
+            out.push(cur);
+            cur = wd;
+        }
+    }
+    if (cur)
+        out.push(cur);
+    if (out.length > maxLines) {
+        const keep = out.slice(0, maxLines);
+        keep[maxLines - 1] = out.slice(maxLines - 1).join(' ');
+        return keep.map((l) => fit(l, u, w));
+    }
+    return out.map((l) => fit(l, u, w));
+}
+/** A bar in DIMM-chip style: gold fingers at the left, a row of chips filled up to k (0..1) in col. */
+function chipBar(R, x, y, w, h, k, col) {
+    R(x, y, w, h, '#0f2a1d');
+    R(x, y, 4, h, GOLD);
+    const n = Math.max(4, Math.floor((w - 8) / 13)), cw = (w - 8) / n;
+    const lit = Math.max(0, Math.min(1, k)) * n;
+    for (let i = 0; i < n; i++) {
+        const cx = x + 7 + i * cw, f = Math.max(0, Math.min(1, lit - i));
+        R(cx, y + 2, cw - 3, h - 4, '#1b1e26');
+        if (f > 0) {
+            R(cx, y + 2, (cw - 3) * f, h - 4, col);
+            R(cx, y + 2, (cw - 3) * f, Math.min(2, h / 4), 'rgba(255,255,255,0.45)');
+        }
+    }
+}
+/** A part's card: dark plate, outline in its colour, rune dots in the corners (static layer). */
+function cardPlate(c, R, r, col) {
+    R(r.x, r.y, r.w, r.h, '#0c1317');
+    c.strokeStyle = hexA(col, 0.6);
+    c.lineWidth = 2;
+    c.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    for (const [x, y] of [[r.x + 5, r.y + 5], [r.x + r.w - 9, r.y + 5], [r.x + 5, r.y + r.h - 9], [r.x + r.w - 9, r.y + r.h - 9]])
+        R(x, y, 4, 4, hexA(MAGIC, 0.8));
+}
+/** The RAM card (see drawBoard). Close up = the rows (text of 11 units readable), else the sticks. */
+function drawRamCard(c, L, d, t, P, text, fit, R, drawn = (u) => u) {
+    const rc = L.ram;
+    if (P.st)
+        cardPlate(c, R, rc, '#ffc247');
+    if (!P.dy)
+        return;
+    const mem = (d && d.mem) || {};
+    const total = mem.total || 0, memK = total ? (mem.used || 0) / total : 0;
+    const slots = d && d.dimms && d.dimms.length ? d.dimms.slice(0, MAX_DIMMS) : null;
+    if (!P.show(11)) {
+        // far: the memory sticks (the real slots when known, empty ones as empty sockets), filling chip by chip
+        const ns = slots ? slots.length : 4, pop = slots ? slots.filter((x) => x.size != null).length : 4;
+        const gap = 14, sw = Math.min(46, (rc.w - 40 - (ns - 1) * gap) / ns), x0 = rc.x + (rc.w - ns * sw - (ns - 1) * gap) / 2;
+        const y0 = rc.y + 60, h0 = rc.h - 120, chips = 10;
+        const litChips = Math.round(memK * pop * chips);
+        let k = 0;
+        for (let i = 0; i < ns; i++) {
+            const x = x0 + i * (sw + gap), empty = !!slots && slots[i].size == null;
+            R(x - 4, y0 - 6, sw + 8, h0 + 12, '#1d2230');
+            R(x - 4, y0 - 6, sw + 8, 6, '#c9cfe0');
+            R(x - 4, y0 + h0, sw + 8, 6, '#c9cfe0');
+            if (empty) {
+                R(x + sw / 2 - 3, y0, 6, h0, '#0b0e14');
+                continue;
+            }
+            R(x, y0, sw, h0, '#13321f');
+            for (let j = 0; j < chips; j++) {
+                const ch = (h0 - 30) / chips, y = y0 + 6 + j * ch, full = k++ < litChips;
+                R(x + 4, y + 2, sw - 8, ch - 6, full ? (memK > 0.9 ? '#ff4d5e' : memK > 0.75 ? '#ffd23f' : '#ffc247') : '#1b1e26');
+            }
+            for (let g = 0; g < 5; g++)
+                R(x + 4 + g * ((sw - 8) / 5), y0 + h0 - 18, 3, 14, GOLD);
+        }
+        text(`DDR · ${total ? (memK * 100).toFixed(0) + '%' : 'n/a'}`, rc.x + rc.w / 2, rc.y + 30, 26, '#ffc247', 'center', 800);
+        return;
+    }
+    const RR = RAM_ROWS, x0 = rc.x + 12, w0 = rc.w - 24, bottom = rc.y + rc.h - 6;
+    let y = rc.y + 6;
+    text('RAM', x0, y + 10, 15, '#ffc247', 'left', 800);
+    if (!total) {
+        text('waiting for the first sample…', x0, y + 40, 11, SILK_D);
+        return;
+    }
+    text(fit(`${fmtBytes(mem.used || 0)} / ${fmtBytes(total)} used · ${fmtBytes(mem.avail || 0)} free to use`, 11, w0 - 44), x0 + w0, y + 10, 11, SILK, 'right');
+    const parts = mem.parts || null;
+    // the whole stick: every category side by side, in proportion
+    const sy = y + 20, shh = 12;
+    R(x0, sy, w0, shh, '#1b1e26');
+    if (parts) {
+        let xx = x0;
+        for (const cat of [...RAM_CATS, { k: 'huge', col: HUGE_COL }]) {
+            const ww = (parts[cat.k] / total) * w0;
+            R(xx, sy, ww, shh, cat.col);
+            xx += ww;
+        }
+    }
+    else
+        R(x0, sy, w0 * memK, shh, '#ffc247');
+    y += RR.head;
+    const pctS = (v) => { const p = (v / total) * 100; return (p > 0 && p < 10 ? p.toFixed(1) : p.toFixed(0)) + '%'; };
+    const row = (label, v, col, k, extra = '') => {
+        if (y + RR.row > bottom)
+            return;
+        text(fit(label + extra, 12, w0 * 0.55), x0, y + 7, 12, col, 'left', 800);
+        text(`${fmtBytes(v)}  ${pctS(v)}`, x0 + w0, y + 7, 12, HI, 'right', 800);
+        chipBar(R, x0, y + 14, w0, 10, k, col);
+        y += RR.row;
+    };
+    if (parts) {
+        for (const cat of RAM_CATS)
+            row(cat.label, parts[cat.k], cat.col, parts[cat.k] / total);
+        if (parts.huge > 0)
+            row('Huge pages', parts.huge, HUGE_COL, parts.huge / total, ` · ${fmtBytes(parts.huge - parts.hugeFree)} used`);
+    }
+    else {
+        row('Used', mem.used || 0, '#ffc247', memK);
+        row('Available', mem.avail || 0, '#4fd16a', (mem.avail || 0) / total);
+    }
+    // swap: each device; zram with what it holds and the RAM that costs
+    const swaps = (mem.swaps || []).slice(0, MAX_SWAPS);
+    if (y + RR.sub <= bottom) {
+        text(fit(mem.swapTotal ? `SWAP · ${fmtBytes(mem.swapUsed || 0)} / ${fmtBytes(mem.swapTotal)}` : 'SWAP · none', 12, w0), x0, y + 12, 12, SWAP_COL, 'left', 800);
+        y += RR.sub;
+    }
+    for (const sw of swaps) {
+        if (y + RR.swap > bottom)
+            break;
+        const z = sw.zram;
+        text(fit(sw.name + (z && z.algo ? ` · ${z.algo}` : sw.kind === 'file' ? ' · file' : ''), 11, w0 * 0.5), x0, y + 6, 11, SILK, 'left', 800);
+        text(`${fmtBytes(sw.used)} / ${fmtBytes(sw.size)}  ${sw.size ? Math.round((sw.used / sw.size) * 100) : 0}%`, x0 + w0, y + 6, 11, HI, 'right');
+        chipBar(R, x0, y + 12, w0, 8, sw.size ? sw.used / sw.size : 0, SWAP_COL);
+        const note = z ? `holds ${fmtBytes(z.orig)} in ${fmtBytes(z.mem)} of RAM${z.compr > 0 ? ` (${(z.orig / z.compr).toFixed(1)}× packed)` : ''}` : `${sw.kind} · priority ${sw.prio}`;
+        text(fit(note, 10, w0), x0, y + 28, 10, SILK_D);
+        y += RR.swap;
+    }
+    // the memory slots (dmidecode, published by a boot service): one stick per populated slot, empty sockets
+    if (slots && y + RR.sub <= bottom) {
+        const pop = slots.filter((x) => x.size != null), types = [...new Set(pop.map((x) => x.type).filter(Boolean))].join('/');
+        text(fit(`SLOTS · ${pop.length} of ${slots.length} used · ${fmtBytes(pop.reduce((a, x) => a + (x.size || 0), 0))}${types ? ' ' + types : ''}`, 12, w0), x0, y + 12, 12, '#7fe0b0', 'left', 800);
+        y += RR.sub;
+        for (const x of slots) {
+            if (y + RR.dimm > bottom)
+                break;
+            const sh = RR.dimm - 5, sy0 = y + 1;
+            R(x0 - 4, sy0 + 4, 4, sh - 8, '#c9cfe0');
+            R(x0 + w0, sy0 + 4, 4, sh - 8, '#c9cfe0'); // the latches
+            if (x.size == null) {
+                R(x0, sy0, w0, sh, '#080b10');
+                c.strokeStyle = '#3a4256';
+                c.lineWidth = 1.5;
+                c.setLineDash([5, 4]);
+                c.strokeRect(x0 + 1, sy0 + 1, w0 - 2, sh - 2);
+                c.setLineDash([]);
+                text(dimmSlotName(x), x0 + 10, sy0 + sh / 2, 11, DIM, 'left', 800);
+                text('empty socket', x0 + w0 - 10, sy0 + sh / 2, 11, DIM, 'right');
+            }
+            else if (drawn(10) > 11.5) {
+                // small screen (the text is enlarged to stay readable): one line per stick
+                R(x0, sy0, w0, sh, '#123524');
+                R(x0, sy0 + sh - 2, w0, 2, GOLD);
+                const spd = x.speed != null && x.conf != null && x.conf !== x.speed ? ` · ${x.speed}→${x.conf}` : x.speed != null ? ` · ${x.speed}` : '';
+                text(fit(`${dimmSlotName(x)} · ${fmtBytes(x.size)}${spd}`, 11, w0 - 12), x0 + 6, sy0 + sh / 2 - 1, 11, HI, 'left', 800);
+            }
+            else {
+                R(x0, sy0, w0, sh, '#123524');
+                R(x0, sy0 + sh - 2, w0, 2, GOLD);
+                R(x0 + w0 * 0.42, sy0 + sh - 2, 4, 2, '#123524');
+                text(fit(dimmSlotName(x), 11, w0 * 0.55), x0 + 8, sy0 + 8, 11, HI, 'left', 800);
+                text(`${fmtBytes(x.size)}${x.type ? ' ' + x.type : ''}`, x0 + w0 - 8, sy0 + 8, 11, '#ffe9a8', 'right', 800);
+                const spd = x.speed != null ? (x.conf != null && x.conf !== x.speed ? `${x.speed}→${x.conf}` : String(x.speed)) + ' MT/s' : x.conf != null ? `${x.conf} MT/s` : '';
+                const base = [x.part || '', spd, x.rank != null ? `${x.rank}R` : '', x.volt != null ? `${x.volt}V` : ''].filter(Boolean).join(' · ');
+                const withMaker = x.maker ? `${base} · ${shortMaker(x.maker)}` : base;
+                const info = fit(withMaker, 10, w0 - 16) === withMaker ? withMaker : fit(base, 10, w0 - 16); // the maker goes first when there is no room
+                text(info, x0 + 8, sy0 + 19, 10, x.conf != null && x.speed != null && x.conf < x.speed ? '#ffd9a0' : SILK_D);
+            }
+            y += RR.dimm;
+        }
+        const adv = dimmAdvice(slots);
+        if (adv && y + RR.advice <= bottom + 2) {
+            const ls = wrapFit(fit, '⚠ ' + adv, 10, w0, 3);
+            ls.forEach((l, i) => text(l, x0, y + 7 + i * 12, 10, '#ffd23f', 'left', 700));
+            y += RR.advice;
+        }
+    }
+    // the processes holding the most RAM
+    const top = (d && d.memTop) || [];
+    if (top.length && y + RR.sub + RR.top <= bottom) {
+        text('TOP RAM', x0, y + 12, 12, '#ffc247', 'left', 800);
+        y += RR.sub;
+        const max = top[0].rss || 1;
+        for (const p of top.slice(0, RR.tops)) {
+            if (y + RR.top > bottom)
+                break;
+            R(x0, y + RR.top - 4, w0 * (p.rss / max), 2, hexA('#ffc247', 0.55));
+            text(fit(p.name, 11, w0 * 0.65), x0, y + 6, 11, TXT, 'left', 700);
+            text(fmtBytes(p.rss), x0 + w0, y + 6, 11, '#ffc247', 'right', 800);
+            y += RR.top;
+        }
+    }
+}
+/** 1000 → "1 Gb/s", 2500 → "2.5 Gb/s", 100 → "100 Mb/s". */
+const fmtLink = (mbps) => (mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)} Gb/s` : `${mbps} Mb/s`);
+const IF_KIND = { eth: 'Ethernet', wifi: 'Wi-Fi', virtual: 'virtual' };
+/** The interfaces a sample shows: the server's list, or (an older server) one row for all. */
+export function sysIfaces(d) {
+    if (!d || !d.net)
+        return [];
+    if (d.net.ifaces)
+        return d.net.ifaces.slice(0, MAX_IFACES);
+    return [{ name: 'all', kind: 'eth', up: true, speed: null, signal: null, rx: d.net.rx, tx: d.net.tx }];
+}
+/** The network card: one row per interface (name, kind, link speed / Wi-Fi signal, up / down rates, LEDs). */
+function drawNetCard(c, L, d, t, P, text, fit, R) {
+    const nc = L.net;
+    if (P.st)
+        cardPlate(c, R, nc, MAGIC);
+    if (!P.dy)
+        return;
+    const x0 = nc.x + 12, w0 = nc.w - 24;
+    const net = d ? d.net : null;
+    text('NETWORK', x0, nc.y + 15, 13, '#c9b8ff', 'left', 800);
+    if (net)
+        text(fit(`▲ ${fmtBytes(net.tx)}/s ▼ ${fmtBytes(net.rx)}/s`, 11, w0 - 70), x0 + w0, nc.y + 15, 11, SILK, 'right');
+    const ifs = sysIfaces(d);
+    if (!ifs.length) {
+        text(d ? 'net n/a' : 'waiting…', x0, nc.y + 44, 11, SILK_D);
+        return;
+    }
+    const rh = Math.min(42, (nc.h - 34) / ifs.length);
+    ifs.forEach((f, i) => {
+        const y = nc.y + 30 + i * rh;
+        R(x0 - 4, y, w0 + 8, rh - 4, i % 2 ? '#101a20' : '#0e161b');
+        const act = diskLed(f.rx + f.tx, t, i * 0.31);
+        R(x0, y + 6, 8, 8, f.up ? '#4fd16a' : '#2a2e38');
+        R(x0, y + 18, 8, 8, act ? '#ffc247' : '#3a2e14');
+        const status = !f.up ? 'no link' : f.speed ? fmtLink(f.speed) : f.kind === 'wifi' ? (f.signal != null ? `${f.signal} dBm` : 'connected') : 'up';
+        text(fit(`${f.name} · ${IF_KIND[f.kind]}`, 12, w0 * 0.64), x0 + 14, y + 10, 12, f.up ? HI : DIM, 'left', 800);
+        text(status, x0 + w0, y + 10, 11, f.up ? '#7dff6a' : DIM, 'right', 700);
+        if (rh >= 34) {
+            text(fit(`▲ ${fmtBytes(f.tx)}/s`, 11, w0 / 2 - 16), x0 + 14, y + 26, 11, '#c9b8ff');
+            text(fit(`▼ ${fmtBytes(f.rx)}/s`, 11, w0 / 2), x0 + 14 + w0 / 2, y + 26, 11, '#9fe8ff');
+        }
+    });
+}
+/** The legend plate: what the colours and lights mean. */
+function drawLegend(c, L, P, text, fit, R) {
+    const lg = L.legend;
+    if (P.st)
+        cardPlate(c, R, lg, SILK_D);
+    if (!P.dy || !P.show(10))
+        return;
+    const x0 = lg.x + 10, w0 = lg.w - 20, wide = lg.w > 300;
+    text('LEGEND', x0, lg.y + 12, 11, SILK, 'left', 800);
+    // load: the heat scale
+    const hy = lg.y + 22, hw0 = wide ? w0 * 0.45 : w0;
+    for (let i = 0; i < 20; i++)
+        R(x0 + (i * hw0) / 20, hy, hw0 / 20 + 0.5, 7, heat((i / 19) * 100));
+    text(fit('load 0 → 100 %', 10, hw0), x0, hy + 16, 10, SILK_D);
+    // RAM categories
+    const cats = [...RAM_CATS.map((k) => [k.label.split(' ')[0], k.col]), ['Swap', SWAP_COL]];
+    const cx0 = wide ? x0 + w0 * 0.5 : x0, cy0 = wide ? lg.y + 12 : hy + 30, cols = wide ? 2 : 2, cwid = (wide ? w0 * 0.5 : w0) / cols;
+    cats.forEach(([name, col], i) => {
+        const xx = cx0 + (i % cols) * cwid, yy = cy0 + Math.floor(i / cols) * 13;
+        R(xx, yy - 4, 8, 8, col);
+        text(fit(name, 10, cwid - 12), xx + 12, yy, 10, TXT);
+    });
+    const ly = wide ? hy + 34 : cy0 + Math.ceil(cats.length / cols) * 13 + 2;
+    R(x0, ly - 4, 8, 8, '#7dff6a');
+    text('read', x0 + 12, ly, 10, TXT);
+    R(x0 + 50, ly - 4, 8, 8, '#ffc247');
+    text(fit('write', 10, w0 - 62), x0 + 62, ly, 10, TXT);
+    text(fit('▲ up ▼ down · pulses = live', 10, wide ? w0 * 0.48 : w0), x0, ly + 14, 10, '#c9b8ff');
+    void c;
 }
 /** A square chip with pins on all four sides, its name on the package (static layer). */
 function chip(c, r, name, body, P) {
