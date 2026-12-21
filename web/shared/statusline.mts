@@ -87,20 +87,27 @@ function resetLabel(label: string, resetsAt: number): string {
 
 /**
  * Session modes from the last status line (marked ≈ nowhere: they only change by hand):
- * ultracode on, the permission mode (null for "default") and the workflow size. Claude Code's JSON
- * has none of them; scripts/statusline-tee.mjs adds them (`agent_lab`, lib/sessmode.mjs).
+ * ultracode on, the permission mode and the workflow size. Claude Code's status line JSON has
+ * none of them; scripts/statusline-tee.mjs adds them (`agent_lab`, lib/sessmode.mjs). The
+ * permission mode also comes with every hook post (permission_mode) and transcript record
+ * (permissionMode): s.status.perm. null = never seen.
  */
-export function sessionMode(s: Pick<Session, 'sl'> | null | undefined): { ultra: boolean; perm: string | null; wfSize: string | null; effort: string | null } {
+export function sessionMode(s: (Pick<Session, 'sl'> & { status?: Partial<Session['status']> }) | null | undefined): { ultra: boolean; perm: string | null; wfSize: string | null; effort: string | null } {
   const sl = lastSl(s);
   return {
     ultra: !!(sl && sl.ultra),
-    perm: sl && sl.perm && sl.perm !== 'default' ? sl.perm : null,
+    perm: (sl && sl.perm) || (s && s.status && s.status.perm) || null,
     wfSize: (sl && sl.wfSize) || null,
     effort: (sl && sl.effort) || null,
   };
 }
-/** Permission mode colour: auto / acceptEdits amber, bypass red, plan (and others) cyan. */
-export const permColor = (m: string) => (/^bypass/i.test(m) ? CRT.red : m === 'auto' || m === 'acceptEdits' ? CRT.yellow : CRT.cyan);
+/** Permission mode colour: bypass red (a warning), auto / acceptEdits / dontAsk amber, default dim, plan (and unknown modes) cyan. */
+export const permColor = (m: string) => (/^bypass/i.test(m) ? CRT.red : m === 'auto' || m === 'acceptEdits' || m === 'dontAsk' ? CRT.yellow : m === 'default' ? CRT.dim : CRT.cyan);
+/** Permission mode as the boards print it: known modes in short words, anything else as Claude Code sent it. */
+export function permLabel(m: string): string {
+  const known: Record<string, string> = { default: 'default', acceptEdits: 'accept edits', plan: 'plan', auto: 'auto', bypassPermissions: 'BYPASS', dontAsk: "don't ask" };
+  return Object.prototype.hasOwnProperty.call(known, m) ? known[m] : m;
+}
 
 /** Build the status lines as arrays of [text, colour] segments. */
 export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
@@ -122,7 +129,7 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | und
     l2.push(SEP, ['⚡ULTRACODE', CRT.magenta]);
     if (md.wfSize) l2.push([` (${md.wfSize})`, CRT.dim]);
   }
-  if (md.perm) l2.push(SEP, [md.perm, permColor(md.perm)]);
+  if (md.perm) l2.push(SEP, [permLabel(md.perm), permColor(md.perm)]);
   if (sl && sl.agent) l2.push(SEP, [`agent:${sl.agent}`, CRT.fg]);
   if (sl && sl.vim) l2.push(SEP, [sl.vim, CRT.fg]);
   // line 3: ctx bar

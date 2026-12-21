@@ -170,6 +170,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
   state.lastFeed = null;
 
   if (!s.status) s.status = { model: '', branch: '', add: 0, del: 0 };
+  if (ev.perm) s.status.perm = ev.perm;
   if (ev.type === 'statusline') {
     if (ev.sl) s.sl = { ...ev.sl, at: ts };
     return state;

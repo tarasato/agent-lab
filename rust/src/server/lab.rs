@@ -789,6 +789,9 @@ impl Lab {
         if let Some(b) = u.branch {
             ev.insert("branch".into(), json!(b));
         }
+        if let Some(pm) = u.perm {
+            ev.insert("perm".into(), json!(pm));
+        }
         self.publish(vec![Value::Object(ev)]);
     }
 

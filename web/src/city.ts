@@ -9,7 +9,7 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, phaseRows, countryStatus, permColor } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -1561,7 +1561,7 @@ export function createWorld(env: CityEnv) {
     const out: Seg[] = [[`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
     if (st.waiting) out.push([' ', dim], [`✋${st.waiting}`, '#ffc247']);
     if (st.ultra) out.push(sep, ['⚡ULTRA', '#ff4fd8']);
-    if (st.perm) out.push(sep, [st.perm, permColor(st.perm)]);
+    if (st.perm) out.push(sep, [permLabel(st.perm), permColor(st.perm)]);
     if (st.ctx != null) out.push(sep, [`${T.city.status.ctx} ${st.ctxEst ? '≈' : ''}${st.ctx}%`, pc]);
     if (st.cost != null) out.push(sep, [`${st.costEst ? '≈' : ''}$${st.cost.toFixed(2)}`, '#ffd479']);
     if (st.branch) out.push(sep, [`⎇ ${st.branch}`, '#e59cff']);

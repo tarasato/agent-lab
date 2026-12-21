@@ -101,6 +101,9 @@ pub struct LabEvent {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub branch: Option<String>,
+    /// permission mode (hook permission_mode / transcript permissionMode)
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub perm: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub lines: Option<Lines>,
     /// statuslineFields() output (an object whose keys are all optional).

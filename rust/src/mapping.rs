@@ -532,6 +532,12 @@ pub fn normalize_hook(p: &Value, read_meta: Option<ReadMeta<'_>>) -> Vec<Value> 
 /// `normalizeHook(p, {now, readMeta})`.
 pub fn normalize_hook_at(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> Vec<Value> {
     let mut evs = normalize_hook_raw(p, read_meta, now);
+    // every hook payload carries the session's permission mode
+    if let Some(pm) = perm_mode(get(p, "permission_mode")) {
+        for e in evs.iter_mut() {
+            e.set("perm", Some(Value::String(pm.clone())));
+        }
+    }
     if truthy(get(p, "agent_id")) && !evs.is_empty() {
         let agent_id = js_string(get(p, "agent_id").unwrap());
         let mut meta = None;
@@ -843,6 +849,18 @@ pub fn statusline_fields(d: &Value) -> Value {
 }
 
 /// `/^[\w.:\-[\] ]{1,60}$/`.
+/// `permMode(x)`: a permission mode word (default, acceptEdits, plan, auto, bypassPermissions,
+/// dontAsk or any newer one); anything that is not a short word is dropped.
+pub fn perm_mode(x: Option<&Value>) -> Option<String> {
+    let s = x?.as_str()?;
+    let b = s.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 24
+        && b[0].is_ascii_alphabetic()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
+    ok.then(|| s.to_string())
+}
+
 fn model_ok(m: &str) -> bool {
     (1..=60).contains(&m.len())
         && m.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-' | b'[' | b']' | b' '))
@@ -883,6 +901,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.source = f("source").and_then(Value::as_str).filter(|x| PROMPT_SOURCES.contains(x)).map(str::to_string);
     out.model = f("model").and_then(Value::as_str).filter(|m| model_ok(m)).map(str::to_string);
     out.branch = f("branch").and_then(Value::as_str).map(|x| short(x, 60));
+    out.perm = perm_mode(f("perm"));
     if let Some(l) = f("lines").filter(|v| v.is_object() || v.is_array()) {
         let n = |x: Option<&Value>| match x.and_then(num) {
             Some(x) if x.is_finite() && x >= 0.0 => JsNum(js_round(x).min(1e6)),

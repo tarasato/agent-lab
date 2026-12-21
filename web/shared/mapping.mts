@@ -241,6 +241,15 @@ export function lineDelta(tool: unknown, input: Json | null = {}): { add: number
   }
 }
 
+/**
+ * A permission mode as Claude Code names it (hook permission_mode, transcript permissionMode,
+ * status line): default, acceptEdits, plan, auto, bypassPermissions, dontAsk, or any newer word.
+ * Unknown words are kept (shown as sent); anything that is not a short word is dropped.
+ */
+export function permMode(x: unknown): string | undefined {
+  return typeof x === 'string' && /^[A-Za-z][\w-]{0,23}$/.test(x) ? x : undefined;
+}
+
 /** Helper: is this tool the sub-agent launcher? */
 export function isAgentTool(tool: unknown): boolean { return AGENT_TOOLS.has(String(tool || '')); }
 
@@ -251,6 +260,9 @@ export function isAgentTool(tool: unknown): boolean { return AGENT_TOOLS.has(Str
  */
 export function normalizeHook(p: Json | null | undefined, opts: { now?: number; readMeta?: (agentId: string, p: Json) => AgentMeta | null | undefined } = {}): HookEvent[] {
   const evs = normalizeHookRaw(p, opts);
+  // every hook payload carries the session's permission mode
+  const pm = permMode(p && p.permission_mode);
+  if (pm) for (const e of evs) e.perm = pm;
   // Events from inside a sub-agent carry its name too, so an agent first seen
   // through a tool call (e.g. it started before the lab was running) is not anonymous.
   if (p && p.agent_id && evs.length) {
@@ -405,6 +417,8 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
   if (PROMPT_SOURCES.includes(ev.source)) out.source = ev.source;
   if (typeof ev.model === 'string' && /^[\w.:\-[\] ]{1,60}$/.test(ev.model)) out.model = ev.model;
   if (typeof ev.branch === 'string') out.branch = short(ev.branch, 60);
+  const pm = permMode(ev.perm);
+  if (pm) out.perm = pm;
   if (ev.lines && typeof ev.lines === 'object') {
     const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.min(1e6, Math.round(x)) : 0);
     out.lines = { add: n(ev.lines.add), del: n(ev.lines.del) };
