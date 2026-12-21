@@ -36,7 +36,8 @@ pub fn asset_versions(root: &Path) -> Assets {
     let mut files = Vec::new();
     walk(&root.join("public"), &mut files);
     for s in crate::server::SHARED {
-        files.push(root.join(s.trim_start_matches('/')));
+        // path.join: the platform separator throughout (Windows: lib\state.mjs)
+        files.push(s.trim_start_matches('/').split('/').fold(root.to_path_buf(), |p, c| p.join(c)));
     }
     // JS sorts by UTF-16 code units; full paths share the root prefix.
     files.sort_by(|a, b| a.to_string_lossy().encode_utf16().cmp(b.to_string_lossy().encode_utf16()));

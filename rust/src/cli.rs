@@ -267,7 +267,78 @@ fn ipv4_interfaces() -> Vec<(String, Option<String>)> {
     out
 }
 
-#[cfg(not(unix))]
+/// Windows: GetAdaptersAddresses (what libuv's uv_interface_addresses reads): adapters that are
+/// up, by friendly name, loopback (IfType 24) internal. 64-bit layouts of IP_ADAPTER_ADDRESSES_LH /
+/// IP_ADAPTER_UNICAST_ADDRESS_LH.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn ipv4_interfaces() -> Vec<(String, Option<String>)> {
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetAdaptersAddresses(family: u32, flags: u32, reserved: *mut u8, buf: *mut u8, len: *mut u32) -> u32;
+    }
+    const SKIP: u32 = 0x2 | 0x4 | 0x8; // GAA_FLAG_SKIP_ANYCAST | MULTICAST | DNS_SERVER
+    let mut out = Vec::new();
+    let mut len: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new(); // u64: 8-byte aligned
+    for _ in 0..4 {
+        buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: buf holds `len` writable bytes; on ERROR_BUFFER_OVERFLOW (111) len is the size needed.
+        let r = unsafe { GetAdaptersAddresses(0, SKIP, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+        if r == 0 {
+            break;
+        }
+        if r != 111 {
+            return out;
+        }
+        buf.clear();
+    }
+    if buf.is_empty() {
+        return out;
+    }
+    /// SAFETY (callers): `p + off` lies inside a structure GetAdaptersAddresses wrote.
+    unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
+        std::ptr::read_unaligned(p.add(off).cast::<T>())
+    }
+    unsafe fn wide(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        while *p.add(n) != 0 && n < 512 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+    let mut a: *const u8 = buf.as_ptr().cast();
+    // SAFETY: walking the linked lists GetAdaptersAddresses built inside `buf` (alive until return).
+    unsafe {
+        while !a.is_null() {
+            let next: *const u8 = rd(a, 8);
+            let oper: u32 = rd(a, 104);
+            let if_type: u32 = rd(a, 100);
+            if oper == 1 {
+                let name = wide(rd::<*const u16>(a, 72));
+                let internal = if_type == 24;
+                let mut u: *const u8 = rd(a, 24);
+                while !u.is_null() {
+                    let sa: *const u8 = rd(u, 16);
+                    let addr = if !sa.is_null() && rd::<u16>(sa, 0) == 2 && !internal {
+                        let b: [u8; 4] = rd(sa, 4);
+                        Some(std::net::Ipv4Addr::from(b).to_string())
+                    } else {
+                        None
+                    };
+                    out.push((name.clone(), addr));
+                    u = rd(u, 8);
+                }
+            }
+            a = next;
+        }
+    }
+    out
+}
+
+#[cfg(not(any(unix, all(windows, target_pointer_width = "64"))))]
 fn ipv4_interfaces() -> Vec<(String, Option<String>)> {
     Vec::new()
 }
