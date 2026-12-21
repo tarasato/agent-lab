@@ -73,10 +73,12 @@ export function createLabServer(opts) {
   const usageThrottle = new Map();
   const transcripts = new Map(); // sid -> transcript path (from hook posts)
   const AGENT_IDLE_MS = opts.agentIdleMs || 20 * 60 * 1000;
-  const sidRoot = new Map(); // sid → Claude Code pid (learnt from hook posts, Linux only)
+  const sidRoot = new Map(); // sid → Claude Code pid (learnt from hook posts, Linux and Windows)
   const sysEvery = opts.sysEveryMs || 1000;
   const procRoot = opts.procRoot || '/proc'; // fixture roots for tests
-  const sampler = opts.sysmon === false ? null : createSampler({ sidRoot, procRoot, sysRoot: opts.sysRoot, getAgents: () => labAgents(state) });
+  // an explicit procRoot is a Linux /proc fixture (tests), whatever this machine runs
+  const sysPlatform = opts.sysPlatform || (opts.procRoot ? 'linux' : process.platform);
+  const sampler = opts.sysmon === false ? null : createSampler({ sidRoot, procRoot, sysRoot: opts.sysRoot, platform: sysPlatform, getAgents: () => labAgents(state), winHelper: opts.winHelper });
   let sysTimer = null;
   let lastSys = null;
   const modes = [];
@@ -236,7 +238,16 @@ export function createLabServer(opts) {
     else if (!clients.size && sysTimer) { clearInterval(sysTimer); sysTimer = null; }
   }
   function learnRoot(sid, ppid) {
-    if (!sampler || !sampler.linux || !Number.isInteger(ppid) || ppid <= 1) return;
+    if (!sampler || !Number.isInteger(ppid) || ppid <= 1) return;
+    if (sampler.windows && !sampler.linux) {
+      // Windows: the helper's process snapshot (a quick one when the hook's parent is newer than it)
+      if (sidRoot.has(sid) && sampler.winAlive(sidRoot.get(sid))) return;
+      sampler.claudeAncestorWin(ppid).then((root) => {
+        if (root) { sidRoot.set(sid, root); if (sidRoot.size > 64) sidRoot.delete(sidRoot.keys().next().value); }
+      }, () => {});
+      return;
+    }
+    if (!sampler.linux) return;
     if (sidRoot.has(sid) && fs.existsSync(path.join(procRoot, String(sidRoot.get(sid))))) return; // a resumed session gets a new pid
     const root = claudeAncestor(ppid, procRoot);
     if (root) { sidRoot.set(sid, root); if (sidRoot.size > 64) sidRoot.delete(sidRoot.keys().next().value); }
@@ -514,6 +525,7 @@ export function createLabServer(opts) {
       clearInterval(sweeper);
       if (syncer) clearInterval(syncer);
       if (sysTimer) { clearInterval(sysTimer); sysTimer = null; }
+      if (sampler && sampler.stop) sampler.stop();
       for (const s of stoppers) s();
       for (const r of clients) r.end();
       return new Promise((r) => server.close(() => r()));
