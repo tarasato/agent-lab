@@ -615,3 +615,36 @@ fn statusline_agent_lab_modes() {
         r#"{"perm":"plan"}"#
     );
 }
+
+/// Port of test/permmode.test.mjs: every permission mode reaches the session status.
+#[test]
+fn permission_mode_from_hooks_and_sanitize() {
+    use agent_lab::mapping::perm_mode;
+    for m in ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk", "someFutureMode"] {
+        assert_eq!(perm_mode(Some(&serde_json::json!(m))).as_deref(), Some(m));
+        let p = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "S", "cwd": "/w/app", "permission_mode": m,
+            "tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let evs = agent_lab::mapping::normalize_hook_at(&p, None, 1000.0);
+        assert_eq!(evs[0]["perm"], m);
+        let ev = agent_lab::mapping::sanitize(&evs[0], 1000.0).unwrap();
+        assert_eq!(ev.perm.as_deref(), Some(m));
+        let mut st = agent_lab::state::State::new();
+        agent_lab::state::apply(&mut st, &ev, 1000.0);
+        assert_eq!(st.sessions.get("S").unwrap().status.perm.as_deref(), Some(m));
+    }
+    for x in [
+        serde_json::json!(""),
+        serde_json::json!("a b"),
+        serde_json::json!("x".repeat(25)),
+        serde_json::json!(5),
+        serde_json::json!("-x"),
+    ] {
+        assert_eq!(perm_mode(Some(&x)), None, "{x}");
+    }
+    let stop = agent_lab::mapping::normalize_hook_at(
+        &serde_json::json!({"hook_event_name": "Stop", "session_id": "S"}),
+        None,
+        1.0,
+    );
+    assert!(stop[0].get("perm").is_none());
+}

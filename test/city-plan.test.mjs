@@ -143,7 +143,8 @@ test('countryStatus: a country banner shows that session\'s own ctx, cost, branc
   assert.deepEqual(st, { ctx: 42, ctxEst: false, cost: 1.234, costEst: false, branch: 'feat/x', working: 1, idle: 1, waiting: 1, total: 3, ultra: false, perm: null });
   const ultra = countryStatus({ ...s, sl: { ...s.sl, ultra: true, perm: 'auto' } }, now);
   assert.deepEqual([ultra.ultra, ultra.perm], [true, 'auto'], 'ultracode + permission mode reach the banner');
-  assert.equal(countryStatus({ ...s, sl: { ...s.sl, perm: 'default' } }, now).perm, null, 'default mode is not shown');
+  assert.equal(countryStatus({ ...s, sl: { ...s.sl, perm: 'default' } }, now).perm, 'default', 'every mode is shown, default too (dimmed)');
+  assert.equal(countryStatus({ ...s, sl: { ...s.sl, perm: undefined }, status: { ...s.status, perm: 'bypassPermissions' } }, now).perm, 'bypassPermissions', 'from hooks / transcript when the status line has none');
   const stale = countryStatus({ ...s, sl: { ...s.sl, at: now - 10 * 60 * 1000 } }, now);
   assert.equal(stale.costEst, true, 'an old status line value is marked ≈');
   assert.equal(countryStatus(null, now).total, 0);

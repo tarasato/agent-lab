@@ -220,7 +220,7 @@ export function createLabServer(opts) {
     const p = path.resolve(String(transcriptPath));
     if (!p.toLowerCase().startsWith(root)) return;
     const u = readLatestUsage(p);
-    if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx }, model: u.model, branch: u.branch }]);
+    if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx }, model: u.model, branch: u.branch, perm: u.perm }]);
   }
 
   // btop view: sample the machine about once a second, only while a browser is connected
@@ -440,6 +440,7 @@ export function createLabServer(opts) {
       if (u.model) ev.model = u.model;
       if (u.branch) ev.branch = u.branch;
       if (u.cwd) ev.cwd = u.cwd;
+      if (u.perm) ev.perm = u.perm;
       evs.push(ev);
     }
     if (evs.length) publish(evs);

@@ -310,6 +310,9 @@ impl Parser {
                 if let Some(cwd) = g("cwd").and_then(Value::as_str).filter(|c| is_absolute_path(c)) {
                     ev.insert("_paths".into(), vec![cwd.to_string()].into());
                 }
+                if let Some(pm) = crate::mapping::perm_mode(g("permissionMode")) {
+                    ev.insert("perm".into(), pm.into());
+                }
             } else {
                 ev = with("think");
                 ev.insert("summary".into(), "".into());
@@ -375,6 +378,8 @@ pub struct Usage {
     pub branch: Option<String>,
     /// basename of the session cwd
     pub cwd: Option<String>,
+    /// permission mode of the newest main-chain record that has one
+    pub perm: Option<String>,
 }
 
 /// `readLatestUsage(file)`: None unless the path ends in .jsonl and has an assistant usage record.
@@ -385,6 +390,11 @@ pub fn read_latest_usage(file: &Path) -> Option<Usage> {
         return None;
     }
     let (objs, _) = read_tail_objects(file, TAIL_OBJECT_BYTES);
+    let perm = objs
+        .iter()
+        .rev()
+        .filter(|o| field(o, "isSidechain") != Some(&Value::Bool(true)))
+        .find_map(|o| crate::mapping::perm_mode(field(o, "permissionMode")));
     for o in objs.iter().rev() {
         if field(o, "type").and_then(Value::as_str) != Some("assistant") {
             continue;
@@ -397,6 +407,7 @@ pub fn read_latest_usage(file: &Path) -> Option<Usage> {
             model: field(m, "model").and_then(Value::as_str).map(str::to_string),
             branch: str_field("gitBranch").map(str::to_string),
             cwd: str_field("cwd").map(js_basename),
+            perm,
         });
     }
     None

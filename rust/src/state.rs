@@ -93,13 +93,15 @@ pub struct Agent {
     pub extra: IndexMap<String, Value>,
 }
 
-/// `s.status = {model, branch, add, del}`.
+/// `s.status = {model, branch, add, del}` (+ `perm` once a permission mode was seen).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub model: String,
     pub branch: String,
     pub add: JsNum,
     pub del: JsNum,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub perm: Option<String>,
 }
 
 /// Session record (key order = session() in lib/state.mjs).
@@ -436,6 +438,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         if s.label.is_empty() {
             s.label = cwd.into();
         }
+    }
+    if let Some(pm) = ev.perm.as_deref().filter(|p| !p.is_empty()) {
+        s.status.perm = Some(pm.into());
     }
 
     if ev.kind == "statusline" {

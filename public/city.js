@@ -9,7 +9,7 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, phaseRows, countryStatus, permColor } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -2025,7 +2025,7 @@ export function createWorld(env) {
         if (st.ultra)
             out.push(sep, ['⚡ULTRA', '#ff4fd8']);
         if (st.perm)
-            out.push(sep, [st.perm, permColor(st.perm)]);
+            out.push(sep, [permLabel(st.perm), permColor(st.perm)]);
         if (st.ctx != null)
             out.push(sep, [`${T.city.status.ctx} ${st.ctxEst ? '≈' : ''}${st.ctx}%`, pc]);
         if (st.cost != null)

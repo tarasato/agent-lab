@@ -161,6 +161,9 @@ pub fn backfill(
         if let Some(c) = u.cwd.filter(|s| !s.is_empty()) {
             ev.insert("cwd".into(), c.into());
         }
+        if let Some(pm) = u.perm {
+            ev.insert("perm".into(), pm.into());
+        }
         evs.push(Value::Object(ev));
     }
     evs

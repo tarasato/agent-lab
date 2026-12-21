@@ -65,6 +65,8 @@ export interface LabEvent {
   source?: PromptSource;
   model?: string;
   branch?: string;
+  /** permission mode (hook permission_mode / transcript permissionMode): default, acceptEdits, plan, auto, bypassPermissions, … */
+  perm?: string;
   lines?: { add: number; del: number };
   sl?: StatusLine;
   toolUseId?: string;
@@ -137,7 +139,8 @@ export interface Session {
   spawns: Record<string, { label: string; type: string }>;
   talk: Talk | null;
   mail: { at: number; source: PromptSource } | null;
-  status: { model: string; branch: string; add: number; del: number };
+  /** perm: the permission mode from hook payloads / transcript records (absent until seen) */
+  status: { model: string; branch: string; add: number; del: number; perm?: string };
   sl: (StatusLine & { at: number }) | null;
   repos: Record<string, Repo>;
   homeRepo: string;

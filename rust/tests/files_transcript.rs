@@ -295,7 +295,8 @@ fn read_tail_objects_and_latest_usage() {
             ctx: 3.0,
             model: Some("claude-x".into()),
             branch: Some("main".into()),
-            cwd: Some("my-proj".into())
+            cwd: Some("my-proj".into()),
+            perm: None
         })
     );
     let txt = tmp.path().join("s.txt");
