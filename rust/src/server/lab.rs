@@ -173,6 +173,8 @@ pub struct Lab {
     pub usage_throttle: IndexMap<String, f64>,
     /// sid → Claude Code pid (Linux only), at most SID_ROOT_MAX (oldest dropped)
     pub sid_root: IndexMap<String, i64>,
+    /// Windows: hook ppids not found in a helper snapshot yet: sid → (ppid, retry until ms)
+    pub win_pending: IndexMap<String, (i64, f64)>,
     pub synced: IndexSet<String>,
     pub journals: JournalCache,
     pub modes: Vec<String>,
@@ -308,11 +310,16 @@ impl Lab {
         }
         let assets = if opts.dev { Some(crate::dev::asset_versions(&opts.root)) } else { None };
         let sampler = opts.sysmon.then(|| {
-            crate::sysmon::Sampler::new(crate::sysmon::SamplerOpts {
+            let mut so = crate::sysmon::SamplerOpts {
                 proc_root: opts.proc_root.clone(),
                 sys_root: opts.sys_root.clone(),
                 ..Default::default()
-            })
+            };
+            // a --proc-root other than /proc is a Linux fixture (tests), whatever this machine runs
+            if opts.proc_root != std::path::Path::new("/proc") {
+                so.platform = "linux".into();
+            }
+            crate::sysmon::Sampler::new(so)
         });
         let repo_res = opts.repos.then(|| crate::repos::RepoResolver::new(clock.clone()));
         let scanner =
@@ -331,6 +338,7 @@ impl Lab {
             transcripts: Transcripts::new(),
             usage_throttle: IndexMap::new(),
             sid_root: IndexMap::new(),
+            win_pending: IndexMap::new(),
             synced: IndexSet::new(),
             journals: JournalCache::new(),
             modes,
@@ -784,13 +792,30 @@ impl Lab {
         self.publish(vec![Value::Object(ev)]);
     }
 
-    /// `learnRoot(sid, ppid)` (Linux only).
+    /// `learnRoot(sid, ppid)` (Linux: /proc; Windows: the helper's process snapshots).
     pub fn learn_root(&mut self, sid: &str, ppid: Option<&Value>) {
-        if !self.sampler.as_ref().is_some_and(|s| s.linux) {
-            return;
-        }
         let Some(pid) = ppid.and_then(Value::as_f64).filter(|p| p.is_finite() && p.fract() == 0.0) else { return };
         if pid <= 1.0 {
+            return;
+        }
+        if let Some(s) = self.sampler.as_mut().filter(|s| s.windows) {
+            if self.sid_root.get(sid).is_some_and(|k| s.win_alive(*k)) {
+                return;
+            }
+            let root = s.claude_ancestor_win(pid as i64);
+            if root != 0 {
+                self.win_pending.shift_remove(sid);
+                self.sid_root.insert(sid.to_string(), root);
+                if self.sid_root.len() > SID_ROOT_MAX {
+                    self.sid_root.shift_remove_index(0);
+                }
+            } else {
+                // not in a snapshot yet: a quick one was asked for, retried on the next ticks
+                self.win_pending.insert(sid.to_string(), (pid as i64, self.clock.now_ms() + 5000.0));
+            }
+            return;
+        }
+        if !self.sampler.as_ref().is_some_and(|s| s.linux) {
             return;
         }
         let proc_root = self.opts.proc_root.clone();
@@ -829,6 +854,20 @@ impl Lab {
     /// `sysTick()`.
     pub fn sys_tick(&mut self) {
         let now = self.clock.now_ms();
+        if !self.win_pending.is_empty() {
+            let pend: Vec<(String, (i64, f64))> = self.win_pending.drain(..).collect();
+            for (sid, (pid, until)) in pend {
+                let root = self.sampler.as_mut().map(|s| s.claude_ancestor_win(pid)).unwrap_or(0);
+                if root != 0 {
+                    self.sid_root.insert(sid, root);
+                    if self.sid_root.len() > SID_ROOT_MAX {
+                        self.sid_root.shift_remove_index(0);
+                    }
+                } else if now < until {
+                    self.win_pending.insert(sid, (pid, until));
+                }
+            }
+        }
         let agents = crate::sources::lab_agents(&self.state);
         let Some(sampler) = self.sampler.as_mut() else { return };
         let sid_root = &self.sid_root;
@@ -1036,6 +1075,9 @@ impl Lab {
         }
         if let Some(t) = self.sys_timer.take() {
             t.abort();
+        }
+        if let Some(s) = self.sampler.as_mut() {
+            s.stop();
         }
         if let Some(t) = self.tailer.as_mut() {
             t.stop();
