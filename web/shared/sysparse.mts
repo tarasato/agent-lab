@@ -772,6 +772,126 @@ export function nvidiaGpus(smi: unknown, apps: unknown, max = 16): Gpu[] {
   return out;
 }
 
+// ------------------------------------------------------------ Windows (lib/winsys.ps1)
+
+/** One process of a Windows snapshot, shaped like parsePidStat (ticks = CPU time in 10 ms, rss in PAGE_BYTES pages). */
+export interface WinProc { pid: number; ppid: number; comm: string; ticks: number; startMs: number; rss: number }
+/** A Windows disk: counters (bytes / operations since boot) + what the board shows. */
+export type WinDisk = DiskCounters & { kind: 'nvme' | 'sata' | 'mmc' | 'virtio'; model: string | null; mount: string; size: number | null };
+/** A Windows network interface: byte counters + kind, link state, speed Mb/s. */
+export type WinNet = NetCounters & { kind: 'eth' | 'wifi' | 'virtual'; up: boolean; speed: number | null };
+/** parseWinSnap(): one line of lib/winsys.ps1, in the shapes the Linux parsers give. */
+export interface WinSnap {
+  t: number; quick: boolean;
+  procs: WinProc[];
+  /** pid → command line (server-side only: Claude Code detection and shell matching) */
+  cmds: Map<number, string>;
+  disks: WinDisk[]; nets: WinNet[];
+  cpuModel: string | null; freq: number[];
+  memParts: MemParts | null; swaps: SwapRow[]; dimms: Dimm[];
+  nv: string | null; nvApps: string | null;
+}
+
+/** Adapters that are not a real link (VPN, hypervisor switches, Wi-Fi Direct, tethering, TAP). */
+const WIN_VIRTUAL_NIC = /virtual|hyper-v|vpn|vmware|virtualbox|tap-|wan miniport|wi-fi direct|tunnel|bluetooth|loopback|fortinet|wireguard|tailscale|zerotier/i;
+/** SMBIOS memory type (Win32_PhysicalMemory.SMBIOSMemoryType) → the name dmidecode prints. */
+const SMBIOS_MEM: Record<number, string> = { 18: 'DDR', 19: 'DDR2', 20: 'DDR', 21: 'DDR2', 22: 'DDR2 FB-DIMM', 24: 'DDR3', 26: 'DDR4', 27: 'LPDDR', 28: 'LPDDR2', 29: 'LPDDR3', 30: 'LPDDR4', 34: 'DDR5', 35: 'LPDDR5' };
+
+const winNum = (v: unknown): number => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+const winStr = (v: unknown): string | null => { const s = String(v ?? '').trim().replace(/\s+/g, ' '); return s ? s : null; };
+
+/** A Windows image name as a short process name: "node.exe" → "node" (what procName then sees). */
+export function winComm(name: unknown): string {
+  return String(name || '').replace(/\.exe$/i, '');
+}
+
+/** Win32_PhysicalMemory DeviceLocator "Controller0-ChannelA-DIMM0" → { bank "MC0 CH A", locator "DIMM 0" } (else as given). */
+export function winDimmSlot(loc: unknown, bank: unknown): { locator: string; bank: string | null } {
+  const m = /^Controller(\d+)-Channel([A-Z0-9]+)-DIMM(\d+)$/i.exec(String(loc || '').trim());
+  if (m) return { locator: 'DIMM ' + m[3], bank: `MC${m[1]} CH ${m[2].toUpperCase()}` };
+  return { locator: winStr(loc) || '?', bank: winStr(bank) };
+}
+
+/**
+ * One JSON line of lib/winsys.ps1 → the same shapes the Linux /proc parsers give, so the rest of
+ * the sampler (CPU % per process, Claude Code tree, shell links, disk / net rates) is shared.
+ * total = physical RAM in bytes (os.totalmem) for the RAM parts. null = not a snapshot line.
+ */
+export function parseWinSnap(text: unknown, total = 0): WinSnap | null {
+  let j: any;
+  try { j = JSON.parse(String(text || '')); } catch { return null; }
+  if (!j || typeof j !== 'object' || !Array.isArray(j.procs)) return null;
+  const procs: WinProc[] = [];
+  for (const r of j.procs) {
+    if (!Array.isArray(r) || r.length < 6) continue;
+    const pid = winNum(r[0]);
+    if (!(pid > 0)) continue;
+    // 100 ns CPU time → 10 ms ticks (CLK_TCK = 100); working set → 4 KiB pages
+    procs.push({ pid, ppid: winNum(r[1]), comm: winComm(r[2]), ticks: winNum(r[3]) / 1e5, startMs: winNum(r[5]), rss: Math.round(winNum(r[4]) / PAGE_BYTES) });
+  }
+  const cmds = new Map<number, string>();
+  for (const r of Array.isArray(j.cmd) ? j.cmd : []) if (Array.isArray(r) && r.length >= 2 && winNum(r[0]) > 0) cmds.set(winNum(r[0]), String(r[1] ?? ''));
+  const disks: WinDisk[] = [];
+  for (const d of Array.isArray(j.disks) ? j.disks : []) {
+    const id = String(d?.id ?? '').trim();
+    const m = /^(\d+)\s*(.*)$/.exec(id);
+    if (!m) continue;
+    const bus = winNum(d.bus);
+    disks.push({
+      name: 'disk' + m[1], read: winNum(d.rb), write: winNum(d.wb), rio: winNum(d.ro), wio: winNum(d.wo),
+      kind: bus === 17 ? 'nvme' : bus === 12 || bus === 13 ? 'mmc' : 'sata',
+      model: winStr(d.model), mount: m[2].trim().split(/\s+/).filter((x) => /^[A-Z]:$/i.test(x)).join(' '), size: winNum(d.size) > 0 ? winNum(d.size) : null,
+    });
+  }
+  disks.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const nets: WinNet[] = [];
+  for (const n of Array.isArray(j.nics) ? j.nics : []) {
+    const name = winStr(n?.name);
+    if (!name || nets.some((x) => x.name === name)) continue;
+    const virt = WIN_VIRTUAL_NIC.test(String(n.desc || '') + ' ' + name);
+    const kind = virt ? 'virtual' : n.type === 'Wireless80211' ? 'wifi' : 'eth';
+    const up = n.up === true;
+    if (kind === 'virtual' && !up) continue; // idle VPN / Wi-Fi Direct / Bluetooth adapters
+    const sp = winNum(n.speed);
+    nets.push({ name, rx: winNum(n.rx), tx: winNum(n.tx), kind, up, speed: up && sp > 0 ? Math.round(sp / 1e6) : null });
+  }
+  nets.sort((a, b) => Number(a.kind === 'virtual') - Number(b.kind === 'virtual') || Number(b.up) - Number(a.up));
+  const cpu = j.cpu && typeof j.cpu === 'object' ? j.cpu : {};
+  const freq = Array.isArray(cpu.mhz) ? cpu.mhz.map(winNum) : [];
+  let memParts: MemParts | null = null;
+  const mm = j.mem;
+  if (mm && typeof mm === 'object' && total > 0) {
+    const free = Math.min(total, winNum(mm.free));
+    const cache = Math.min(total - free, winNum(mm.standby) + winNum(mm.modified));
+    const kernel = Math.min(total - free - cache, winNum(mm.pool));
+    memParts = { apps: Math.max(0, total - free - cache - kernel), shared: 0, kernel, buffers: 0, cache, free, huge: 0, hugeFree: 0 };
+  }
+  const MIB = 1048576;
+  const swaps: SwapRow[] = (Array.isArray(j.pf) ? j.pf : []).filter((p: any) => p && winStr(p.name))
+    .map((p: any) => ({ name: winStr(p.name)!, kind: 'file' as const, size: winNum(p.size) * MIB, used: winNum(p.used) * MIB, prio: 0 }));
+  const dimms: Dimm[] = [];
+  for (const d of Array.isArray(j.dimms) ? j.dimms : []) {
+    if (!d || typeof d !== 'object') continue;
+    const size = winNum(d.size) > 0 ? winNum(d.size) : null;
+    const mv = winNum(d.mv);
+    dimms.push({
+      ...winDimmSlot(d.loc, d.bank), size, type: size == null ? null : SMBIOS_MEM[winNum(d.type)] || null,
+      speed: winNum(d.speed) || null, conf: winNum(d.conf) || null, maker: winStr(d.maker), part: winStr(d.part),
+      rank: winNum(d.rank) || null, volt: mv > 0 ? mv / 1000 : null,
+    });
+    if (dimms.length >= 16) break;
+  }
+  for (let k = dimms.length, slots = Math.min(16, winNum(j.slots)); k < slots; k++) {
+    dimms.push({ locator: 'DIMM ' + k, bank: null, size: null, type: null, speed: null, conf: null, maker: null, part: null, rank: null, volt: null });
+  }
+  return {
+    t: winNum(j.t), quick: !!j.quick, procs, cmds, disks, nets,
+    cpuModel: winStr(cpu.model), freq: freq.some((x: number) => x > 0) ? freq : [],
+    memParts, swaps, dimms,
+    nv: typeof j.nv === 'string' && j.nv.trim() ? j.nv : null, nvApps: typeof j.nvApps === 'string' ? j.nvApps : null,
+  };
+}
+
 // ------------------------------------------------------------ formatting (browser + tests)
 
 /** 1536 → "1.5K", 3.2e9 → "3.0G" (binary units, like btop). */
