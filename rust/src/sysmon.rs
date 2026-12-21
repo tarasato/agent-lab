@@ -1,5 +1,6 @@
 //! Machine sampler for the btop view (owner: sys). Port of lib/sysmon.mjs.
-//! Linux reads `proc_root` / `sys_root` (injectable for fixtures); elsewhere CPU, memory and load only.
+//! Linux reads `proc_root` / `sys_root` (injectable for fixtures); Windows: CPU and memory natively,
+//! the rest from the PowerShell helper ([`crate::winsys`]); elsewhere CPU, memory and load only.
 //! Command lines never leave the server: they are read only for [`is_claude_proc`] and
 //! [`crate::sysparse::cmd_matches`].
 
@@ -206,12 +207,30 @@ pub struct Sampler {
     cpu_hwmon: Option<Option<PathBuf>>,
     /// the memory slots (dimm.txt, read until found, then kept: it changes only at boot)
     dimms: Option<Vec<Dimm>>,
+    /// `platform === 'win32'` (and not a /proc fixture)
+    pub windows: bool,
+    win: Option<crate::winsys::WinHelper>,
+    win_seq: u64,
+    win_prev: Option<crate::winsys::WinSnap>,
+    win_snap: Option<crate::winsys::WinSnap>,
+    /// the helper fields of the last sample (recomputed once per new snapshot)
+    win_out: Option<Map<String, Value>>,
+    /// Some while proc_rows works on a Windows snapshot: its command lines (start = epoch ms)
+    win_cmds: Option<HashMap<i64, String>>,
 }
 
 impl Sampler {
     pub fn new(opts: SamplerOpts) -> Self {
         let linux = opts.platform == "linux" && opts.proc_root.join("stat").exists();
+        let windows = !linux && opts.platform == "win32";
         Self {
+            windows,
+            win: None,
+            win_seq: 0,
+            win_prev: None,
+            win_snap: None,
+            win_out: None,
+            win_cmds: None,
             opts,
             linux,
             sticky: IndexMap::new(),
@@ -686,9 +705,173 @@ impl Sampler {
             out.insert("procs".into(), json!([]));
             out.insert("nproc".into(), Value::Null);
             out.insert("uptime".into(), jn(js::js_round(os::uptime_s())));
+            if self.windows {
+                self.win_sample(now, total, agents, sid_root);
+                if let Some(w) = &self.win_out {
+                    for (k, v) in w {
+                        if let Some(m) = k.strip_prefix("mem.") {
+                            if let Some(o) = out.get_mut("mem").and_then(Value::as_object_mut) {
+                                o.insert(m.to_string(), v.clone());
+                            }
+                        } else {
+                            out.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
         }
         self.prev = Some(cur);
         Some(Value::Object(out))
+    }
+
+    /// Windows: poll the helper; a new snapshot recomputes `win_out` (rates over the snapshots' own interval).
+    fn win_sample(&mut self, now: f64, total: f64, agents: &[LabAgent], sid_root: &IndexMap<String, i64>) {
+        let got = self.win.get_or_insert_with(crate::winsys::WinHelper::default).poll();
+        let Some((seq, line)) = got else {
+            self.win_out = None;
+            self.win_prev = None;
+            self.win_seq = 0;
+            return;
+        };
+        if seq == self.win_seq {
+            return;
+        }
+        let Some(snap) = crate::winsys::parse_win_snap(&line, total) else { return };
+        self.win_seq = seq;
+        self.boot_ms = now - os::uptime_s() * 1000.0;
+        let prev = self.win_prev.take();
+        let dt = prev.as_ref().map(|p| snap.t - p.t).unwrap_or(0.0);
+        let procs: Vec<Proc> = snap
+            .procs
+            .iter()
+            .map(|x| {
+                let nm = proc_name(&x.comm);
+                let claude = nm == "claude"
+                    || (nm == "node"
+                        && is_claude_proc(&x.comm, snap.cmds.get(&x.pid).map(String::as_str).unwrap_or("")));
+                Proc {
+                    pid: x.pid,
+                    ppid: x.ppid,
+                    comm: x.comm.clone(),
+                    ticks: x.ticks,
+                    start: x.start_ms,
+                    rss: x.rss,
+                    claude,
+                }
+            })
+            .collect();
+        let (pn, pd) = prev
+            .as_ref()
+            .map(|p| {
+                (
+                    p.nets.iter().map(|n| n.c.clone()).collect::<Vec<_>>(),
+                    p.disks.iter().map(|d| d.c.clone()).collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        let cn: Vec<NetCounters> = snap.nets.iter().map(|n| n.c.clone()).collect();
+        let cd: Vec<DiskCounters> = snap.disks.iter().map(|d| d.c.clone()).collect();
+        let nr = net_rates(&pn, &cn, dt);
+        let (mut rx, mut tx) = (0.0, 0.0);
+        let ifaces: Vec<Value> = snap
+            .nets
+            .iter()
+            .zip(&nr)
+            .map(|(n, r)| {
+                if n.kind != "virtual" {
+                    rx += r.rx;
+                    tx += r.tx;
+                }
+                n.row(r)
+            })
+            .take(IFACES_MAX)
+            .collect();
+        let dr = disk_rates(&pd, &cd, dt);
+        let disks: Vec<Value> = snap.disks.iter().zip(&dr).map(|(d, r)| d.row(r)).collect();
+        let (dread, dwrite) = dr.iter().fold((0.0, 0.0), |(a, b), r| (a + r.read, b + r.write));
+        self.win_cmds = Some(snap.cmds.clone());
+        let rows = self.proc_rows(&procs, dt, agents, sid_root);
+        self.win_cmds = None;
+        let top: Vec<(i64, &str, f64)> = procs.iter().map(|x| (x.pid, x.comm.as_str(), x.rss)).collect();
+        let mut w = Map::new();
+        let (st, su) = snap.swaps.iter().fold((0.0, 0.0), |(a, b), x| (a + x.size, b + x.used));
+        w.insert("mem.swapTotal".into(), jn(st));
+        w.insert("mem.swapUsed".into(), jn(su));
+        w.insert("mem.parts".into(), snap.mem_parts.as_ref().map(|m| m.to_value()).unwrap_or(Value::Null));
+        w.insert(
+            "mem.swaps".into(),
+            Value::Array(
+                snap.swaps
+                    .iter()
+                    .take(SWAPS_MAX)
+                    .map(|x| {
+                        let mut v = x.to_value();
+                        v["zram"] = Value::Null;
+                        v
+                    })
+                    .collect(),
+            ),
+        );
+        w.insert("net".into(), json!({"rx": jn(rx), "tx": jn(tx), "ifaces": ifaces}));
+        w.insert("disk".into(), json!({"read": jn(dread), "write": jn(dwrite), "disks": disks}));
+        w.insert(
+            "gpu".into(),
+            Value::Array(
+                snap.nv
+                    .as_deref()
+                    .map(|nv| nvidia_gpus(nv, snap.nv_apps.as_deref().unwrap_or(""), GPU_PROC_MAX))
+                    .unwrap_or_default(),
+            ),
+        );
+        w.insert("procs".into(), Value::Array(rows.iter().map(ProcRow::to_value).collect()));
+        w.insert("nproc".into(), json!(procs.len()));
+        w.insert(
+            "cpuHw".into(),
+            json!({"model": snap.cpu_model, "temp": Value::Null, "freq": snap.freq.iter().map(|x| jn(*x)).collect::<Vec<_>>()}),
+        );
+        w.insert("memTop".into(), Value::Array(mem_top_rows(&top, MEM_TOP).iter().map(|m| m.to_value()).collect()));
+        w.insert(
+            "dimms".into(),
+            if snap.dimms.is_empty() {
+                Value::Null
+            } else {
+                Value::Array(snap.dimms.iter().map(Dimm::to_value).collect())
+            },
+        );
+        self.win_out = Some(w);
+        self.win_prev = Some(snap.clone());
+        self.win_snap = Some(snap);
+    }
+
+    /// Windows: Claude Code pid above a hook's parent pid in the newest helper snapshot (0 = not
+    /// there yet: a quick snapshot is asked for, try again on the next tick).
+    pub fn claude_ancestor_win(&mut self, pid: i64) -> i64 {
+        let Some(h) = self.win.as_mut() else { return 0 };
+        let hit = h
+            .newest()
+            .and_then(|l| crate::winsys::parse_win_snap(&l, 0.0))
+            .map(|s| crate::winsys::claude_ancestor_in(pid, &s))
+            .unwrap_or(0);
+        if hit == 0 {
+            h.ask_quick();
+        }
+        hit
+    }
+
+    /// Windows: is this pid in the latest snapshot?
+    pub fn win_alive(&self, pid: i64) -> bool {
+        self.win_snap.as_ref().is_some_and(|s| s.procs.iter().any(|p| p.pid == pid))
+    }
+
+    /// Stop the Windows helper (server shutdown).
+    pub fn stop(&mut self) {
+        if let Some(h) = self.win.as_mut() {
+            h.stop();
+        }
+        self.win_seq = 0;
+        self.win_prev = None;
+        self.win_out = None;
+        self.win_snap = None;
     }
 
     fn proc_rows(
@@ -751,17 +934,21 @@ impl Sampler {
         let mut shells = Vec::new();
         for r in rows.iter().filter(|r| r.role == "agent" && r.shell == r.pid) {
             let ck = (r.pid, r.start.to_bits());
+            let win = self.win_cmds.as_ref();
             let cmd = self
                 .cmd_cache
                 .entry(ck)
-                .or_insert_with(|| js::utf16_prefix(&read_cmdline(&self.opts.proc_root, r.pid), 4000).to_string())
+                .or_insert_with(|| {
+                    let full = match win {
+                        Some(m) => m.get(&r.pid).cloned().unwrap_or_default(),
+                        None => read_cmdline(&self.opts.proc_root, r.pid),
+                    };
+                    js::utf16_prefix(&full, 4000).to_string()
+                })
                 .clone();
-            shells.push(Shell {
-                shell: r.pid,
-                root: r.root,
-                start_ms: self.boot_ms + (r.start / CLK_TCK) * 1000.0,
-                cmd,
-            });
+            // Windows rows carry their creation time in epoch ms already
+            let start_ms = if win.is_some() { r.start } else { self.boot_ms + (r.start / CLK_TCK) * 1000.0 };
+            shells.push(Shell { shell: r.pid, root: r.root, start_ms, cmd });
         }
         if self.cmd_cache.len() > 512 {
             self.cmd_cache.clear();
