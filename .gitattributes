@@ -1,3 +1,9 @@
+# LF everywhere, also in Windows checkouts (core.autocrlf=true): shell scripts, fixtures and
+# include_str! test data must not grow CRs
+* text=auto eol=lf
+*.png binary
+*.ico binary
+
 # Compiled from web/ by `npm run build:web` (committed so `npm start` needs no build step)
 /public/*.js linguist-generated=true
 /lib/state.mjs linguist-generated=true
