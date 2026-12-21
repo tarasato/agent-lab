@@ -357,7 +357,7 @@ export function drawNvtop(c, lb, h, dpr, hint = null) {
     if (!procs.length) {
         yy += lh;
         c.fillStyle = DIM;
-        c.fillText(cut(d && d.platform === 'linux' ? 'no process with an open GPU this user can see' : 'process list: Linux only', cols), X + cw, yy);
+        c.fillText(cut(d && d.platform === 'linux' ? 'no process with an open GPU this user can see' : d && d.platform === 'win32' ? 'per-process GPU use: n/a on Windows (nvidia-smi lists compute apps only)' : 'process list: Linux only', cols), X + cw, yy);
     }
     const room = Math.max(1, Math.floor((ph - lh * 1.6) / lh));
     const sorted = procs.slice().sort((a, b) => (b.gpu ?? -1) - (a.gpu ?? -1) || (b.vram ?? -1) - (a.vram ?? -1) || a.pid - b.pid);
@@ -728,8 +728,10 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         text(fitW(`${cores.length || (d && d.cores) || '?'} THREADS${avg ? ` · AVG ${(avg / 1000).toFixed(2)} GHz` : ''}`, 12, tw0), rx0, by0 + 34, 12, SILK, 'right');
         if (d && d.load)
             text(fitW(`LOAD ${d.load.map((x) => x.toFixed(2)).join(' ')}`, 12, tw0), rx0, by0 + 56, 12, SILK_D, 'right');
-        if (d && d.platform !== 'linux')
+        if (d && d.platform !== 'linux' && !d.net && !d.disk)
             text(`${d.platform}: CPU + memory only`, cp.x + cp.w / 2, cp.y + cp.h + 2, 12, SILK_D, 'center');
+        else if (d && d.platform === 'win32')
+            text('win32 · no CPU temperature / load average (need admin)', cp.x + cp.w / 2, cp.y + cp.h + 2, 12, SILK_D, 'center');
     }
     // RAM card: zoomed out, the memory sticks filling with memory used; close up (and in the full
     // view) one labelled row per category, the swap devices, the real memory slots and the top RAM list
@@ -1153,7 +1155,7 @@ function drawRamCard(c, L, d, t, P, text, fit, R, drawn = (u) => u) {
         text(fit(sw.name + (z && z.algo ? ` · ${z.algo}` : sw.kind === 'file' ? ' · file' : ''), 11, w0 * 0.5), x0, y + 6, 11, SILK, 'left', 800);
         text(`${fmtBytes(sw.used)} / ${fmtBytes(sw.size)}  ${sw.size ? Math.round((sw.used / sw.size) * 100) : 0}%`, x0 + w0, y + 6, 11, HI, 'right');
         chipBar(R, x0, y + 12, w0, 8, sw.size ? sw.used / sw.size : 0, SWAP_COL);
-        const note = z ? `holds ${fmtBytes(z.orig)} in ${fmtBytes(z.mem)} of RAM${z.compr > 0 ? ` (${(z.orig / z.compr).toFixed(1)}× packed)` : ''}` : `${sw.kind} · priority ${sw.prio}`;
+        const note = z ? `holds ${fmtBytes(z.orig)} in ${fmtBytes(z.mem)} of RAM${z.compr > 0 ? ` (${(z.orig / z.compr).toFixed(1)}× packed)` : ''}` : sw.kind === 'file' && d && d.platform === 'win32' ? 'Windows page file' : `${sw.kind} · priority ${sw.prio}`;
         text(fit(note, 10, w0), x0, y + 28, 10, SILK_D);
         y += RR.swap;
     }
@@ -1464,7 +1466,7 @@ function drawProcs(ctx, x, y, w, h, d, info) {
     frame(ctx, x, y, w, h, '⁵proc', COL.proc, d.nproc ? `${d.nproc} processes · by cpu` : '');
     if (!(d.procs || []).length) {
         c.fillStyle = DIM;
-        c.fillText(d.platform === 'linux' ? 'no processes' : 'process list: Linux only', x + cw, y + lh * 1.1);
+        c.fillText(d.platform === 'linux' ? 'no processes' : d.platform === 'win32' ? 'starting the Windows sampler…' : 'process list: Linux only', x + cw, y + lh * 1.1);
         return;
     }
     const ccols = Math.floor(w / cw) - 2;
