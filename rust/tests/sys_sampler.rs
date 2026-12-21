@@ -206,6 +206,7 @@ fn sampler_degrades_on_other_platforms() {
     );
 }
 
+#[cfg(unix)] // /proc/<pid>/fd symlinks
 #[test]
 fn sampler_nvtop_fdinfo_throttled() {
     let root = Tmp::new("g");

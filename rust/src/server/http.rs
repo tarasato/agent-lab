@@ -627,7 +627,7 @@ mod tests {
             StaticTarget::File(root.join("public").join("etc").join("passwd"))
         );
         let StaticTarget::File(f) = resolve_static(root, "/index.html/") else { panic!() };
-        assert!(f.to_string_lossy().ends_with("index.html/"));
+        assert!(f.to_string_lossy().ends_with(&format!("index.html{}", std::path::MAIN_SEPARATOR)));
         #[cfg(windows)]
         assert_eq!(resolve_static(root, "/C:/x"), StaticTarget::Forbidden);
     }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createRepoResolver, toolPaths, leadingCd, readHead, HEAD_RESTAT_MS, MISS_TTL_MS } from '../lib/repos.mjs';
 import { sanitizeEvent, normalizeHook } from '../lib/mapping.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
@@ -230,7 +231,7 @@ test('hook script sends ≤3 absolute paths in the POST body, not in the events'
   const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { got = JSON.parse(b); res.writeHead(204); res.end(); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const port = srv.address().port;
-  const hook = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../hooks/agent-lab-hook.mjs');
+  const hook = fileURLToPath(new URL('../hooks/agent-lab-hook.mjs', import.meta.url));
   await new Promise((resolve) => {
     const p = spawn(process.execPath, [hook], { env: { ...process.env, AGENT_LAB_PORT: String(port) } });
     p.on('exit', resolve);
