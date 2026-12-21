@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ultracodeOn, permissionMode, workflowSize, sessionModes, ULTRA_MARK } from '../lib/sessmode.mjs';
+import { ultracodeOn, permissionMode, workflowSize, sessionModes, claudeStartMs, ULTRA_MARK } from '../lib/sessmode.mjs';
 import { statuslineFields } from '../lib/mapping.mjs';
 import { statusLines, sessionMode, permColor } from '../lib/statusline.mjs';
 import { ambience } from '../lib/ambience.mjs';
@@ -37,6 +37,40 @@ test('sessmode: the last /effort notice decides ultracode; quoted text does not 
   fs.writeFileSync(t, ON); // shrunk (rewritten): rescan from the start
   assert.equal(ultracodeOn(t, cache), true);
   assert.equal(ultracodeOn(path.join(d, 'missing.jsonl'), cache), false);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('sessmode: "this session only" - an on notice older than the running claude process is stale', () => {
+  const d = tmp();
+  const t = path.join(d, 's.jsonl'), cache = path.join(d, 'm.json');
+  const at = (iso) => ON.replace('"permissionMode"', `"timestamp":"${iso}","permissionMode"`);
+  const started = Date.parse('2026-12-21T15:07:33Z');
+  fs.writeFileSync(t, at('2026-12-18T10:00:00.000Z'));
+  assert.equal(ultracodeOn(t, cache, { since: started }), false, 'turned on before claude restarted');
+  assert.equal(ultracodeOn(t, cache, { since: started }), false, 'cached answer agrees');
+  assert.equal(ultracodeOn(t, cache, { since: null }), true, 'start time unknown: the notice counts');
+  fs.appendFileSync(t, at('2026-12-21T15:20:00.000Z'));
+  assert.equal(ultracodeOn(t, cache, { since: started }), true, 'turned on again in this process');
+  fs.writeFileSync(cache, JSON.stringify({ [t]: { pos: fs.statSync(t).size, ultra: true } }));
+  assert.equal(ultracodeOn(t, cache, { since: Date.parse('2026-12-22T00:00:00Z') }), false, 'old cache without ts: rescanned once');
+  fs.writeFileSync(cache, JSON.stringify({ [t]: { pos: 10, ultra: true } }));
+  assert.equal(ultracodeOn(t, cache, { since: Date.parse('2026-12-22T00:00:00Z') }), false, 'old cache without ts, file grown since: still rescanned from the start');
+  assert.ok(Number.isFinite(JSON.parse(fs.readFileSync(cache, 'utf8'))[t].at));
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('sessmode: claudeStartMs walks up /proc to the claude process', () => {
+  const d = tmp();
+  const w = (rel, txt) => { fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true }); fs.writeFileSync(path.join(d, rel), txt); };
+  w('stat', 'cpu 1 2 3\nbtime 1000\n');
+  // pid 30 = sh (parent 20) · 20 = claude (parent 10) · starttime field 22 = 500 ticks → 1005 s
+  const stat = (pid, comm, ppid, start) => `${pid} (${comm}) S ${ppid} ${Array(17).fill(0).join(' ')} ${start} 0 0`;
+  w('30/stat', stat(30, 'sh', 20, 900)); w('30/cmdline', '/bin/sh\0-c\0x\0');
+  w('20/stat', stat(20, 'claude', 10, 500)); w('20/cmdline', 'claude\0--resume\0');
+  w('10/stat', stat(10, 'bash', 1, 100)); w('10/cmdline', '/usr/bin/bash\0');
+  assert.equal(claudeStartMs(30, d), 1005000);
+  assert.equal(claudeStartMs(10, d), null, 'no claude above: unknown');
+  assert.equal(claudeStartMs(30, path.join(d, 'missing')), null);
   fs.rmSync(d, { recursive: true, force: true });
 });
 
