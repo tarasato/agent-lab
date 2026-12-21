@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+
+/** fs.symlinkSync, skipped where symlinks need rights this user lacks (Windows without Developer Mode). */
+const symlink = (target, at) => { try { fs.symlinkSync(target, at); } catch (e) { if (e.code !== 'EPERM') throw e; } };
 import { readThoughts, agentTranscript, recordEntries, clean, RESPONSE_MAX, TEXT_MAX } from '../lib/thoughts.mjs';
 import { createLabServer } from '../server.mjs';
 
@@ -205,7 +208,7 @@ test('agentTranscript: main, plain and workflow sub-agents, and nothing outside 
   const plain = write(path.join(pd, 'sid1', 'subagents', 'agent-a1.jsonl'), numbered(1));
   const wf = write(path.join(pd, 'sid1', 'subagents', 'workflows', 'wf_r1', 'agent-w1.jsonl'), numbered(1));
   const outside = write(path.join(tmpRoot(), 'x.jsonl'), numbered(1));
-  fs.symlinkSync(outside, path.join(pd, 'sid1', 'subagents', 'agent-evil.jsonl'));
+  symlink(outside, path.join(pd, 'sid1', 'subagents', 'agent-evil.jsonl'));
   const o = { root };
   assert.equal(agentTranscript(pd, 'sid1', 'main', o), main);
   assert.equal(agentTranscript(pd, 'sid1', 'main', { root, main }), main);
@@ -233,7 +236,7 @@ function setup(extra = {}) {
   const pd = path.join(root, 'proj');
   const main = write(path.join(pd, 'sid1.jsonl'), [user(1, 'hello'), asst(2, [{ type: 'text', text: 'hi from main' }])]);
   write(path.join(pd, 'sid1', 'subagents', 'agent-a1.jsonl'), [user(1, 'sub prompt'), asst(2, [{ type: 'text', text: 'sub says' }])]);
-  fs.symlinkSync(write(path.join(tmpRoot(), 'leak.jsonl'), [asst(1, [{ type: 'text', text: 'leaked' }])]), path.join(pd, 'sid1', 'subagents', 'agent-evil.jsonl'));
+  symlink(write(path.join(tmpRoot(), 'leak.jsonl'), [asst(1, [{ type: 'text', text: 'leaked' }])]), path.join(pd, 'sid1', 'subagents', 'agent-evil.jsonl'));
   const lab = createLabServer({ port: 0, lan: false, demo: true, tail: false, projectsRoot: root, sysmon: false, ...extra });
   lab.transcripts.set('sid1', main);
   return lab;

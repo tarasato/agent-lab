@@ -47,7 +47,15 @@ impl Drop for TempDir {
 /// Set the mtime of `p` to `ms` (Unix ms).
 pub fn set_mtime(p: &Path, ms: f64) {
     let t = UNIX_EPOCH + Duration::from_micros((ms * 1000.0) as u64);
-    let f = File::options().read(true).open(p).unwrap();
+    // Windows needs write access to change times; directories only open read-only (unix)
+    let mut o = File::options();
+    o.write(true);
+    #[cfg(windows)]
+    if p.is_dir() {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS: a directory handle
+    }
+    let f = o.open(p).or_else(|_| File::options().read(true).open(p)).unwrap();
     f.set_times(FileTimes::new().set_modified(t).set_accessed(t)).unwrap();
 }
 

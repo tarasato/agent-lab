@@ -516,15 +516,22 @@ mod tests {
 
     #[test]
     fn posix_path_helpers() {
-        assert_eq!(normalize_abs("/a//b/./c/../d/"), "/a/b/d");
-        assert_eq!(normalize_abs("/.."), "/");
-        assert_eq!(resolve("/r/x", "../.git/modules/x"), "/r/.git/modules/x");
-        assert_eq!(resolve("/r/x", "/abs/g"), "/abs/g");
-        assert_eq!(dirname("/a/b"), "/a");
-        assert_eq!(dirname("/a"), "/");
-        assert_eq!(dirname("/"), "/");
-        assert_eq!(basename("/a/b"), "b");
-        assert_eq!(basename("/"), "");
+        // the posix variants (the platform ones follow this machine, like Node's path)
+        assert_eq!(normalize_f("/a//b/./c/../d/", false), "/a/b/d");
+        assert_eq!(normalize_f("/..", false), "/");
+        assert_eq!(resolve_f("/r/x", "../.git/modules/x", false), "/r/.git/modules/x");
+        assert_eq!(resolve_f("/r/x", "/abs/g", false), "/abs/g");
+        assert_eq!(dirname_f("/a/b", false), "/a");
+        assert_eq!(dirname_f("/a", false), "/");
+        assert_eq!(dirname_f("/", false), "/");
+        assert_eq!(basename_f("/a/b", false), "b");
+        assert_eq!(basename_f("/", false), "");
+        if !WIN {
+            assert_eq!(normalize_abs("/a//b/./c/../d/"), "/a/b/d");
+            assert_eq!(resolve("/r/x", "/abs/g"), "/abs/g");
+            assert_eq!(dirname("/a/b"), "/a");
+            assert_eq!(basename("/a/b"), "b");
+        }
     }
 
     #[test]

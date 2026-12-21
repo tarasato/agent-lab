@@ -307,7 +307,13 @@ test('sampler on fixture /proc + /sys: CPU %, link to the agent, GPU, no command
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('sampler nvtop: hwmon, pci.ids name and the per-process list from fdinfo (throttled to 2 s)', () => {
+/** Can this user create symlinks? (Windows: only with Developer Mode or admin rights) */
+const CAN_SYMLINK = (() => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-ln-'));
+  try { fs.symlinkSync('/dev/null', path.join(d, 'x')); return true; } catch { return false; } finally { fs.rmSync(d, { recursive: true, force: true }); }
+})();
+
+test('sampler nvtop: hwmon, pci.ids name and the per-process list from fdinfo (throttled to 2 s)', { skip: !CAN_SYMLINK && 'fd symlinks need Developer Mode on Windows' }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-gpu-'));
   const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
   const base = [{ pid: 300, ppid: 1, comm: 'chromium', ticks: 0, start: 5 }, { pid: 301, ppid: 1, comm: 'bash', ticks: 0, start: 6 }];

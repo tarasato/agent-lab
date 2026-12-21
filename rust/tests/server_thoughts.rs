@@ -56,7 +56,10 @@ fn files() -> Setup {
     );
     let leak = write(&outside.path().join("leak.jsonl"), &[asst(1, json!([{ "type": "text", "text": "leaked" }]))]);
     #[cfg(unix)]
+    #[cfg(unix)]
     std::os::unix::fs::symlink(leak, pd.join("sid1/subagents/agent-evil.jsonl")).unwrap();
+    #[cfg(not(unix))]
+    let _ = leak; // symlinks need Developer Mode on Windows
     #[cfg(not(unix))]
     let _ = leak;
     Setup { root, _outside: outside, main }

@@ -432,7 +432,10 @@ fn agent_transcript_main_plain_workflow_and_nothing_outside_the_root() {
     let plain_f = write(&pd.join("sid1/subagents/agent-a1.jsonl"), &numbered(1));
     let wf = write(&pd.join("sid1/subagents/workflows/wf_r1/agent-w1.jsonl"), &numbered(1));
     let outside = write(&other.path().join("x.jsonl"), &numbered(1));
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, pd.join("sid1/subagents/agent-evil.jsonl")).unwrap();
+    #[cfg(not(unix))]
+    let _ = &outside; // symlinks need Developer Mode on Windows: the escape case is checked on unix
     let o = TranscriptOpts { root: root.clone(), main: None };
     assert_eq!(agent_transcript(&pd, "sid1", "main", &o), Some(main.clone()));
     assert_eq!(
