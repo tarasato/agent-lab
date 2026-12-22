@@ -69,6 +69,7 @@ pub fn sync(
         let Some(tp) = transcripts.get(&ses.id) else { continue };
         let first = !synced.contains(&ses.id);
         synced.insert(ses.id.clone());
+        let mut announced = IndexSet::new();
         for rec in session_agents(&dirname(tp), &ses.id, journals, idle_ms, now, first) {
             match ses.agents.get(&rec.aid) {
                 None => {
@@ -77,8 +78,22 @@ pub fn sync(
                     }
                 }
                 Some(a) => {
-                    if a.status != "done" && rec.done {
-                        out.push(agent_stop(now, &ses.id, &rec.aid));
+                    if rec.done
+                        && (a.status != "done"
+                            || (rec.failed && a.extra.get("outcome").and_then(Value::as_str) != Some("failed")))
+                    {
+                        let mut e = agent_stop(a.ended_at.map_or(now, |t| t.0), &ses.id, &rec.aid);
+                        if rec.failed {
+                            e["ok"] = false.into();
+                        }
+                        out.push(e);
+                    }
+                    if !a.batch.is_empty() && !rec.run_state.is_empty() && announced.insert(&a.batch) {
+                        let prev =
+                            ses.workflow.iter().rev().find(|v| v["batch"] == a.batch && v["runState"].is_string());
+                        if !prev.is_some_and(|v| v["runState"] == rec.run_state) {
+                            out.push(serde_json::json!({"ts": num_value(now), "sid": ses.id, "aid":"main", "type":"workflow", "batch":a.batch, "runState":rec.run_state}));
+                        }
                     }
                 }
             }

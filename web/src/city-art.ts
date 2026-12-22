@@ -618,6 +618,11 @@ export function drawBuildingFx(b: Building, t: number, info: BuildingFxInfo, fx:
 /** House windows: lit while the resident works, dark with a green check when done. */
 export function drawHouseFx(hs: Point, t: number, mode: string) {
   const { x, y } = hs;
+  if (mode === 'failed') {
+    r(x + 6, y + 5, 9, 9, '#351025');
+    for (let i = 0; i < 5; i++) { px(x + 8 + i, y + 7 + i, CPAL.red); px(x + 12 - i, y + 7 + i, CPAL.red); }
+    return;
+  }
   if (mode === 'done') {
     r(x + 6, y + 5, 8, 7, '#0e2a18'); px(x + 8, y + 9, CPAL.lime); px(x + 9, y + 10, CPAL.lime); px(x + 10, y + 9, CPAL.lime); px(x + 11, y + 8, CPAL.lime); px(x + 12, y + 7, CPAL.lime);
     return;

@@ -283,7 +283,7 @@ export function normalizeHook(p: Json | null | undefined, opts: { now?: number; 
       if (meta && meta.toolUseId && !e.parentToolUseId) e.parentToolUseId = short(meta.toolUseId, 80);
       // workflow sub-agents: script-authored phase name + run folder (never message text)
       if (!e.phase && meta && meta.phase) e.phase = short(meta.phase, 24);
-      if (!e.batch && meta && meta.phase && meta.batch) e.batch = short(meta.batch, 24);
+      if (!e.batch && meta && meta.batch) e.batch = short(meta.batch, 24);
     }
   }
   return evs;
@@ -334,7 +334,7 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
       const id = String(p.agent_id || 'agent');
       let label: string | undefined; let phase: string | undefined; let batch: string | undefined; let agentType = p.agent_type ? String(p.agent_type) : undefined;
       if (readMeta) {
-        try { const m = readMeta(id, p); if (m) { label = m.description; agentType = agentType || m.agentType; if (m.phase) { phase = m.phase; batch = m.batch; } } } catch { /* ignore */ }
+        try { const m = readMeta(id, p); if (m) { label = m.description; agentType = agentType || m.agentType; phase = m.phase; batch = m.batch; } } catch { /* ignore */ }
       }
       return [{ ...base, aid: id, type: 'agent_start', label: label ? short(label, 40) : undefined, agentType: agentType ? short(agentType, 30) : undefined, phase: phase ? short(phase, 24) : undefined, batch: batch ? short(batch, 24) : undefined }];
     }
@@ -353,7 +353,7 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
   }
 }
 
-const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg', 'session_gone']);
+const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg', 'session_gone', 'workflow']);
 const XMSG_KINDS = ['send', 'handback', 'xsession'];
 const AGENT_KIND = /^[a-z][a-z0-9_-]{0,23}$/;
 const SAFE_KEY = /^[\w-]{1,64}$/;
@@ -422,6 +422,7 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
   if (ev.agentType) out.agentType = short(ev.agentType, 30);
   if (ev.phase) out.phase = short(ev.phase, 24);
   if (ev.batch) out.batch = short(ev.batch, 24);
+  if (ev.type === 'workflow' && ['running', 'done', 'failed', 'stopped'].includes(ev.runState)) out.runState = ev.runState;
   if (ev.cwd) out.cwd = short(ev.cwd, 40);
   if (typeof ev.ok === 'boolean') out.ok = ev.ok;
   if (ev.silent === true) out.silent = true;

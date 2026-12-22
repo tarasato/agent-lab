@@ -58,6 +58,21 @@ impl Lab {
 }
 
 #[test]
+fn workflow_results_and_final_state_are_safe_and_idempotent() {
+    let f = fixture(&[("a", "", "job", Running)]);
+    let mut lab = Lab::new();
+    lab.backfill(&f.root, None);
+    assert_eq!(lab.agent(&f.sid, "a").batch, f.run);
+    append(&f.journal(), &(l(json!({"type":"result", "agentId":"a", "ok":false, "result":"private"})) + "\n"));
+    f.end_run("cancelled");
+    let evs = lab.sync();
+    assert!(!l(json!(evs)).contains("private"));
+    assert_eq!(lab.agent(&f.sid, "a").extra["outcome"], "failed");
+    assert_eq!(lab.state.sessions.get(&f.sid).unwrap().workflow[0]["runState"], "stopped");
+    assert!(lab.sync().is_empty());
+}
+
+#[test]
 fn backfill_rebuilds_head_and_running_workflow_agents() {
     let f = fixture(&[("b1", "Build", "build", Result), ("v1", "Verify", "final-verify", Running)]);
     let mut lab = Lab::new();

@@ -18,6 +18,7 @@ pub const SHARED: &[&str] = &[
     "/lib/statusline.mjs",
     "/lib/layout.mjs",
     "/lib/groups.mjs",
+    "/lib/runs.mjs",
     "/lib/live.mjs",
     "/lib/ambience.mjs",
     "/lib/sysparse.mjs",

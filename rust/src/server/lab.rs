@@ -918,9 +918,22 @@ impl Lab {
 
     /// `sync(now)`: returns the number of events published.
     pub fn sync_at(&mut self, now: f64) -> usize {
+        // Tail sessions have no hook transcript entry. Include their workflow journals
+        // for terminal status and late failures, leaving plain discovery to the tailer.
+        let mut files = self.transcripts.clone();
+        if self.tail_project.is_some() {
+            for sid in self.state.sessions.keys() {
+                if !files.contains_key(sid) {
+                    if let Some(file) = self.country_file(sid) {
+                        files.insert(sid.to_string(), file);
+                        self.synced.insert(sid.to_string());
+                    }
+                }
+            }
+        }
         let out = crate::sources::sync(
             &self.state,
-            &self.transcripts,
+            &files,
             &mut self.synced,
             &mut self.journals,
             self.opts.agent_idle_ms,

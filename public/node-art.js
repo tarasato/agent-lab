@@ -1,6 +1,7 @@
 import { bezierAt } from '/lib/world.mjs';
 import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
+import { colors, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, TRAVEL } from './node.js';
 const palettes = [
@@ -81,7 +82,7 @@ export function buildNodeStatic(city, board) {
     let seed = city.seed;
     const rnd = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
     const [base, mask, edge] = palettes[seed % palettes.length];
-    const H = city.h;
+    const H = board.baseHeight;
     // Stepped chamfers, edge plating and the dark laminated edge underneath.
     g.beginPath();
     for (let y = 28; y < H - 28; y += 4) {
@@ -203,7 +204,88 @@ export function buildNodeStatic(city, board) {
         fill(g, -24 + i * 10, -14, 4, 28, '#bbcdda');
     }
     g.restore();
+    for (const e of board.expansions) {
+        const { x, y, w, h } = e.box;
+        bevel(g, x - 4, y - 3, w + 8, h + 11, ink, 13);
+        bevel(g, x, y, w, h, edge, 11);
+        bevel(g, x + 4, y + 4, w - 8, h - 8, '#102237', 9);
+        bevel(g, x + 8, y + 7, w - 16, 39, '#203854', 6);
+        for (const i of [x + 24, x + w - 24])
+            via(g, i, y + 26, gold);
+        for (const p of e.blocks) {
+            copper(g, p.input);
+            for (const c of p.chips) {
+                line(g, c.path, '#60879d', 2);
+                const r = c.box;
+                bevel(g, r.x - 2, r.y - 1, r.w + 4, r.h + 4, '#658097', 4);
+                bevel(g, r.x, r.y, r.w, r.h, ink, 4);
+                for (let j = 5; j < r.w; j += 10)
+                    for (const d of [-4, r.h])
+                        fill(g, r.x + j, r.y + d, 4, 4, gold);
+            }
+        }
+        for (let j = 0; j < 5; j++)
+            fill(g, x - 8, y + 48 + 5 * j, 16, 3, gold);
+    }
     return cv;
+}
+/** Live layer for a run. Wires, sockets and solder mask stay on the cached board. */
+export function drawExpansions(g, b, t, now, still, asleep, zoom) {
+    const text = (s, x, y, max, size, color) => {
+        g.font = 'bold ' + size + 'px "Leelawadee UI", "Segoe UI", sans-serif';
+        g.fillStyle = color;
+        g.fillText(s, x, y, max);
+    };
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const e of b.expansions) {
+        const r = e.run, mid = centre(e.title);
+        g.save();
+        if (r.end !== null || asleep) {
+            fill(g, e.box.x, e.box.y, e.box.w, e.box.h, '#050d1e55');
+            g.globalAlpha = 0.76;
+        }
+        const active = !asleep && r.end === null;
+        const flow = (now / 2600) % 1;
+        for (const p of e.blocks) {
+            if (active && p.phase.working)
+                pulse(g, p.input, colors.working, flow, still);
+        }
+        text([runTitle(r, t), t[r.state], elapsed(r, now), r.count + ' ' + t.agents, progress(r, t)].join('   ·   '), mid.x, mid.y, e.title.w - 58, 23, colors[r.state]);
+        for (const [i, p] of e.blocks.entries()) {
+            const a = p.phase, { x, y, w, h } = p.box, cx = x + w / 2, color = colors[a.state];
+            if (a.state !== 'coming')
+                bevel(g, x, y, w, h, '#061423', 5);
+            g.strokeStyle = color;
+            g.lineWidth = 2;
+            g.strokeRect(x, y, w, h);
+            text(String(i + 1).padStart(2, '0') + '   ' + (a.name || t.other), cx, y + 16, w - 16, 22, color);
+            text(a.state === 'coming' ? t.coming : a.count + ' ' + t.agents + ' · ' + elapsed(a, now), cx, y + 39, w - 12, 17, white);
+            if (a.state !== 'coming')
+                text(progress(a, t), cx, y + 60, w - 10, 16, a.failed ? colors.failed : color);
+            for (const [j, c] of p.chips.entries()) {
+                const worker = c.worker, pos = centre(c.box), signal = colors[worker.state];
+                if (active && worker.state === 'working') {
+                    line(g, c.path, '#53edff80', 2);
+                    if (!still)
+                        light(g, along(c.path, (flow + j * 0.17) % 1), signal, 3);
+                }
+                fill(g, c.box.x + 3, c.box.y + 2, 5, 22, signal);
+                const label = zoom < 0.7 ? String(j + 1) : worker.label.length > 6 ? worker.label.slice(0, 5) + '…' : worker.label;
+                text(worker.state === 'failed' ? '× ' + label : label, pos.x + 3, pos.y, 40, 16, signal);
+                if (worker.state === 'failed') {
+                    g.strokeStyle = signal;
+                    g.strokeRect(c.box.x, c.box.y, 54, 26);
+                }
+                const next = e.blocks[i + 1];
+                if (!still && !asleep && next && worker.end !== null && now >= worker.end && now - worker.end < 1800) {
+                    const path = [...c.path].reverse().concat([{ x: x - 11, y: y - 13 }, ...next.input.slice(-2)]);
+                    light(g, along(path, (now - worker.end) / 1800), signal, 5);
+                }
+            }
+        }
+        g.restore();
+    }
 }
 export function light(g, p, color, r = 5) {
     fill(g, p.x - r * 2, p.y - r * 2, r * 4, r * 4, color + '3a');

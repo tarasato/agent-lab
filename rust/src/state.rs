@@ -93,6 +93,12 @@ pub struct Agent {
     pub extra: IndexMap<String, Value>,
 }
 
+impl Agent {
+    fn is_workflow(&self) -> bool {
+        !self.batch.is_empty() || !self.phase.is_empty() || self.agent_type == "workflow-subagent"
+    }
+}
+
 /// `s.status = {model, branch, add, del}` (+ `perm` once a permission mode was seen).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionStatus {
@@ -137,6 +143,10 @@ pub struct Session {
     /// set by a `country` event (appended last, like JS)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub country: Option<Country>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired: Vec<Value>,
 }
 
 /// Feed entry: `{n, ts, sid, aid, label, type, station, summary, tool, ok?}` (ok omitted when undefined).
@@ -337,6 +347,8 @@ fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
                 home_repo: String::new(),
                 agent: None,
                 country: None,
+                workflow: Vec::new(),
+                retired: Vec::new(),
             },
         );
     }
@@ -446,6 +458,21 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         return;
     }
     let s = session(state, sid, ts);
+    if ev.kind == "workflow" {
+        if let Some(batch) = ev.batch.as_deref().filter(|b| !b.is_empty()) {
+            let mut row = obj(&[("ts", jnum(ts)), ("batch", batch.into())]);
+            for (k, v) in [("label", &ev.label), ("phase", &ev.phase), ("runState", &ev.run_state)] {
+                if let Some(x) = v {
+                    row[k] = x.clone().into();
+                }
+            }
+            s.workflow.push(row);
+            if s.workflow.len() > 256 {
+                s.workflow.remove(0);
+            }
+        }
+        return;
+    }
     // Opening a session and receiving metadata are not work. Backfill may have only usage.
     s.has_activity |=
         matches!(ev.kind.as_str(), "prompt" | "think" | "tool_start" | "tool_end" | "wait" | "agent_start" | "compact")
@@ -693,6 +720,12 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
             }
         }
         "agent_start" => {
+            if a.ended_at.is_some() && a.is_workflow() {
+                a.started_at = JsNum(ts);
+                a.result = None;
+                a.waiting = false;
+                a.extra.shift_remove("outcome");
+            }
             a.status = "working".into();
             a.ended_at = None;
             if let Some(l) = ev.label.as_deref().filter(|l| !l.is_empty()) {
@@ -717,6 +750,15 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
             set_activity(&mut a, "console", Some(""), "", ts);
         }
         "agent_stop" => {
+            if a.is_workflow() {
+                if ev.ok == Some(false) {
+                    set_extra(&mut a, "outcome", "failed".into());
+                } else if ev.silent == Some(true) && a.status != "done" {
+                    set_extra(&mut a, "outcome", "stopped".into());
+                } else if ev.ok == Some(true) {
+                    a.extra.shift_remove("outcome");
+                }
+            }
             a.status = "done".into();
             a.waiting = false;
             a.ended_at = Some(JsNum(ts));
@@ -740,6 +782,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                 if o.id != "main" && o.status != "done" {
                     o.status = "done".into();
                     o.ended_at = Some(JsNum(ts));
+                    if o.is_workflow() {
+                        set_extra(o, "outcome", "stopped".into());
+                    }
                 }
             }
             if let Some(cur) = s.agents.get(&a.id) {
@@ -783,14 +828,44 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     }
 }
 
-/// `prune(s, ts)`: drop done agents older than DONE_KEEP_MS, then evict finished agents first, oldest first.
+/// Preserve only the timeline fields of a completed workflow job leaving the roster.
+fn retire(s: &mut Session, id: &str) {
+    let Some(a) = s.agents.remove(id) else { return };
+    if a.status != "done" || !a.is_workflow() {
+        return;
+    }
+    let mut row = serde_json::json!({"id":a.id,"batch":a.batch,"phase":a.phase,"label":a.label,
+        "startedAt":a.started_at,"endedAt":a.ended_at});
+    if let Some(v) = a.extra.get("outcome") {
+        row["outcome"] = v.clone();
+    }
+    let parent = a
+        .extra
+        .get("parentToolUseId")
+        .and_then(Value::as_str)
+        .and_then(|k| s.spawns.get(k))
+        .and_then(|p| p.get("parent"));
+    if let Some(v) = a.extra.get("parentId").or(parent) {
+        row["parentId"] = v.clone();
+    }
+    s.retired.push(row);
+    if s.retired.len() > AGENTS_MAX * 10 {
+        s.retired.remove(0);
+    }
+}
+
 pub fn prune(s: &mut Session, ts: f64) {
-    s.agents.retain(|k, a| {
-        k == "main"
-            || !(a.status == "done"
-                && a.ended_at.is_some_and(|e| e.0 != 0.0 && !e.0.is_nan())
-                && ts - a.ended_at.unwrap().0 > DONE_KEEP_MS)
-    });
+    let expired: Vec<_> = s
+        .agents
+        .values()
+        .filter(|a| {
+            a.id != "main" && a.status == "done" && a.ended_at.is_some_and(|e| e.0 != 0.0 && ts - e.0 > DONE_KEEP_MS)
+        })
+        .map(|a| a.id.clone())
+        .collect();
+    for id in expired {
+        retire(s, &id);
+    }
     let mut left: Vec<_> =
         s.agents.values().filter(|a| a.id != "main").map(|a| (a.status != "done", a.last_at.0, a.id.clone())).collect();
     if left.len() <= AGENTS_MAX {
@@ -800,7 +875,7 @@ pub fn prune(s: &mut Session, ts: f64) {
     left.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
     let drop = left.len() - AGENTS_MAX;
     for (_, _, id) in left.into_iter().take(drop) {
-        s.agents.remove(&id);
+        retire(s, &id);
     }
 }
 

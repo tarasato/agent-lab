@@ -2,6 +2,7 @@
 // Agent calls. Pure ES module (browser + tests). Only script-authored phase names and agent
 // types are used as labels, never message text.
 
+import { isWorkflow } from './runs.mjs';
 import type { Agent, Session } from './types.mjs';
 
 export const PHASE_COLORS = ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247', '#9b7bff']; // cyan, magenta, lime, amber, violet
@@ -22,7 +23,7 @@ export interface AgentGroup { key: string; label: string; color: string; members
  * - other researchers: spawns less than batchGapMs apart form a cluster; clusters of 3+ become a
  *   group labelled with their shared agentType ('' = mixed types: grouped, but no sign)
  */
-export function groupAgents(session: Pick<Session, 'agents'> | null | undefined, { batchGapMs = 3000, minCluster = 3 }: { batchGapMs?: number; minCluster?: number } = {}): AgentGroup[] {
+export function groupAgents(session: Pick<Session, 'agents'> | null | undefined, { batchGapMs = 3000, minCluster = 3, other = '' }: { batchGapMs?: number; minCluster?: number; other?: string } = {}): AgentGroup[] {
   const list = Object.values<Agent>((session && session.agents) || {}).filter((a) => a.id !== 'main' && a.kind !== 'head')
     .sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
   const out: (AgentGroup & { at: number })[] = [];
@@ -37,10 +38,10 @@ export function groupAgents(session: Pick<Session, 'agents'> | null | undefined,
     cluster = [];
   };
   for (const a of list) {
-    if (a.phase) {
+    if (isWorkflow(a)) {
       const key = (a.batch || '') + '/' + a.phase;
       let g = byKey.get(key);
-      if (!g) { g = { key, label: a.phase, color: groupColor(a.phase), members: [], at: a.startedAt }; byKey.set(key, g); out.push(g); }
+      if (!g) { g = { key, label: a.phase || other, color: groupColor(a.phase), members: [], at: a.startedAt }; byKey.set(key, g); out.push(g); }
       g.members.push(a.id);
       continue;
     }

@@ -1,6 +1,7 @@
 // Shared reducer: the server and the browser apply the same events to the same model.
 // Pure ES module, no Node or DOM imports.
 
+import { isWorkflow } from './runs.mjs';
 import type { Agent, FeedEntry, LabEvent, LabState, Link, LinkEnd, LinkKind, RepoRow, Session, Snapshot } from './types.mjs';
 
 export const FEED_MAX = 300;
@@ -78,17 +79,29 @@ function agent(s: Session, aid: string, ts: number): Agent {
   return a;
 }
 
+// Keep the small timeline record when an agent leaves the live roster.
+function retire(s: Session, a: Agent): void {
+  if (a.status === 'done' && isWorkflow(a)) {
+    const { id, batch, phase, label, startedAt, endedAt, outcome } = a;
+    const parentId = a.parentId || (a.parentToolUseId ? s.spawns[a.parentToolUseId]?.parent : undefined);
+    const rows = s.retired ||= [];
+    rows.push({ id, batch, phase, label, startedAt, endedAt, outcome, parentId });
+    if (rows.length > AGENTS_MAX * 10) rows.shift();
+  }
+  delete s.agents[a.id];
+}
+
 function prune(s: Session, ts: number): void {
   const ids = Object.keys(s.agents).filter((k) => k !== 'main');
   for (const k of ids) {
     const a = s.agents[k];
-    if (a.status === 'done' && a.endedAt && ts - a.endedAt > DONE_KEEP_MS) delete s.agents[k];
+    if (a.status === 'done' && a.endedAt && ts - a.endedAt > DONE_KEEP_MS) retire(s, a);
   }
   // A burst of short tasks must not evict an older agent that is still working.
   const left = Object.values(s.agents).filter((a) => a.id !== 'main');
   if (left.length <= AGENTS_MAX) return;
   left.sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || a.lastAt - b.lastAt);
-  while (left.length > AGENTS_MAX) delete s.agents[left.shift()!.id];
+  while (left.length > AGENTS_MAX) retire(s, left.shift()!);
 }
 
 /** Keep at most REPOS_MAX repos per session: the oldest `at` goes first (never the home repo). */
@@ -173,6 +186,14 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     return state;
   }
   const s = session(state, ev.sid || 'session', ts);
+  if (ev.type === 'workflow') {
+    state.lastFeed = null;
+    if (!ev.batch) return state;
+    const rows = s.workflow ||= [];
+    rows.push({ ts, batch: ev.batch, label: ev.label, phase: ev.phase, runState: ev.runState });
+    if (rows.length > 256) rows.shift();
+    return state;
+  }
   // SessionStart, folder/status metadata and idle notifications do not earn a country.
   // Backfill can supply only a usage record for a real, already quiet session.
   if (['prompt', 'think', 'tool_start', 'tool_end', 'wait', 'agent_start', 'compact'].includes(ev.type)
@@ -281,6 +302,9 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       setActivity(a, 'waiting', ev.summary || a.summary, ev.tool || a.tool, ts);
       break;
     case 'agent_start':
+      if (a.endedAt !== null && isWorkflow(a)) {
+        a.startedAt = ts; a.result = null; a.waiting = false; delete a.outcome;
+      }
       a.status = 'working'; a.endedAt = null;
       if (ev.label) {
         a.label = ev.label;
@@ -292,6 +316,11 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       setActivity(a, 'console', '', '', ts);
       break;
     case 'agent_stop':
+      if (isWorkflow(a)) {
+        if (ev.ok === false) a.outcome = 'failed';
+        else if (ev.silent && a.status !== 'done') a.outcome = 'stopped';
+        else if (ev.ok === true) delete a.outcome;
+      }
       a.status = 'done'; a.waiting = false; a.endedAt = ts;
       setActivity(a, 'console', '', '', ts);
       break;
@@ -305,7 +334,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     case 'session_end':
       s.ended = true;
       a.status = 'idle'; setActivity(a, 'coffee', '', '', ts);
-      for (const o of Object.values(s.agents)) if (o.id !== 'main' && o.status !== 'done') { o.status = 'done'; o.endedAt = ts; }
+      for (const o of Object.values(s.agents)) if (o.id !== 'main' && o.status !== 'done') { o.status = 'done'; o.endedAt = ts; if (isWorkflow(o)) o.outcome = 'stopped'; }
       break;
     default:
       return state;

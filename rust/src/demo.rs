@@ -133,7 +133,7 @@ const FILES: [&str; 12] = [
     "log.ts",
 ];
 
-/// `swarmScript()`: a workflow fans out to ~30 researchers in phases (Implement, Review, Fix, Verify),
+/// `swarmScript()`: a workflow fans out to 50 researchers in phases (Implement, Review, Fix, Verify),
 /// so the lab grows to bigger tiers and shrinks back afterwards. Deterministic, time-sorted (stable).
 pub fn swarm_script() -> Vec<Step> {
     let mut out: Vec<Step> = Vec::new();
@@ -156,6 +156,29 @@ pub fn swarm_script() -> Vec<Step> {
     add(1.5, "main", "prompt", json!({ "source": "telegram" }));
     tool!(2.5, "main", "Read", "PLAN.md", 2.0);
     tool!(5.0, "main", "TodoWrite", "todo", 1.5);
+    for phase in ["Implement", "Review", "Fix", "Verify"] {
+        add(7.5, "main", "workflow", json!({"batch":"wf_demo1","label":"Release","phase":phase,"runState":"running"}));
+    }
+    add(
+        12.0,
+        "pre",
+        "agent_start",
+        json!({"agentType":"workflow-subagent","label":"cache","phase":"Implement","batch":"wf_warmup"}),
+    );
+    add(18.0, "pre", "agent_stop", json!({}));
+    add(
+        34.0,
+        "audit",
+        "agent_start",
+        json!({"agentType":"workflow-subagent","label":"dependencies","phase":"Review","batch":"wf_audit"}),
+    );
+    add(82.0, "audit", "agent_stop", json!({}));
+    for i in 2..=20 {
+        let aid = format!("v{i}");
+        add(57.0 + i as f64 * 0.15, &aid, "agent_start", meta("Verify", format!("test:{i}")));
+        add(65.0 + i as f64 * 0.5, &aid, "agent_stop", json!({}));
+    }
+    add(75.0, "main", "workflow", json!({"batch":"wf_demo1","runState":"done"}));
     // Implement: 12 agents, 0.25 s apart
     tool!(7.5, "main", "Workflow", "implement-review-fix", 4.0);
     for (i, f) in FILES.into_iter().enumerate() {
@@ -202,7 +225,7 @@ pub fn swarm_script() -> Vec<Step> {
         if j % 3 == 2 {
             add(s0 + 13.0, a, "stop", json!({})); // finished early: coffee
         }
-        add(52.0 + j as f64 * 0.6, a, "agent_stop", json!({}));
+        add(52.0 + j as f64 * 0.6, a, "agent_stop", if j == 1 { json!({"ok":false}) } else { json!({}) });
     }
     // Fix: 6 agents
     tool!(43.5, "main", "Workflow", "fix", 2.0);

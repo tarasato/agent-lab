@@ -269,6 +269,10 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     f('agent', sr.pick(['codex', 'hermes', 'Bad', '', 'x'.repeat(25), 'a_b-9', 5, null]));
     add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
   }
+  for (const runState of ['running', 'done', 'failed', 'stopped', 'private payload']) {
+    const ev = { type: 'workflow', ts: 1, sid: 's', aid: 'main', batch: 'wf_1', phase: 'Review', label: 'Release', runState };
+    add('sanitizeEvent', { ev, now: NOW }, sanitizeEvent(ev));
+  }
   for (const rate of [{ tps: 88.88, at: 5000 }, { tps: 0, at: 5 }, { tps: 12.35, at: 5.5, z: 1 }, 'x', null, { tps: 5 }]) { const ev = { type: 'usage', ts: 1, sid: 's', aid: 'a1', perm: 'plan', rate }; add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev))); }
   for (const ev of [null, 'x', 1, [], { type: 'session', ts: NaN }, { type: 'session', ts: Infinity }]) add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
 
@@ -354,6 +358,18 @@ function applySeq(name, events, now = NOW, every = 1) {
   applySeq('state:wait', run([
     { type: 'wait', summary: 'Permission' }, { type: 'tool_end', ok: true, station: 'flask', ts: 1100 }, { type: 'compact', ts: 1200 },
     { type: 'usage', tokens: { ctx: 5000, outDelta: 10 } }, { type: 'usage', tokens: { ctx: 6000, outDelta: 15 } },
+  ]));
+  applySeq('state:workflows', run([
+    { type: 'workflow', batch: 'wf_A', phase: 'Verify', label: 'Release', runState: 'running' },
+    { type: 'agent_start', aid: 'j', batch: 'wf_A' },
+    { type: 'agent_stop', aid: 'j', ok: false },
+    { type: 'agent_start', aid: 'j', batch: 'wf_A', ts: 2000 },
+    { type: 'agent_stop', aid: 'j', ok: false, ts: 3000 },
+    { type: 'workflow', batch: 'wf_A', runState: 'failed', ts: 3001 },
+    { type: 'agent_start', aid: 'k', batch: 'wf_B', ts: 700000 },
+    { type: 'agent_start', aid: 'm', agentType: 'workflow-subagent', ts: 700001 },
+    { type: 'agent_stop', aid: 'm', ok: false, ts: 700002 },
+    { type: 'session_end', ts: 700100 },
   ]));
   applySeq('state:empty', run([{ type: 'session' }, { type: 'usage', tokens: { ctx: 0 } }, { type: 'stop' }, { type: 'session_end' }]));
   applySeq('state:worked', run([{ type: 'session' }, { type: 'think' }, { type: 'stop' }, { type: 'session_end' }]));

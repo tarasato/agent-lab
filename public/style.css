@@ -19,6 +19,8 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var
 ul { list-style: none; margin: 0 0 14px; padding: 0; }
 .agent { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; background: rgba(255,255,255,.02); }
 .agent.head { border-color: rgba(62,240,255,.4); }
+.agent.failed { border-color: var(--red); }
+.agent.failed .st { color: var(--red); }
 .agent.waiting { border-color: var(--amber); box-shadow: 0 0 10px rgba(255,194,71,.25); }
 .agent.done { opacity: .5; }
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -134,6 +136,29 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 /* city theme: canvas toolbar + info card */
 .city-bar { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 3; }
 .city-bar[hidden] { display: none; }
+.run-panel { width: min(640px, calc(100vw - 16px)); max-width: none; max-height: 86dvh; overflow: auto; overscroll-behavior: contain; color: var(--text); background: var(--bg); border: 1px solid #7863c5; border-radius: 12px; padding: 0 12px 14px; box-shadow: 0 16px 64px #0009; font-variant-numeric: tabular-nums; }
+.run-panel::backdrop { background: #03091ab5; }
+.run-panel header { display: flex; position: sticky; top: 0; z-index: 1; background: var(--bg); align-items: center; gap: 10px; min-height: 56px; border-bottom: 1px solid var(--line); }
+.run-panel header b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cyan); }
+.run-panel button { max-width: none; min-height: 44px; text-align: left; scroll-margin: 62px 0 8px; }
+.run-panel .x-close { flex: 0 0 44px; }
+.run-panel button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.run-panel h2, .run-panel h3 { margin: 14px 0 8px; font-size: 13px; }
+.run-summary { margin: 12px 0; font-size: 13px; }
+.run-link, .run-phase { width: 100%; margin: 3px 0; border-left: 3px solid var(--signal); }
+.run-link { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px; }
+.run-link span, .run-phase b, .run-agent small { color: var(--signal); }
+.run-link small { grid-column: 1/-1; color: #bac5e8; font-size: 12px; }
+.run-phase b { margin-right: 8px; overflow-wrap: anywhere; }
+.run-axis, .run-agent { display: grid; grid-template-columns: minmax(0, 36%) minmax(0, 1fr) 48px; width: 100%; align-items: center; gap: 6px; font-size: 12px; padding: 4px 6px; }
+.run-axis { color: #aab8db; }
+.run-agent { background: transparent; border-color: transparent; border-bottom-color: var(--line); }
+.run-agent:hover { background: #152344; }
+.run-agent span:last-child, .run-axis span:last-child { text-align: right; }
+.run-agent b, .run-link b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.run-agent small { display: block; font-size: 11px; }
+.run-track { position: relative; height: 18px; background: repeating-linear-gradient(90deg, #263450 0 1px, #101829 1px 25%); overflow: hidden; }
+.run-track i { position: absolute; top: 4px; height: 10px; min-width: 2px; background: var(--signal); border-radius: 2px; }
 .city-bar button { min-width: 28px; padding: 2px 8px; background: rgba(18,26,46,.85); border-color: rgba(155,123,255,.5); }
 .city-card { position: absolute; left: 8px; bottom: 8px; z-index: 3; width: min(320px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: auto; background: rgba(18,26,46,.94); border: 1px solid rgba(155,123,255,.6); border-radius: 10px; padding: 8px 10px; box-shadow: 0 0 24px rgba(155,123,255,.25); font-size: 13px; }
 .city-card[hidden] { display: none; }
