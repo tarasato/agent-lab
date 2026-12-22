@@ -177,6 +177,7 @@ pub struct Lab {
     pub win_pending: IndexMap<String, (i64, f64)>,
     pub synced: IndexSet<String>,
     pub journals: JournalCache,
+    pub rates: crate::tokrate::RateCache,
     pub modes: Vec<String>,
     /// 12 hex chars, random per process
     pub boot: String,
@@ -341,6 +342,7 @@ impl Lab {
             win_pending: IndexMap::new(),
             synced: IndexSet::new(),
             journals: JournalCache::new(),
+            rates: Default::default(),
             modes,
             boot: boot_id(),
             assets,
@@ -925,10 +927,36 @@ impl Lab {
             .filter_map(|sid| self.transcripts.get(sid).map(|f| (sid.to_string(), f.clone())))
             .collect();
         extra.extend(self.scanner.scan(&list));
+        extra.extend(self.rate_events(now));
         if !extra.is_empty() {
             self.publish(extra);
         }
         n
+    }
+
+    /// sync(): token rates of the session heads and of the sub-agents at work (files that grew).
+    fn rate_events(&mut self, now: f64) -> Vec<Value> {
+        let mut out = Vec::new();
+        for ses in self.state.sessions.values() {
+            let Some(main) = self.country_file(&ses.id) else { continue };
+            let dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
+            let opts =
+                crate::thoughts::TranscriptOpts { root: self.opts.projects_root.clone(), main: Some(main.clone()) };
+            for a in ses.agents.values().filter(|a| a.status != "done") {
+                let is_main = a.id == "main";
+                let file = if is_main {
+                    Some(main.clone())
+                } else {
+                    crate::thoughts::agent_transcript(&dir, &ses.id, &a.id, &opts)
+                };
+                if let Some(r) = file.and_then(|f| self.rates.fresh(&f, is_main)) {
+                    out.push(
+                        json!({ "ts": now.min(r.at), "sid": ses.id, "aid": a.id, "type": "usage", "rate": r.value() }),
+                    );
+                }
+            }
+        }
+        out
     }
 
     /// `backfill(now, skipProject)`: returns the number of sessions rebuilt.

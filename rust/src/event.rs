@@ -104,6 +104,9 @@ pub struct LabEvent {
     /// permission mode (hook permission_mode / transcript permissionMode)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub perm: Option<String>,
+    /// `usage`: `{tps, at}`, token rate of the agent's latest finished reply
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rate: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub lines: Option<Lines>,
     /// statuslineFields() output (an object whose keys are all optional).

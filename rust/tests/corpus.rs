@@ -15,7 +15,7 @@ use agent_lab::js::{self, stringify, truthy};
 use agent_lab::meta::AgentMeta;
 use agent_lab::sources::LabAgent;
 use agent_lab::sysparse::{self as sp, CpuTimes, ProcInfo, ProcRow, Shell, StickyLink};
-use agent_lab::{demo, dev, mapping, redact, state, transcript};
+use agent_lab::{demo, dev, mapping, redact, state, tokrate, transcript};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -310,6 +310,10 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
                 &s_of(&input["aid"]),
                 clock_at(now)
             ))
+        }
+        "tokenRate" => {
+            let recs = a0.as_array().map(Vec::as_slice).unwrap_or_default();
+            tokrate::rate_of(recs, a1["main"] == true, a1["cut"] == true).map_or(Value::Null, |r| r.value())
         }
         // server.mjs / demo.mjs
         "assetVersions" => {

@@ -809,14 +809,14 @@ pub fn statusline_fields(d: &Value) -> Value {
             None => fin(get(d, "ctxUsed")),
         }
     };
-    // ultracode / permission mode / workflow size: `agent_lab`, added by scripts/statusline-tee.mjs
+    // ultracode / permission mode / workflow size / token rate: `agent_lab`, added by scripts/statusline-tee.mjs
     let mode = |x: Option<&Value>| match x {
         Some(Value::String(t)) if MODE_RE.is_match(t) => Some(s(t)),
         _ => None,
     };
     let ultra =
         g(d, &["agent_lab", "ultracode"]) == Some(&Value::Bool(true)) || get(d, "ultra") == Some(&Value::Bool(true));
-    let fields: [(&str, Option<Value>); 18] = [
+    let fields: [(&str, Option<Value>); 19] = [
         ("folder", cwd.map(|c| s(&short(&base_name(&js_string(c)), 40)))),
         ("model", str_(nullish(g(d, &["model", "display_name"]), get(d, "model")), 40)),
         ("effort", str_(nullish(g(d, &["effort", "level"]), get(d, "effort")), 20)),
@@ -839,6 +839,7 @@ pub fn statusline_fields(d: &Value) -> Value {
         ("ultra", ultra.then_some(Value::Bool(true))),
         ("perm", mode(nullish(g(d, &["agent_lab", "permission_mode"]), get(d, "perm")))),
         ("wfSize", mode(nullish(g(d, &["agent_lab", "workflow_size"]), get(d, "wfSize")))),
+        ("rate", token_rate(nullish(g(d, &["agent_lab", "token_rate"]), get(d, "rate")))),
     ];
     for (k, v) in fields {
         if let Some(v) = v {
@@ -859,6 +860,18 @@ pub fn perm_mode(x: Option<&Value>) -> Option<String> {
         && b[0].is_ascii_alphabetic()
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
     ok.then(|| s.to_string())
+}
+
+/// `tokenRate(x)`: `{tps, at}` with sane numbers (tps to one decimal), else None.
+pub fn token_rate(x: Option<&Value>) -> Option<Value> {
+    let f = |k: &str| get(x?, k).filter(|v| is_finite(v)).and_then(num);
+    let (tps, at) = (f("tps")?, f("at")?);
+    ((0.1..=1e5).contains(&tps) && at > 0.0).then(|| {
+        let mut m = Map::new();
+        m.insert("tps".into(), jnum(js_round(tps * 10.0) / 10.0));
+        m.insert("at".into(), jnum(at));
+        Value::Object(m)
+    })
 }
 
 fn model_ok(m: &str) -> bool {
@@ -902,6 +915,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.model = f("model").and_then(Value::as_str).filter(|m| model_ok(m)).map(str::to_string);
     out.branch = f("branch").and_then(Value::as_str).map(|x| short(x, 60));
     out.perm = perm_mode(f("perm"));
+    out.rate = token_rate(f("rate"));
     if let Some(l) = f("lines").filter(|v| v.is_object() || v.is_array()) {
         let n = |x: Option<&Value>| match x.and_then(num) {
             Some(x) if x.is_finite() && x >= 0.0 => JsNum(js_round(x).min(1e6)),
