@@ -1,5 +1,7 @@
 // Physical sockets are permanent addresses. Fill holes before extending a rack and never
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
+import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
+import type { Run, Phase, Worker } from '/lib/runs.mjs';
 import type { Agent, Session } from '/lib/types.mjs';
 import type { City, Point, Rect } from '/lib/city.mjs';
 import { hash } from '/lib/world.mjs';
@@ -33,24 +35,61 @@ for (let i = 0; i < 63; i++) if (!slots.includes(i)) slots.push(i);
 slots.push(67);
 
 export interface Chip { agent: Agent; slot: number; address: number; box: Rect; born: number; end: number; parent: string }
+export interface JobChip { worker: Worker; box: Rect; path: Point[] }
+export interface PhaseBlock { phase: Phase; box: Rect; chips: JobChip[]; input: Point[] }
+export interface Expansion { run: Run; box: Rect; title: Rect; blocks: PhaseBlock[] }
+
+/** One horizontal bus per run. The left trunk passes outside every daughterboard. */
+export function expansions(runs: Run[], top: number) {
+  const list: Expansion[] = [];
+  let width = 1000;
+  for (const run of runs) {
+    const pitch = Math.max(216, Math.floor(872 / run.phases.length));
+    const w = pitch * run.phases.length + 32;
+    width = Math.max(width, w + 96);
+    const y = top + 16, bus = y + 60;
+    const blocks = run.phases.map((phase, i) => {
+      const x = 80 + pitch * i, cx = x + pitch / 2;
+      const r = box(cx, bus + 51, pitch - 28, 76);
+      const input = [{ x: 500, y: 291 }, { x: 500, y: 334 }, { x: 456, y: 378 }, { x: 252, y: 378 }, { x: 252, y: 410 }, { x: 46, y: 410 },
+        { x: 46, y: bus }, { x: cx, y: bus }, { x: cx, y: r.y }];
+      const cols = Math.floor((pitch - 12) / 66), step = (pitch - 12) / cols;
+      const chips = phase.agents.map((worker, j) => {
+        const row = Math.floor(j / cols), n = Math.min(cols, phase.count - row * cols);
+        const px = cx + (j % cols - (n - 1) / 2) * step, py = bus + 122 + row * 44;
+        const path = [{ x: r.x, y: r.y + 54 }, { x: x + 3, y: r.y + 54 }, { x: x + 3, y: py - 21 },
+          { x: px, y: py - 21 }, { x: px, y: py - 13 }];
+        return { worker, box: box(px, py, 54, 26), path };
+      });
+      return { phase, box: r, chips, input };
+    });
+    const bottom = Math.max(bus + 110, ...blocks.map(b => b.chips.at(-1)?.box.y ?? 0)) + 54;
+    list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 }, blocks });
+    top = bottom;
+  }
+  return { list, width, height: top + (runs.length ? 66 : 0) };
+}
+
 export interface NodeBoard {
+  expansions: Expansion[]; jobs: Map<string, JobChip>; width: number; baseHeight: number;
   socket: Rect; chips: Map<string, Chip>; more: Agent[]; overflow: Rect; height: number; signature: string;
   names: Record<string, string>; next: number;
 }
 export function newBoard(): NodeBoard {
-  return { socket: port, chips: new Map(), more: [], overflow: box(788, 988, 88, 44), height: 450, signature: '', names: {}, next: Infinity };
+  return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, 988, 88, 44), height: 450, signature: '', names: {}, next: Infinity };
 }
 
 /** Only agents seen alive get a return trip. Live agents always outrank departing ones. */
-export function populate(b: NodeBoard, s: Session, now: number) {
+export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns(runsFor(s), now).visible) {
   const agents = Object.values(s.agents);
-  const live = agents.filter(a => a.kind !== 'head' && a.status !== 'done').sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+  const live = agents.filter(a => a.kind !== 'head' && !isWorkflow(a) && a.status !== 'done').sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   const occupied = new Set<number>();
   const next = new Map<string, Chip>();
   let spare = LIMIT - live.length;
   b.next = Infinity;
   for (const [id, chip] of b.chips) {
     const a = s.agents[id];
+    if (a && isWorkflow(a)) continue;
     // A stop and a spawn can arrive in the same snapshot. Reserve room for the
     // return pulse when possible, without ever displacing a live agent.
     if (!a || a.status === 'done') {
@@ -87,13 +126,18 @@ export function populate(b: NodeBoard, s: Session, now: number) {
     const wide = count <= 6 && col > 0 && col < 8 && !subs.some(o => o !== c && Math.abs(slots[o.slot] - i) === 1);
     c.box = box(116 + col * 96, 456 + r * 76, wide ? 164 : dense ? 70 : 82, count <= 6 ? 50 : dense ? 38 : 44);
   }
-  b.height = row < 0 ? 452 : 532 + row * 76;
-  b.signature = b.height + '/' + subs.map(c => [c.slot, c.box.w, c.box.h].join('.')).sort().join(',') + (b.more.length ? '+' : '');
+  b.baseHeight = row < 0 ? 452 : 532 + row * 76;
+  const rack = expansions(runs, b.baseHeight);
+  b.expansions = rack.list; b.height = rack.height; b.width = rack.width;
+  b.jobs.clear();
+  for (const e of rack.list) for (const p of e.blocks) for (const c of p.chips) b.jobs.set(c.worker.id, c);
+  b.signature = b.height + '/' + subs.map(c => [c.slot, c.box.w, c.box.h].join('.')).sort().join(',') + (b.more.length ? '+' : '')
+    + JSON.stringify(rack.list.map(e => e.blocks.map(p => p.chips.length)));
 }
 
 /** A land parcel for the existing packer, coast, camera and minimap. No walk grid or streets. */
 export function parcel(b: NodeBoard, sid: string): City {
-  const w = 1000, h = b.height, land = { x: 32, y: 32, w: w - 64, h: h - 64 };
+  const w = b.width, h = b.height, land = { x: 32, y: 32, w: w - 64, h: h - 64 };
   const door = centre(port);
   const gate = { ...port, id: 'uplink', stations: [], body: port, door };
   return { w, h, land, core: land, seed: hash('mask:' + sid), buildings: [], repoBlocks: [], repoById: {}, byId: {},

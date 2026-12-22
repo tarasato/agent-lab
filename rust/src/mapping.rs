@@ -573,7 +573,7 @@ pub fn normalize_hook_at(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -
                 if !e.truthy("phase") && !m.phase.is_empty() {
                     e.set("phase", Some(s(&short(&m.phase, 24))));
                 }
-                if !e.truthy("batch") && !m.phase.is_empty() && !m.batch.is_empty() {
+                if !e.truthy("batch") && !m.batch.is_empty() {
                     e.set("batch", Some(s(&short(&m.batch, 24))));
                 }
             }
@@ -705,10 +705,8 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
                     if agent_type.is_none() && !m.agent_type.is_empty() {
                         agent_type = Some(s(&m.agent_type));
                     }
-                    if !m.phase.is_empty() {
-                        phase = Some(m.phase.clone());
-                        batch = Some(m.batch.clone());
-                    }
+                    phase = Some(m.phase.clone());
+                    batch = Some(m.batch.clone());
                 }
             }
             let sh = |x: Option<String>, n: usize| x.filter(|x| !x.is_empty()).map(|x| s(&short(&x, n)));
@@ -916,6 +914,12 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.agent_type = sh("agentType", 30);
     out.phase = sh("phase", 24);
     out.batch = sh("batch", 24);
+    if kind == "workflow" {
+        out.run_state = f("runState")
+            .and_then(Value::as_str)
+            .filter(|x| ["running", "done", "failed", "stopped"].contains(x))
+            .map(str::to_string);
+    }
     out.cwd = sh("cwd", 40);
     out.ok = f("ok").and_then(Value::as_bool);
     out.silent = f("silent").and_then(Value::as_bool).filter(|b| *b);

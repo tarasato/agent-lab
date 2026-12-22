@@ -40,7 +40,7 @@ export function parseArgs(argv) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs', '/lib/world.mjs', '/lib/board.mjs', '/lib/agents.mjs']);
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/runs.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs', '/lib/world.mjs', '/lib/board.mjs', '/lib/agents.mjs']);
 const MAX_SESSIONS = 12;
 const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
 
@@ -381,14 +381,24 @@ export function createLabServer(opts) {
   function sync(now = Date.now()) {
     const out = [];
     for (const ses of Object.values(state.sessions)) {
-      const tp = transcripts.get(ses.id);
+      const tp = countryFile(ses.id);
       if (!tp) continue;
-      const first = !synced.has(ses.id);
+      const first = transcripts.has(ses.id) && !synced.has(ses.id);
       synced.add(ses.id);
+      const announced = new Set();
       for (const rec of sessionAgents(path.dirname(tp), ses.id, { journals, idleMs: AGENT_IDLE_MS, now, plain: first })) {
         const a = ses.agents[rec.aid];
         if (!a) { if (!rec.done && !rec.stale) out.push(startEvent(ses.id, rec, Math.min(now, rec.birth))); }
-        else if (a.status !== 'done' && rec.done) out.push({ ts: now, sid: ses.id, aid: rec.aid, type: 'agent_stop' });
+        else {
+          if (rec.done && (a.status !== 'done' || (rec.failed && a.outcome !== 'failed'))) {
+            out.push({ ts: a.endedAt ?? now, sid: ses.id, aid: rec.aid, type: 'agent_stop', ...(rec.failed ? { ok: false } : {}) });
+          }
+          if (a.batch && rec.runState && !announced.has(a.batch)) {
+            announced.add(a.batch);
+            const prev = ses.workflow?.findLast(e => e.batch === a.batch && e.runState);
+            if (prev?.runState !== rec.runState) out.push({ ts: now, sid: ses.id, aid: 'main', type: 'workflow', batch: a.batch, runState: rec.runState });
+          }
+        }
       }
     }
     if (synced.size > 200) synced.clear();

@@ -9,10 +9,11 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { groupAgents } from '/lib/groups.mjs';
+import { colors, elapsed, progress, runPanel, runTitle } from './runs.js';
+import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS } from '/lib/touch.mjs';
 import { ambience } from '/lib/ambience.mjs';
@@ -52,7 +53,7 @@ export interface CityEnv {
   /** Opt in to mixed islands and view controls. Embedded city-only renderers need no changes. */
   islands?: boolean;
   view: HTMLCanvasElement;
-  T: Omit<Strings, 'island'> & { island?: Strings['island'] };
+  T: Omit<Strings, 'island' | 'runs'> & { runs?: Strings['runs']; island?: Strings['island'] };
   now: () => number;
   idleAfter: number;
   looks: (key: string) => Looks;
@@ -164,7 +165,7 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'island' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
+type HitKind = 'run' | 'island' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
@@ -209,7 +210,7 @@ const GLYPH_COLOR: Record<string, string> = { btop: '#7dff6a', guide: '#ff9bea',
 
 export function createWorld(env: CityEnv) {
   const { view, now, idleAfter } = env;
-  const T = { ...env.T, island: env.T.island || I18N.en.island };
+  const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island };
   const getState = env.getState || ((): Pick<LabState, 'sessions' | 'links'> => ({ sessions: {}, links: [] }));
   // sid may be null / undefined (nothing selected): no session then
   const getSession = (sid: string | null | undefined): Session | null => (env.getSession ? env.getSession(sid as string) : (getState().sessions || {})[sid as string]) || null;
@@ -330,6 +331,11 @@ export function createWorld(env: CityEnv) {
     if (b.dataset.act === 'thoughts') { const t = selectedAgent(); if (t) openThoughts(t.sid, t.aid); }
   });
 
+  const panel = runPanel(wrap, bar, T.runs, now, (sid, aid) => {
+    select({ kind: 'house', sid, id: aid });
+    card.querySelector<HTMLButtonElement>('button')?.focus();
+  });
+  let runHits: (Hit & Rect)[] = [];
   // ---------------------------------------------------------- countries
   function createCountry(sid: string): Country {
     return {
@@ -380,7 +386,7 @@ export function createWorld(env: CityEnv) {
       }
       if (K.node) {
         const prev = K.node.signature;
-        N.populate(K.node, st.sessions[c.sid], nowMs);
+        N.populate(K.node, st.sessions[c.sid], nowMs, c.runs?.visible);
         K.node.names = getNames(c.sid);
         nextRemoval = Math.min(nextRemoval, K.node.next);
         if (prev !== K.node.signature) { K.staticLayer = null; K.sleepLayer = null; mini = null; }
@@ -388,7 +394,7 @@ export function createWorld(env: CityEnv) {
     }
     const sig = list.map(c => {
       const node = countries.get(c.sid)!.node;
-      return node ? c.sid + '#node:' + node.height : W.worldSignature([c]);
+      return node ? c.sid + '#node:' + node.width + '/' + node.height : W.worldSignature([c]);
     }).join('||');
     if (sig !== worldSig) {
       world = W.buildWorld(list, { build: c => {
@@ -399,7 +405,7 @@ export function createWorld(env: CityEnv) {
       terrain = W.buildTerrain(world); terrainLayer = null;
       for (const c of world.countries) {
         const K = countries.get(c.sid)!;
-        const g = K.node ? 'node:' + K.node.height : geoOf(c);
+        const g = K.node ? 'node:' + K.node.width + '/' + K.node.height : geoOf(c);
         if (g !== K.geoSig) { K.geoSig = g; K.staticLayer = null; K.sleepLayer = null; }
         K.wc = c;
         adoptCity(K, c.city, C.cityMembers(c.quarters));
@@ -421,12 +427,14 @@ export function createWorld(env: CityEnv) {
       list.forEach((c) => {
         const wc = world.bySid[c.sid]; const K = countries.get(c.sid);
         if (!wc || !K) return;
-        Object.assign(wc, { name: c.name, color: c.color, flag: c.flag, sleeping: c.sleeping, homeRepo: c.homeRepo, repos: c.repos, quarters: c.quarters });
+        Object.assign(wc, { name: c.name, color: c.color, flag: c.flag, sleeping: c.sleeping, homeRepo: c.homeRepo, repos: c.repos, quarters: c.quarters, runs: c.runs });
         if (K.node) return;
         const m = C.cityMembers(c.quarters);
         if (m !== K.memSig) { const city = C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid }); wc.city = city; adoptCity(K, city, m); }
       });
     }
+    panel.update(list.flatMap(c => [false, true].flatMap(recent =>
+      (c.runs?.[recent ? 'recent' : 'visible'] || []).map(run => ({ sid: c.sid, country: c.name, run, recent })))));
     const alive = new Set(list.map((c) => c.sid));
     for (const [sid, K] of countries) {
       if (alive.has(sid)) { K.sleeping = !!(world.bySid[sid] && world.bySid[sid].sleeping); continue; }
@@ -659,14 +667,14 @@ export function createWorld(env: CityEnv) {
   const worldPos = (K: LiveCountry, p: Point) => ({ x: K.wc.x + p.x, y: K.wc.y + p.y });
   function agentPoint(key: string) {
     const i = key.indexOf('/'), K = countries.get(key.slice(0, i));
-    const chip = K?.node?.chips.get(key.slice(i + 1));
+    const chip = K?.node?.chips.get(key.slice(i + 1)) || K?.node?.jobs.get(key.slice(i + 1));
     if (chip && K?.wc) return W.toWorld(K.wc, N.centre(chip.box));
     const hit = actorOf(key);
     return hit ? worldPos(hit.K, hit.a) : null;
   }
   function endPoint(sid: string, aid: string): { K: LiveCountry; local: Point } | null {
     const K = countries.get(sid) as LiveCountry | undefined; if (!K || !K.wc || !K.city) return null;
-    if (K.node) return { K, local: N.centre(K.node.chips.get(aid)?.box || N.main) };
+    if (K.node) return { K, local: N.centre(K.node.chips.get(aid)?.box || K.node.jobs.get(aid)?.box || N.main) };
     const hit = actorOf(`${sid}/${aid || 'main'}`) || actorOf(`${sid}/main`);
     if (hit) return { K, local: { x: hit.a.x, y: hit.a.y } };
     const d = K.city.byId.citadel.door;
@@ -894,6 +902,11 @@ export function createWorld(env: CityEnv) {
       const city = K.city;
       if (K.node) {
         for (const [id, chip] of K.node.chips) add(K as LiveCountry, 'agent', K.sid + '/' + id, chip.box);
+        for (const e of K.node.expansions) {
+          add(K as LiveCountry, 'run', e.run.id, e.title);
+          e.blocks.forEach((p, i) => add(K as LiveCountry, 'run', e.run.id, p.box, { act: String(i) }));
+          for (const p of e.blocks) for (const c of p.chips) add(K as LiveCountry, 'agent', K.sid + '/' + c.worker.id, c.box);
+        }
         if (K.node.more.length) add(K as LiveCountry, 'overflow', K.sid, K.node.overflow);
         add(K as LiveCountry, 'control', 'uplink', K.node.socket, { act: 'btop' });
         add(K as LiveCountry, 'island', K.sid, city.land);
@@ -931,16 +944,20 @@ export function createWorld(env: CityEnv) {
       if (inR({ x: procsX.x - sl, y: procsX.y - sl, w: procsX.w + 2 * sl, h: procsX.h + 2 * sl })) return { kind: 'procs', id: 'close' };
       if (inR(procsBox)) return { kind: 'procs', id: 'panel' };
     }
+    const target = runHits.findLast(inR);
+    if (target?.ui) return target;
     for (const bn of banners) {
       // the fold chevron: at least a fingertip on touch
       const f = bn.fold, sl = touch ? Math.max(0, (TOUCH_PX * dpr() * 2 - f.w) / 2) : 0;
       if (p.x >= f.x - sl && p.y >= f.y - sl && p.x <= f.x + f.w + sl && p.y <= f.y + f.h + sl) return { kind: 'fold', id: bn.sid, sid: bn.sid };
       if (p.x >= bn.x && p.y >= bn.y && p.x <= bn.x + bn.w && p.y <= bn.y + bn.h) return { kind: 'flag', id: bn.sid, sid: bn.sid };
     }
+    if (target) return target;
     const w = C.screenToWorld(cam, p.x, p.y, view.width);
     const k = view.width / cam.w;
     const e = C.hitTest(entities(), w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
     if (!e) return null;
+    if (e.kind === 'run') return { kind: 'run', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'island') return { kind: 'flag', id: e.id, sid: e.sid };
     if (e.kind === 'house') { // a house stands for its resident
       const key = `${e.sid}/${e.id}`;
@@ -970,6 +987,11 @@ export function createWorld(env: CityEnv) {
   let lastHeadTap: { sid: string; at: number } | null = null;
   function tapAt(p: Point, touch: boolean) {
     const hit = pick(p, touch);
+    if (hit?.kind === 'run' || (hit?.kind === 'quarter' && hit.id.startsWith('wf:'))) {
+      hideTip(); setFocus(hit.sid!);
+      panel.open(hit.sid, hit.kind === 'run' ? hit.id : hit.id.slice(3), hit.act === undefined ? undefined : Number(hit.act));
+      return;
+    }
     if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
     if (hit && hit.kind === 'procs') { if (hit.id === 'close') { procsOpen = false; boardHot = null; } return; }
     if (hit && hit.kind === 'control' && hit.act === 'board') { flyToBoard(); return; }
@@ -1095,7 +1117,7 @@ export function createWorld(env: CityEnv) {
   // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
   let hoverTipKey = '';
   function hoverTip(h: Hit | null, e?: PointerEvent) {
-    const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+    const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'run' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
     if (key === hoverTipKey) return;
     hoverTipKey = key;
     if (!key) { hideTip(); return; }
@@ -1106,17 +1128,23 @@ export function createWorld(env: CityEnv) {
   /** Tooltip text for a picked entity: the same facts the hover highlight / info card show. */
   function tipFor(hit: Hit | null): string | undefined {
     if (!hit) return '';
+    if (hit.kind === 'run') {
+      const run = countries.get(hit.sid!)?.wc?.runs?.visible.find(r => r.id === hit.id);
+      if (!run) return '';
+      const p = hit.act !== undefined ? run.phases[Number(hit.act)] : null;
+      return [p ? p.name || T.runs.other : runTitle(run, T.runs), elapsed(p || run, now()), progress(p || run, T.runs)].join(' · ');
+    }
     if (hit.kind === 'agent' || hit.kind === 'house') {
       const sid = hit.kind === 'agent' ? sidOf(hit) : hit.sid;
       const s = getSession(sid), names = getNames(sid);
       const K = countries.get(sid as string);
       const aid = selectedAgent(hit)?.aid;
-      const ag = s && aid && s.agents[aid]; if (!ag) return '';
+      const ag = s && aid && (s.agents[aid] || archivedAgent(s, aid)); if (!ag) return '';
       const name = ag.kind === 'head' ? headName(s, K?.node ? T.island.main : T.city.head) : names[ag.id] || ag.label || T.researcher;
       const st = effectiveStation(ag);
       const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
       const doing = ag.status !== 'done' && st !== 'coffee' ? ` · ${((T.station as Dict)[st] || st)}${ag.summary ? ' · ' + ag.summary : ''}` : '';
-      return `${name} — ${(T.status as Dict)[statusKey] || statusKey}${doing}`;
+      return `${name} — ${ag.outcome ? T.runs[ag.outcome] : (T.status as Dict)[statusKey] || statusKey}${doing}`;
     }
     if (hit.kind === 'overflow') return T.island.more;
     if (hit.kind === 'building') return legendText(hit.id);
@@ -1193,6 +1221,7 @@ export function createWorld(env: CityEnv) {
 
   function houseMode(h: C.House, s: Session | null) {
     const ag = s && s.agents[h.aid];
+    if (ag?.outcome === 'failed') return 'failed';
     if (!ag || ag.status === 'done') return 'done';
     if (ag.status === 'waiting') return 'waiting';
     return effectiveStation(ag) === 'coffee' ? 'idle' : 'work';
@@ -1269,7 +1298,7 @@ export function createWorld(env: CityEnv) {
       if (!vis(q)) continue;
       for (const st of q.streets) {
         CA.r(q.x + 2, st.y + 2, 2, 12, st.color); CA.r(q.x + 4, st.y + 2, 6, 5, st.color); // street banner
-        for (const h of st.houses) if (vis(h)) { CA.drawHouse(h); CA.drawHouseFx(h, t, K.sleeping ? 'done' : houseMode(h, s)); }
+        for (const h of st.houses) if (vis(h)) { CA.drawHouse(h); CA.drawHouseFx(h, t, houseMode(h, s)); }
       }
     }
     // landmarks on the plaza
@@ -1482,6 +1511,7 @@ export function createWorld(env: CityEnv) {
 
   function overlay(t: number, nowMs: number, k: number) {
     const c = vctx, D = dpr();
+    runHits = [];
     drawWorldBoard(c, t, nowMs, k, D);
     c.save(); c.scale(k, k); c.translate(-cam!.x, -cam!.y);
     const signalTime = performance.now();
@@ -1490,7 +1520,7 @@ export function createWorld(env: CityEnv) {
       if (!K?.wc || !C.inView(cam!, C.boundsOf([l.from, l.ctrl, l.to], 16)!, 0, aspect())) continue;
       const messages = fibreMessages(l.sid, signalTime);
       if (K.node) {
-        let working = 0;
+        let working = K.sleeping ? 0 : K.node.expansions.reduce((n, e) => n + e.run.working, 0);
         if (!K.sleeping) for (const chip of K.node.chips.values()) if (!chip.end && N.activeStation(chip.agent, effectiveStation(chip.agent))) working++;
         NA.fibre(c, l, K.wc.color, t, Math.max(1, D / k), working, messages, reduced.matches);
       } else if (!reduced.matches) for (const u of messages) NA.light(c, W.bezierAt(l.from, l.ctrl, l.to, u), CA.CPAL.amber, 4 * D / k);
@@ -1509,6 +1539,7 @@ export function createWorld(env: CityEnv) {
       const inV = (r: Rect) => C.inView(cam!, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
       if (K.node) {
         c.save(); c.translate((ox - cam!.x) * k, (oy - cam!.y) * k); c.scale(k, k);
+        NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping, k / D);
         NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D,
           id => [hovered, selected].some(e => e?.kind === 'agent' && e.id === K.sid + '/' + id), nowMs, K.sleeping);
         c.restore(); continue;
@@ -1647,35 +1678,49 @@ export function createWorld(env: CityEnv) {
     return lines.map((l) => clip(c, l, max));
   }
 
-  // quarter signs + street plaques (PHASE · done/total): the quarter sign goes first; a street
+  // quarter signs + street plaques: the quarter sign goes first; a street
   // plaque that would cover it moves onto the sign's row, right of the sign
   function quarterSigns(c: CanvasRenderingContext2D, K: LiveCountry, s: Session | null, k: number, D: number, plaques: Rect[]) {
     const ox = K.wc.x, oy = K.wc.y;
     const pfs = Math.max(Math.round(9 * D), Math.round(k * 3));
     const signs = new Map<C.CityQuarter, Rect>();
+    const runOf = (q: C.CityQuarter) => q.kind === 'workflow' ? K.wc.runs?.visible.find(r => r.id === q.key.slice(3)) : undefined;
+    const at = now();
     const inV = (r: Rect) => C.inView(cam!, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
     c.textAlign = 'left';
     c.font = font(pfs, 800);
     for (const q of K.city.quarters) {
       if (!inV(q)) continue;
-      const qt = q.label.toUpperCase() + (q.kind === 'workflow' ? ` · ${q.streets.length} ${T.city.streets}` : '');
+      const run = runOf(q);
+      const qt = run ? (run.name || T.runs.workflow + ' ' + q.label.split(' ').at(-1)).toUpperCase()
+        + ' · ' + T.runs[run.state] + ' · ' + elapsed(run, at) + ' · ' + T.runs.failed + ' ' + run.failed : q.label.toUpperCase();
       const qp = S(ox + q.x + 6, oy + q.y + C.QUARTER_HEAD / 2, k);
-      const qw = c.measureText(qt).width + pfs;
+      if (run) qp.y -= Math.max(0, pfs * 1.3 + 2 * D - (C.QUARTER_HEAD / 2 + 4) * k);
+      const qw = Math.min(c.measureText(qt).width + pfs, Math.max(160 * D, (q.w - 12) * k));
+      if (run) qp.x = Math.max(2 * D, Math.min(qp.x, view.width - qw - 2 * D));
       const sign = { x: qp.x, y: qp.y - pfs * 0.65, w: qw, h: pfs * 1.3 };
       if (placeLabel(plaques, sign) === null) continue;
       signs.set(q, sign);
+      if (run) runHits.push({ ...sign, kind: 'run', sid: K.sid, id: run.id });
+      c.globalAlpha = run?.end != null ? 0.72 : 1;
       rr(c, sign.x, sign.y, qw, sign.h, pfs * 0.3, 'rgba(8,11,24,0.85)', 'rgba(155,123,255,0.9)', D);
-      c.fillStyle = '#e0d6ff'; c.fillText(qt, qp.x + pfs / 2, qp.y);
+      c.fillStyle = run ? colors[run.state] : '#e0d6ff'; c.fillText(qt, qp.x + pfs / 2, qp.y, qw - pfs);
+      c.globalAlpha = 1;
     }
     for (const q of K.city.quarters) {
       if (!inV(q)) continue;
       let first = true;
-      for (const st of q.streets) {
-        if (!st.label) continue;
+      const run = runOf(q);
+      for (const [index, st] of q.streets.entries()) {
+        const phase = run?.phases[index];
+        if (!st.label && !phase) continue;
         const done = st.houses.filter((h) => !s || !s.agents[h.aid] || s.agents[h.aid].status === 'done').length;
-        const txt = plaqueText(st.label.toUpperCase(), `${done}/${st.houses.length}`, (x: string) => c.measureText(x).width, Math.max(80 * D, 110 * k));
-        const w = c.measureText(txt).width + pfs;
+        const txt = phase ? (phase.name || T.runs.other).toUpperCase() + ' · ' + T.runs[phase.state]
+          + (phase.state === 'coming' ? '' : ' · ' + elapsed(phase, at) + ' · ' + progress(phase, T.runs, true))
+          : plaqueText(st.label.toUpperCase(), `${done}/${st.houses.length}`, (x: string) => c.measureText(x).width, Math.max(80 * D, 110 * k));
+        const w = Math.min(c.measureText(txt).width + pfs, Math.max(160 * D, (q.w - 20) * k));
         let p = S(ox + q.x + 12, oy + st.y + 4, k);
+        if (phase) p.x = Math.max(2 * D, Math.min(p.x, view.width - w - 2 * D));
         let box = { x: p.x, y: p.y - pfs * 0.65, w, h: pfs * 1.3 };
         if (placeLabel(plaques, box) === null) {
           const sg = first && signs.get(q);
@@ -1687,7 +1732,11 @@ export function createWorld(env: CityEnv) {
         }
         first = false;
         rr(c, box.x, box.y, w, box.h, pfs * 0.3, 'rgba(8,11,24,0.88)', st.color, D);
-        c.fillStyle = st.color; c.fillText(txt, p.x + pfs / 2, p.y);
+        if (run) runHits.push({ ...box, kind: 'run', sid: K.sid, id: run.id, act: String(index) });
+        c.globalAlpha = run?.end != null ? 0.72 : 1;
+        c.fillStyle = phase ? colors[phase.failed ? 'failed' : phase.state] : st.color;
+        c.fillText(txt, p.x + pfs / 2, p.y, w - pfs);
+        c.globalAlpha = 1;
       }
     }
     c.textAlign = 'center';
@@ -1867,7 +1916,12 @@ export function createWorld(env: CityEnv) {
       c.save();
       c.beginPath(); c.rect(box.x + 4 * D, box.y + rowH - D, w - 6 * D, h - rowH); c.clip();
       c.globalAlpha = K.sleeping ? 0.6 : 1;
-      if (lines) drawRows(c, lines, fx0, box.y + rowH, lf, lh);
+      if (lines) {
+        drawRows(c, lines, fx0, box.y + rowH, lf, lh);
+        const rows = heraldRuns(K.sid);
+        rows.forEach((r, i) => runHits.push({ kind: 'run', ui: true, id: r.id, sid: K.sid, x: box.x, w, h: lh,
+          y: box.y + rowH + (lines.length - rows.length + i) * lh }));
+      }
       else {
         // the status row, clipped to the banner
         c.font = font(sfs, 700);
@@ -1971,15 +2025,15 @@ export function createWorld(env: CityEnv) {
    * line (folder · branch, model, ctx bar, 5h / 7d limits, cost · time · lines, repos), its agents
    * working / idle / total and its workflow phases.
    */
+  function heraldRuns(sid: string): Run[] { return countries.get(sid)?.wc?.runs?.visible.slice(-4) || []; }
   function boardLines(s: Session, nowMs: number): Seg[][] {
     const { lines: sl } = statusLines(s, s.agents.main, nowMs);
     const n = agentCounts(s, nowMs, idleAfter);
     const G = '#7dff9a', Dm = '#3f8f57';
     const agentRow: Seg[] = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
     const lines: Seg[][] = [...(sl as Seg[][]), agentRow];
-    for (const r of phaseRows(groupAgents(s).filter((g) => g.label), s, 4)) {
-      const filled = Math.round((r.done / Math.max(1, r.total)) * 5);
-      lines.push([[r.label.slice(0, 10).padEnd(10) + ' ', r.color], ['▓'.repeat(filled), r.color], ['░'.repeat(5 - filled), r.color], [` ${r.done}/${r.total}`, '#e8ecff']]);
+    for (const r of heraldRuns(s.id)) {
+      lines.push([[runTitle(r, T.runs).slice(0, 12) + ' ', colors[r.state]], [elapsed(r, nowMs) + ' · ' + progress(r, T.runs), r.failed ? colors.failed : '#e8ecff']]);
     }
     return lines;
   }
@@ -2133,6 +2187,12 @@ export function createWorld(env: CityEnv) {
     const list = Object.entries(s.repos).map(([key, r]) => ({ key, ...r, home: key === s.homeRepo })).sort((a, b) => ((b.home as unknown as number) - (a.home as unknown as number)) || (b.at - a.at)).slice(0, 8);
     return list.map((r) => `<div class="sub"><i class="dot" style="background:${CA.repoColor(r.key)}"></i> ${esc(r.name)}${r.branch ? ' · ' + esc(r.branch) : ''}${r.home ? ` <span class="type">${esc(T.city.home)}</span>` : ''}</div>`).join('');
   };
+  function archivedAgent(s: Session, aid: string): Agent | undefined {
+    const row = s.retired?.findLast(a => a.id === aid);
+    if (row) return { ...row, sid: s.id, kind: 'researcher', status: 'done', station: 'console', summary: '', tool: '',
+      tools: {}, agentType: '', since: row.startedAt, lastAt: row.endedAt ?? row.startedAt, toolTotal: 0,
+      tokens: { ctx: 0, out: 0 }, result: null, repo: '', waiting: false };
+  }
   function renderCard() {
     bar.querySelector('[data-act="overview"]')!.textContent = T.city.overview;
     if (!active || !selected) { card.hidden = true; cardSig = ''; return; }
@@ -2144,7 +2204,7 @@ export function createWorld(env: CityEnv) {
     let html = '', time: string | null = null;
     if (selected.kind === 'agent' || selected.kind === 'house') {
       const aid = selectedAgent()?.aid;
-      const ag = s && aid && s.agents[aid];
+      const ag = s && aid && (s.agents[aid] || archivedAgent(s, aid));
       if (!ag) { selected = null; card.hidden = true; return; }
       const names = getNames(sid);
       const isHead = ag.kind === 'head';
@@ -2164,7 +2224,7 @@ export function createWorld(env: CityEnv) {
       time = fmtDur((ag.endedAt || now()) - ag.startedAt);
       html = `<div class="row"><b>${esc(isHead ? headName(s, K.node ? T.island.main : `${T.city.head} · ${T.head}`) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
-        <div class="sub"><span class="st">${esc((T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
+        <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : (T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
         <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
     } else if (selected.kind === 'overflow' && K.node) {
@@ -2254,9 +2314,9 @@ export function createWorld(env: CityEnv) {
       active = on;
       bar.hidden = !on; view.style.touchAction = on ? 'none' : '';
       view.style.cursor = on ? 'grab' : '';
-      if (on) { hintUntil = now() + 9000; renderCard(); } else { card.hidden = true; pointers.clear(); endDrag(); pinch = null; hovered = null; }
+      if (on) { hintUntil = now() + 9000; renderCard(); } else { panel.close(); card.hidden = true; pointers.clear(); endDrag(); pinch = null; hovered = null; }
     },
-    reset() { listAt = -1e9; countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
+    reset() { panel.close(); listAt = -1e9; countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
     onKey,
     flyTo,
     flyToBoard,

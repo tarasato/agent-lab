@@ -2,6 +2,11 @@
 // the Guide can also be read in Thai (I18N.th: the guide's own strings, picked in the guide).
 export const I18N = {
     en: {
+        runs: {
+            title: 'Runs', workflow: 'Workflow', recent: 'Recent runs', other: 'Other', agents: 'agents', timeline: 'Timeline',
+            running: 'running', done: 'done', working: 'working', waiting: 'waiting', failed: 'failed', stopped: 'stopped',
+            coming: 'up next', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
+        },
         island: {
             style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
             cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent',
@@ -81,7 +86,7 @@ export const I18N = {
                 forge: ['Forge workshop', 'Edit / write files'],
                 alchemy: ['Alchemy tower', 'Run a shell command'],
                 colosseum: ['Proving grounds', 'Tests / builds · green beam = pass · black smoke = fail'],
-                quarter: ['Guild quarter + streets', 'One quarter per workflow run (phases such as Build / Review / Fix are its streets, with a done / total plaque), one per burst of same-type sub-agents, and the Commons for the rest · each sub-agent has a house: lit = working, dark + check = done · a sub-agent thinks at home'],
+                quarter: ['Guild quarter + streets', 'One quarter per workflow run (phases such as Build / Review / Fix are its streets, with status, time and failures on each plaque. Tap one or open Runs for the timeline), one per burst of same-type sub-agents, and the Commons for the rest · each sub-agent has a house: lit = working, dark + check = done · a sub-agent thinks at home'],
                 portal: ['Summoning portal', 'A sub-agent starts (appears in a flash) / finishes (reports, then vanishes)'],
                 beacon: ['Raised hand + yellow beacon', 'Waiting for your approval (permission)'],
                 hud: ['Herald boards', 'Every country has its own herald board over its island, edged in its colour: the same fields as that session\'s Claude Code status line (folder · branch, model (effort) · fast · ⚡ULTRACODE · permission mode, ctx bar, 5h / 7d limits, cost · time · lines · tok/s of the latest reply (dim after a minute, gone after ten), repos), its agents working / idle / total and its workflow phases · the chevron folds it to the compact banner and back (remembered per country; folded by default on a phone) · zoomed far out, or when two boards would overlap, they show as banners · tap a board to fly to its country · drag an expanded board (mouse or finger) to move it out of the way: it stays there relative to its island (remembered per country); double-click / double-tap its title to put it back'],
@@ -119,6 +124,11 @@ export const I18N = {
     },
     // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
     th: {
+        runs: {
+            title: 'รัน', workflow: 'เวิร์กโฟลว์', recent: 'รันล่าสุด', other: 'อื่น ๆ', agents: 'เอเจนต์', timeline: 'ไทม์ไลน์',
+            running: 'กำลังทำงาน', done: 'เสร็จ', working: 'ทำงาน', waiting: 'รอ', failed: 'ล้มเหลว', stopped: 'หยุดแล้ว',
+            coming: 'ถัดไป', longest: 'นานที่สุด', close: 'ปิดรายการรัน', parent: 'ผู้เรียก', all: 'ทุกรัน',
+        },
         island: {
             style: 'รูปแบบเกาะ', global: 'ทุกเกาะ', mixed: 'ผสม', random: 'สุ่ม', city: 'เมือง', node: 'โหนดคอมพิวเตอร์',
             cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก',
@@ -149,7 +159,7 @@ export const I18N = {
                 alchemy: ['หอเล่นแร่แปรธาตุ', 'รันคำสั่ง shell'],
                 colosseum: ['ลานพิสูจน์', 'ทดสอบ / build · ลำแสงเขียว = ผ่าน · ควันดำ = ไม่ผ่าน'],
                 country: ['ประเทศ', 'หนึ่งประเทศต่อหนึ่ง session ที่มีงานเกิดขึ้น (สูงสุด 12) ตั้งชื่อตาม session มีธงและสีของตัวเอง · เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม (session เดิม = ชายฝั่งเดิม) เพื่อนบ้านที่ติดกันมีเส้นพรมแดนประ ที่เหลือเป็นทะเล · ประเทศที่อยู่นอกจอยังขยับต่อ แค่ถี่น้อยลง'],
-                quarter: ['ย่านสมาคม + ถนน', 'หนึ่งย่านต่อหนึ่งรอบ workflow (เฟสอย่าง Build / Review / Fix เป็นถนน มีป้ายเสร็จ / ทั้งหมด) หนึ่งย่านต่อชุด sub-agent ประเภทเดียวกัน และย่าน Commons สำหรับที่เหลือ · sub-agent แต่ละตัวมีบ้าน: ไฟเปิด = ทำงาน ไฟดับ + เครื่องหมายถูก = เสร็จ · sub-agent คิดอยู่ที่บ้าน'],
+                quarter: ['ย่านสมาคม + ถนน', 'หนึ่งย่านต่อหนึ่งรอบ workflow (เฟสอย่าง Build / Review / Fix เป็นถนน ป้ายแสดงสถานะ เวลา และจำนวนงานที่ล้มเหลว แตะป้ายหรือเปิดรายการรันเพื่อดูไทม์ไลน์) หนึ่งย่านต่อชุด sub-agent ประเภทเดียวกัน และย่าน Commons สำหรับที่เหลือ · sub-agent แต่ละตัวมีบ้าน: ไฟเปิด = ทำงาน ไฟดับ + เครื่องหมายถูก = เสร็จ · sub-agent คิดอยู่ที่บ้าน'],
                 portal: ['ประตูอัญเชิญ', 'sub-agent เริ่มงาน (ปรากฏพร้อมแสงวาบ) / จบงาน (รายงาน แล้วหายไป)'],
                 beacon: ['ยกมือ + สัญญาณเหลือง', 'รอให้คุณอนุมัติ (permission)'],
                 hud: ['กระดานผู้ประกาศ (ทุกประเทศ)', 'ทุกประเทศมีกระดานผู้ประกาศของตัวเองเหนือเกาะ ขอบเป็นสีของประเทศ: ข้อมูลเดียวกับ status line ของ Claude Code ของ session นั้น (โฟลเดอร์ · branch, โมเดล (effort) · fast · ⚡ULTRACODE · โหมดสิทธิ์, แถบ ctx, โควตา 5 ชม. / 7 วัน, ค่าใช้จ่าย · เวลา · บรรทัด · tok/s ของคำตอบล่าสุด (จางเมื่อเกิน 1 นาที หายเมื่อเกิน 10 นาที), repo) เอเจนต์ทำงาน / ว่าง / ทั้งหมด และเฟสของ workflow · ปุ่มลูกศรพับเป็นป้ายย่อและกางกลับ (จำแยกต่อประเทศ บนมือถือพับไว้ก่อน) · ซูมออกไกลหรือกระดานจะทับกันจะแสดงเป็นป้ายย่อ · แตะกระดานเพื่อบินไปประเทศนั้น · ลากกระดานที่กางอยู่ (เมาส์หรือนิ้ว) เพื่อย้ายออกไปไม่ให้บัง: จะอยู่ตรงนั้นเทียบกับเกาะของมัน (จำแยกต่อประเทศ) · ดับเบิลคลิก / แตะสองครั้งที่หัวกระดานเพื่อวางกลับที่เดิม'],

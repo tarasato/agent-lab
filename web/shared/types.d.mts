@@ -11,7 +11,7 @@
 export type EventType =
   | 'session' | 'prompt' | 'tool_start' | 'tool_end' | 'wait' | 'agent_start' | 'agent_stop'
   | 'stop' | 'compact' | 'session_end' | 'usage' | 'think' | 'statusline' | 'repo' | 'country' | 'xmsg'
-  | 'session_gone';
+  | 'session_gone' | 'workflow';
 export type TalkKind = 'task' | 'report' | 'chat';
 export type LinkKind = 'send' | 'handback' | 'xsession';
 export type PromptSource = 'telegram' | 'terminal' | 'channel';
@@ -66,6 +66,7 @@ export interface LabEvent {
   agentType?: string;
   phase?: string;
   batch?: string;
+  runState?: 'running' | 'done' | 'failed' | 'stopped';
   cwd?: string;
   ok?: boolean;
   /** Replay, idle notification or inferred timeout. */
@@ -128,6 +129,7 @@ export interface Agent {
   waiting: boolean;
   parentToolUseId?: string;
   parentId?: string;
+  outcome?: 'failed' | 'stopped';
 }
 
 export interface Repo {
@@ -152,6 +154,8 @@ export interface Session {
   ended: boolean;
   hasActivity: boolean;
   agents: Record<string, Agent>;
+  workflow?: Pick<LabEvent, 'ts' | 'batch' | 'label' | 'phase' | 'runState'>[];
+  retired?: Pick<Agent, 'id' | 'batch' | 'phase' | 'label' | 'startedAt' | 'endedAt' | 'outcome' | 'parentId'>[];
   pendingLabels: string[];
   spawns: Record<string, { label: string; type: string; parent?: string }>;
   talk: Talk | null;

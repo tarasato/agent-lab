@@ -4,7 +4,9 @@
 // - districts: one building per kind of activity (same stations as the lab)
 // - quarters: one per workflow run (phases = streets), one per same-type spawn burst, one commons
 // - a walk grid (8 px cells) with A* paths, a camera (pan / zoom / pinch / follow) and hit-testing
-import { groupAgents } from './groups.mjs';
+import { isWorkflow, runsFor } from './runs.mjs';
+import type { Run } from './runs.mjs';
+import { groupAgents, groupColor } from './groups.mjs';
 import type { Agent, Session } from './types.mjs';
 
 // ------------------------------------------------------------ model types
@@ -158,30 +160,27 @@ const COMMONS_COLOR = '#8fa0d8';
  * - one per workflow run (batch): its phases (Build / Review / Fix …) are the streets, in start order
  * - one per labelled burst of same-type spawns (e.g. 3+ Explore agents launched together)
  * - 'commons' for every other sub-agent (plain spawns, mixed-type bursts)
- * Done agents keep their (dark) house while the session still lists them: a street shows done / total.
+ * The world supplies visible runs after folding. Standalone callers get all known runs.
  * Only script-authored phase names and agent types are used as labels.
  */
-export function cityQuarters(session: Pick<Session, 'agents'> | null | undefined): Quarter[] {
+export function cityQuarters(session: Pick<Session, 'agents'> | null | undefined, runs?: Run[]): Quarter[] {
   const agents: Record<string, Agent> = (session && session.agents) || {};
   const startOf = (ids: string[]) => Math.min(...ids.map((id) => (agents[id] ? agents[id].startedAt : Infinity)));
   const out: (Quarter & { at: number })[] = [];
-  const byKey = new Map<string, Quarter & { at: number }>();
   const inGroup = new Set<string>();
-  let wf = 0;
-  for (const g of groupAgents(session)) {
+  // Include only visible workflow streets. Archived residents still have houses.
+  for (const run of runs ?? (session ? runsFor(session) : [])) {
+    out.push({ key: 'wf:' + run.id, kind: 'workflow', at: run.start, label: '',
+      streets: run.phases.map(p => ({ key: run.id + '/' + p.name, label: p.name,
+        color: groupColor(p.name), members: p.agents.map(a => a.id) })) });
+  }
+  const ordinary = { agents: Object.fromEntries(Object.entries(agents).filter(([, a]) => !isWorkflow(a))) };
+  for (const g of groupAgents(ordinary)) {
     if (!g.label) continue;
-    const first: Partial<Agent> = agents[g.members[0]] || {};
-    const workflow = !!first.phase;
-    const qk = workflow ? 'wf:' + (first.batch || '') : 'sq:' + g.key;
-    let q = byKey.get(qk);
-    if (!q) {
-      q = { key: qk, kind: (workflow ? 'workflow' : 'squad') as QuarterKind, label: workflow ? `Workflow ${++wf}` : `${g.label} squad`, streets: [], at: startOf(g.members) };
-      byKey.set(qk, q); out.push(q);
-    }
-    q.streets.push({ key: g.key, label: g.label, color: g.color, members: g.members.slice() });
+    out.push({ key: 'sq:' + g.key, kind: 'squad', label: g.label + ' squad', at: startOf(g.members), streets: [g] });
     for (const id of g.members) inGroup.add(id);
   }
-  const rest = Object.values(agents).filter((a) => a.id !== 'main' && a.kind !== 'head' && !inGroup.has(a.id))
+  const rest = Object.values(ordinary.agents).filter((a) => a.id !== 'main' && a.kind !== 'head' && !inGroup.has(a.id))
     .sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
   if (rest.length) out.push({ key: 'commons', kind: 'commons', label: 'Commons', streets: [{ key: 'commons', label: '', color: COMMONS_COLOR, members: rest.map((a) => a.id) }], at: rest[0].startedAt });
   // workflow numbers follow the order the runs started
@@ -1136,7 +1135,7 @@ export function touchSlop(e: { w: number; h: number }, touchPx: number): { sx: n
  * Returns the entity or null.
  */
 export function hitTest<E extends HitBox>(entities: Iterable<E>, wx: number, wy: number, { slop = 0, touchPx = 0 }: { slop?: number; touchPx?: number } = {}): E | null {
-  const rank: Record<string, number> = { agent: 3, overflow: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1 };
+  const rank: Record<string, number> = { agent: 3, overflow: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1, run: 1 };
   let best: E | null = null, bestD = 0;
   for (const e of entities) {
     const a = e.kind === 'agent' ? slop : 0;

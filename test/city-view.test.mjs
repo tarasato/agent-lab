@@ -41,6 +41,9 @@ function fakeEl(tag) {
     getContext() { return el.ctx ||= fakeCtx(); },
     getBoundingClientRect() { return { left: 0, top: 0, right: el.width, bottom: tag === 'div' ? 30 : el.height, width: el.width, height: el.height }; },
     setPointerCapture() {},
+    showModal() { el.open = true; },
+    close() { el.open = false; },
+    focus() {}, scrollIntoView() {}, querySelectorAll() { return []; },
   };
   return el;
 }
@@ -95,6 +98,34 @@ const mkSession = (id, list, extra = {}) => {
   return { id, agents, hasActivity: true, cwd: '/x', title: '', startedAt: 1, lastAt: 1_000_000, ended: false, repos: {}, homeRepo: '', ...extra };
 };
 const live = (h) => Object.values(h.session.agents).filter((a) => a.kind !== 'head' && a.status !== 'done');
+
+test('workflow phase opens a timeline, finished rows open cards, then the board folds without clock rebuilds', () => {
+  const h = harness({ islands: true, w: 1400, h: 960 });
+  const sid = 'world-brimstone';
+  h.session = mkSession(sid, [agent('a', 0, { label: 'audit', batch: 'wf_1', phase: 'Review' })]);
+  h.tick(80, 20);
+  const K = h.city.debug.countries.get(sid);
+  Object.assign(h.session.agents.a, { status: 'done', outcome: 'failed', endedAt: h.clock });
+  h.tick(80, 18);
+  assert.equal(K.layerBuilds, 1);
+  const dialog = h.view.parentElement.children.find(el => el.tag === 'dialog');
+  const r = K.node.expansions[0].blocks[0].box, cam = h.city.debug.cam, k = h.view.width / cam.w;
+  for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, {
+    type, pointerId: 1, pointerType: 'touch', clientX: (K.wc.x + r.x + r.w / 2 - cam.x) * k,
+    clientY: (K.wc.y + r.y + r.h / 2 - cam.y) * k,
+  });
+  assert.ok(dialog.open);
+  assert.match(dialog.innerHTML, /failed 1/);
+  dialog.fire('click', { target: { closest: () => ({ dataset: { agent: 'a' } }) } });
+  assert.equal(dialog.open, false);
+  assert.match(h.card.innerHTML, /audit/);
+  assert.match(h.card.innerHTML, /failed/);
+  h.advance(600_000); h.tick();
+  assert.equal(K.node.expansions.length, 0);
+  h.bar.children.at(-1).fire('click', {});
+  assert.match(dialog.innerHTML, /Recent runs/);
+  assert.match(dialog.innerHTML, /wf_1/);
+});
 
 test('node: no actors, paths or walkers, stable cached packages, chip, board and +N taps', () => {
   const h = harness({ islands: true, w: 1500, h: 940 });

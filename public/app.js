@@ -399,7 +399,7 @@ let frameGroups = [], groupsAt = -1e9;
 function refreshGroups() {
     const fid = focusId();
     const s = fid ? state.sessions[fid] : undefined;
-    frameGroups = s ? groupAgents(s).filter((g) => g.label) : [];
+    frameGroups = s ? groupAgents(s, { other: T.runs.other }).filter((g) => g.label) : [];
 }
 function frame(ts) {
     const dt = Math.min(0.05, (ts - last) / 1000);
@@ -907,7 +907,7 @@ function renderPanel(force) {
             const li = document.createElement('li');
             const st = effectiveStation(ag);
             const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
-            li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
+            li.className = 'agent ' + (ag.outcome || statusKey) + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
             li.dataset.aid = ag.id;
             const color = ag.kind === 'head' ? foreignAgent(s)?.color || PAL.cyan : looks(`${sid}/${ag.id}`).coat;
             const elapsed = (ag.endedAt || now()) - ag.startedAt;
@@ -918,7 +918,7 @@ function renderPanel(force) {
             const pm = ag.status === 'done' ? null : agentPerm(s, ag);
             const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
             li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? headName(s, T.head) : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
-        <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
+        <div class="row sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${perm}${tools}${tok}${rate}</div>`;
             return li;
         };
@@ -944,16 +944,16 @@ function renderPanel(force) {
         const head = ags.find((a) => a.kind === 'head');
         if (head)
             list.appendChild(row(head));
-        const groups = groupAgents(s).filter((g) => g.label);
+        const groups = groupAgents(s, { other: T.runs.other }).filter((g) => g.label);
         const inGroup = new Set();
         for (const g of groups) {
             const members = ags.filter((a) => g.members.includes(a.id));
             if (!members.length)
                 continue;
             members.forEach((a) => inGroup.add(a.id));
-            const c = { working: 0, waiting: 0, done: 0 };
+            const c = { working: 0, waiting: 0, done: 0, failed: 0 };
             for (const a of members)
-                c[a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
+                c[a.outcome === 'failed' ? 'failed' : a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
             const wrap = document.createElement('li');
             wrap.className = 'group-wrap';
             const det = document.createElement('details');
@@ -967,6 +967,8 @@ function renderPanel(force) {
             if (c.waiting)
                 parts.push(`${c.waiting} ${T.groups.waiting}`);
             parts.push(`${c.done} ${T.groups.done}`);
+            if (c.failed)
+                parts.push(`${c.failed} ${T.runs.failed}`);
             det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
             const ul = document.createElement('ul');
             fill(ul, members, g.key);

@@ -112,6 +112,23 @@ test('tail: finished workflow agents never walk in; live ones leave on journal r
   fs.rmSync(f.root, { recursive: true, force: true });
 });
 
+test('workflow results and final state are safe and idempotent, even without a phase', async t => {
+  const f = fixture({ agents: { a: { phase: '', label: 'job', state: 'running' } } });
+  const lab = createLabServer({ port: 0, projectsRoot: f.root });
+  t.after(async () => { await lab.close(); fs.rmSync(f.root, { recursive: true, force: true }); });
+  lab.backfill();
+  const s = lab.state.sessions[f.sid];
+  assert.equal(s.agents.a.batch, f.run);
+  fs.appendFileSync(path.join(f.wf, 'journal.jsonl'), L({ type: 'result', agentId: 'a', ok: false, result: 'private' }) + '\n');
+  fs.mkdirSync(path.join(f.sessionDir, 'workflows'));
+  fs.writeFileSync(path.join(f.sessionDir, 'workflows', f.run + '.json'), L({ status: 'cancelled' }));
+  lab.sync();
+  assert.equal(s.agents.a.outcome, 'failed');
+  assert.equal(s.workflow[0].runState, 'stopped');
+  assert.ok(!JSON.stringify(s).includes('private'));
+  assert.equal(lab.sync(), 0);
+});
+
 test('server restart (hooks only): backfill rebuilds head + running workflow agents from files', async () => {
   const f = fixture({ agents: { b1: { phase: 'Build', label: 'build', state: 'result' }, v1: { phase: 'Verify', label: 'final-verify', state: 'running' } } });
   const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: f.root });

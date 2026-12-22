@@ -35,6 +35,7 @@ pub struct JournalRec {
     pub buf: Vec<u8>,
     pub started: IndexMap<String, Started>,
     pub results: IndexSet<String>,
+    pub failed: IndexSet<String>,
 }
 
 /// `JournalCache`: only appended bytes are read per call; at most JOURNAL_MAX_FILES (oldest dropped).
@@ -42,8 +43,8 @@ pub struct JournalRec {
 #[derive(Debug, Default)]
 pub struct JournalCache {
     pub files: IndexMap<PathBuf, JournalRec>,
-    /// run json path → (mtimeMs, size, ended)
-    pub runs: IndexMap<PathBuf, (f64, u64, bool)>,
+    /// run json path → (mtimeMs, size, state)
+    pub runs: IndexMap<PathBuf, (f64, u64, &'static str)>,
 }
 
 /// Read `[pos, pos + min(size - pos, 8 MiB))` of `file`. None on any error.
@@ -116,10 +117,15 @@ impl JournalCache {
                         label: short_if_string(field(&j, "label"), 40),
                         phase: short_if_string(field(&j, "phase"), 24),
                     };
+                    rec.results.shift_remove(aid);
+                    rec.failed.shift_remove(aid);
                     rec.started.insert(aid.to_string(), s);
                 }
                 Some("result") => {
                     rec.results.insert(aid.to_string());
+                    if j["ok"] == false || j["status"] == "failed" || j["isError"] == true {
+                        rec.failed.insert(aid.to_string());
+                    }
                 }
                 _ => {}
             }
@@ -129,29 +135,39 @@ impl JournalCache {
 
     /// `runEnded(sessionDir, run)`: `<sessionDir>/workflows/<run>.json` exists with a final status.
     pub fn run_ended(&mut self, session_dir: &Path, run: &str) -> bool {
+        !matches!(self.run_state(session_dir, run), "" | "running")
+    }
+
+    fn run_state(&mut self, session_dir: &Path, run: &str) -> &'static str {
         if !safe_id(run) {
-            return false;
+            return "";
         }
         let f = session_dir.join("workflows").join(format!("{run}.json"));
-        let Ok(st) = std::fs::metadata(&f) else { return false };
+        let Ok(st) = std::fs::metadata(&f) else { return "" };
         let (mtime, size) = (mtime_ms(&st), st.len());
-        if let Some(&(m, s, ended)) = self.runs.get(&f) {
+        if let Some(&(m, s, state)) = self.runs.get(&f) {
             if m == mtime && s == size {
-                return ended;
+                return state;
             }
         }
-        let ended = match read_json(&f) {
+        let state = match read_json(&f) {
             Some(j) => {
                 let s = field(&j, "status").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
-                !s.is_empty() && !["running", "pending", "started", "queued"].contains(&s.as_str())
+                match s.as_str() {
+                    "" => "",
+                    "running" | "pending" | "started" | "queued" => "running",
+                    "failed" | "error" => "failed",
+                    "stopped" | "aborted" | "canceled" | "cancelled" | "interrupted" => "stopped",
+                    _ => "done",
+                }
             }
-            None => false,
+            None => "",
         };
-        self.runs.insert(f, (mtime, size, ended));
+        self.runs.insert(f, (mtime, size, state));
         if self.runs.len() > RUN_CACHE_MAX {
             self.runs.shift_remove_index(0);
         }
-        ended
+        state
     }
 }
 
@@ -229,6 +245,9 @@ pub struct AgentRec {
     pub birth: f64,
     pub done: bool,
     pub stale: bool,
+    pub failed: bool,
+    pub run_state: &'static str,
+    pub started: Option<Started>,
 }
 
 /// `/^agent-([\w-]{1,128})\.jsonl$/` (max = 128) or `/^agent-([\w-]+)\.jsonl$/` (max = usize::MAX).
@@ -264,7 +283,7 @@ pub fn session_agents(
     let session_dir = project_dir.join(sid);
     let sub = session_dir.join("subagents");
     let mut out = Vec::new();
-    let look = |out: &mut Vec<AgentRec>, dir: &Path, run: &str, results: Option<&IndexSet<String>>, ended: bool| {
+    let look = |out: &mut Vec<AgentRec>, dir: &Path, run: &str, journal: Option<&JournalRec>, state: &'static str| {
         for f in safe_readdir(dir) {
             let Some(aid) = agent_file_id(&f, 128) else { continue };
             let file = dir.join(&f);
@@ -280,8 +299,12 @@ pub fn session_agents(
                 birth: birth_or_mtime(&st),
                 done: false,
                 stale: now - mtime > idle_ms,
+                run_state: state,
+                failed: journal.is_some_and(|j| j.failed.contains(aid)),
+                started: journal.and_then(|j| j.started.get(aid).cloned()),
             };
-            if !run.is_empty() && (ended || results.is_some_and(|r| r.contains(aid))) {
+            if !run.is_empty() && (!matches!(state, "" | "running") || journal.is_some_and(|j| j.results.contains(aid)))
+            {
                 rec.done = true;
             } else if !rec.stale {
                 let meta = read_agent_meta(&rec.meta_file, run);
@@ -294,12 +317,12 @@ pub fn session_agents(
         }
     };
     if plain {
-        look(&mut out, &sub, "", None, false);
+        look(&mut out, &sub, "", None, "");
     }
     for w in workflow_dirs(&sub) {
-        let ended = journals.run_ended(&session_dir, &w.name);
+        let state = journals.run_state(&session_dir, &w.name);
         let jr = journals.read(&w.dir.join("journal.jsonl"));
-        look(&mut out, &w.dir, &w.name, Some(&jr.results), ended);
+        look(&mut out, &w.dir, &w.name, Some(jr), state);
     }
     out
 }
@@ -324,6 +347,8 @@ pub(crate) fn agent_start_value(sid: &str, aid: &str, meta_file: &Path, run: &st
     }
     if !meta.phase.is_empty() {
         o.insert("phase".into(), meta.phase.into());
+    }
+    if !run.is_empty() {
         o.insert("batch".into(), short(run, 24).into());
     }
     Value::Object(o)
@@ -336,7 +361,16 @@ pub(crate) fn num_value(x: f64) -> Value {
 
 /// `startEvent(sid, rec, ts)` → raw `agent_start` event (goes through sanitize when published).
 pub fn start_event(sid: &str, rec: &AgentRec, ts: f64) -> Value {
-    agent_start_value(sid, &rec.aid, &rec.meta_file, &rec.run, ts)
+    let mut e = agent_start_value(sid, &rec.aid, &rec.meta_file, &rec.run, ts);
+    if let Some(m) = &rec.started {
+        if e.get("label").is_none() && !m.label.is_empty() {
+            e["label"] = m.label.clone().into();
+        }
+        if e.get("phase").is_none() && !m.phase.is_empty() {
+            e["phase"] = m.phase.clone().into();
+        }
+    }
+    e
 }
 
 /// `agentFinished(projectDir, sid, aid, {journals})` (false when unknown).

@@ -26,6 +26,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "country",
     "xmsg",
     "session_gone",
+    "workflow",
 ];
 
 /// `repo` event payload `{key, name, branch, kind}` (key = hashed path; never a path itself).
@@ -92,6 +93,8 @@ pub struct LabEvent {
     pub phase: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub batch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub run_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
