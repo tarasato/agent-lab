@@ -133,9 +133,12 @@ test('current mode: transcript when it is from this process, else the start mode
   const proc = { at: Date.now() - 60000, flag: 'bypassPermissions' };
   assert.equal(currentMode(j, null), null, 'nothing known');
   assert.equal(currentMode(j, proc), 'bypassPermissions', 'before the first prompt');
-  fs.writeFileSync(t, '{"type":"permission-mode","permissionMode":"plan"}\n');
+  const said = (ms) => JSON.stringify({ type: 'user', timestamp: new Date(ms).toISOString(), message: { content: 'x' } }) + '\n';
+  fs.writeFileSync(t, said(proc.at - 5000) + '{"type":"permission-mode","permissionMode":"plan"}\n' + JSON.stringify({ type: 'attachment', timestamp: new Date().toISOString() }) + '\n');
+  assert.equal(currentMode(j, proc), 'bypassPermissions', 'resumed: the last message is older than the process, even if the file is not');
+  assert.equal(currentMode(j, null), 'plan', 'process unknown: the transcript counts');
+  fs.appendFileSync(t, said(proc.at + 5000));
   assert.equal(currentMode(j, proc), 'plan', 'changed during the session');
-  assert.equal(currentMode(j, { ...proc, at: Date.now() + 60000 }), 'bypassPermissions', 'resumed: the record is older than the process');
   fs.appendFileSync(t, JSON.stringify({ type: 'user', isSidechain: true, permissionMode: 'auto' }) + '\n' + JSON.stringify({ type: 'user', message: { x: { permissionMode: 'auto' } } }) + '\n');
   assert.equal(permissionMode(t), 'plan', 'only main-chain, top-level fields');
   fs.appendFileSync(t, JSON.stringify({ type: 'attachment', x: 'y'.repeat(5000) }) + '\n');
