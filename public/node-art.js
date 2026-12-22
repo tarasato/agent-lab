@@ -1,7 +1,6 @@
-import { bezierAt } from '/lib/world.mjs';
 import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
-import { colors, progress, elapsed, runTitle } from './runs.js';
+import { agentCount, colors, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, TRAVEL } from './node.js';
 const palettes = [
@@ -114,8 +113,14 @@ export function buildNodeStatic(city, board) {
         }
     }
     g.restore();
-    for (const x of [100, 900])
+    const port = board.socket, side = port.h > port.w;
+    const plug = centre(port);
+    for (const corner of [100, 900])
         for (const y of [46, H - 46]) {
+            if (y > 46 && corner === 100 && !side && plug.y > main.y)
+                continue;
+            const routed = side && y === 46 && (corner < 500) === (plug.x < 500);
+            const x = routed ? (corner < 500 ? 280 : 720) : corner;
             bevel(g, x - 12, y - 10, 24, 24, ink);
             bevel(g, x - 10, y - 10, 20, 20, gold);
             bevel(g, x - 7, y - 7, 14, 14, '#536071', 4);
@@ -138,16 +143,6 @@ export function buildNodeStatic(city, board) {
                 fill(g, a + 2, y + 2, 6, 6, gold);
             }
     }
-    const port = board.socket, side = port.h > port.w;
-    const plug = centre(port);
-    if (side) {
-        const x = plug.x < 500 ? 46 : 954;
-        copper(g, [plug, { x, y: plug.y }, { x, y: 410 }, { x: x < 500 ? 252 : 748, y: 410 }]);
-    }
-    else if (plug.y < 100)
-        copper(g, [plug, { x: 500, y: main.y }]);
-    else
-        copper(g, [plug, { x: 540, y: plug.y - 40 }, { x: 954, y: plug.y - 40 }, { x: 954, y: 410 }, { x: 748, y: 410 }]);
     for (const block of blocks)
         copper(g, trunk(block), true);
     for (const right of [false, true]) {
@@ -251,7 +246,7 @@ export function drawExpansions(g, b, t, now, still, asleep, zoom) {
             if (active && p.phase.working)
                 pulse(g, p.input, colors.working, flow, still);
         }
-        text([runTitle(r, t), t[r.state], elapsed(r, now), r.count + ' ' + t.agents, progress(r, t)].join('   ·   '), mid.x, mid.y, e.title.w - 58, 23, colors[r.state]);
+        text([runTitle(r, t), t[r.state], elapsed(r, now), agentCount(r.count, t), progress(r, t)].join('   ·   '), mid.x, mid.y, e.title.w - 58, 23, colors[r.state]);
         for (const [i, p] of e.blocks.entries()) {
             const a = p.phase, { x, y, w, h } = p.box, cx = x + w / 2, color = colors[a.state];
             if (a.state !== 'coming')
@@ -260,7 +255,7 @@ export function drawExpansions(g, b, t, now, still, asleep, zoom) {
             g.lineWidth = 2;
             g.strokeRect(x, y, w, h);
             text(String(i + 1).padStart(2, '0') + '   ' + (a.name || t.other), cx, y + 16, w - 16, 22, color);
-            text(a.state === 'coming' ? t.coming : a.count + ' ' + t.agents + ' · ' + elapsed(a, now), cx, y + 39, w - 12, 17, white);
+            text(a.state === 'coming' ? t.coming : agentCount(a.count, t) + ' · ' + elapsed(a, now), cx, y + 39, w - 12, 17, white);
             if (a.state !== 'coming')
                 text(progress(a, t), cx, y + 60, w - 10, 16, a.failed ? colors.failed : color);
             for (const [j, c] of p.chips.entries()) {
@@ -436,32 +431,69 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     if (b.more.length)
         text('+' + b.more.length, b.overflow, 21, gold);
 }
-export function fibre(g, l, color, t, unit, working, messages, still) {
+export function fibre(g, path, color, t, pixel, working, messages, still) {
     const on = working > 0 || messages.length > 0;
+    const unit = Math.max(1.5, Math.min(2.4, pixel));
+    const { pts, length, at, connector } = path;
+    const chip = pts[0], header = pts[pts.length - 1], core = on ? color : '#526579';
     g.save();
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.beginPath();
-    g.moveTo(l.from.x, l.from.y);
-    g.quadraticCurveTo(l.ctrl.x, l.ctrl.y, l.to.x, l.to.y);
-    for (const [w, c] of [[10, '#051025'], [7, '#43617a'], [5, '#0b1b33'], [2, on ? color : '#445367']]) {
+    g.moveTo(chip.x, chip.y);
+    for (let i = 1; i < pts.length; i++)
+        g.lineTo(pts[i].x, pts[i].y);
+    for (const [w, c] of [[10, '#051025'], [7, '#587792'], [5, '#0b1b33'], [2.5, core]]) {
         g.strokeStyle = c;
         g.lineWidth = w * unit;
         g.stroke();
     }
-    fill(g, l.to.x - 5 * unit, l.to.y - 3 * unit, 10 * unit, 6 * unit, on ? color : '#465568');
-    if (!still) {
-        const n = Math.min(4, working);
-        for (let i = 0; i < n; i++) {
-            const u = (t * 0.32 + i / n) % 1;
-            for (let j = 3; j > 0; j--) {
-                const p = bezierAt(l.from, l.ctrl, l.to, Math.max(0, u - 0.009 * j));
+    // A metal socket straddles the chip rim, perpendicular to the last leg.
+    g.save();
+    g.translate(chip.x, chip.y);
+    g.rotate(Math.atan2(pts[1].y - chip.y, pts[1].x - chip.x));
+    bevel(g, -9, -17, 24, 34, ink, 4);
+    bevel(g, -6, -14, 18, 28, '#b0c8da', 3);
+    fill(g, -3, -10, 18, 20, ink);
+    fill(g, 0, -5, 16, 10, core);
+    g.restore();
+    fill(g, header.x - 5 * unit, header.y - 3 * unit, 10 * unit, 6 * unit, core);
+    if (still) {
+        const arrow = (distance, inbound, tint) => {
+            const p = at(distance), q = at(distance + (inbound ? -1 : 1));
+            g.save();
+            g.translate(p.x, p.y);
+            g.rotate(Math.atan2(q.y - p.y, q.x - p.x));
+            g.scale(unit, unit);
+            const tip = [{ x: -4, y: -4 }, { x: 2, y: 0 }, { x: -4, y: 4 }];
+            line(g, tip, ink, 5);
+            line(g, tip, tint, 2.5);
+            g.restore();
+        };
+        if (working) {
+            arrow(connector * 0.45, false, white);
+            arrow((connector + length) / 2, false, white);
+        }
+        for (const inbound of [true, false])
+            if (messages.some(m => m.inbound === inbound)) {
+                const f = inbound ? 0.75 : 0.2;
+                arrow(connector * f, inbound, gold);
+                arrow(connector + (length - connector) * f, inbound, gold);
+            }
+    }
+    else {
+        const packet = (u, inbound, tint) => {
+            for (let j = 4; j > 0; j--) {
+                const p = at(u * length + (inbound ? 1 : -1) * j * 2.5 * unit);
                 fill(g, p.x - unit, p.y - unit, 2 * unit, 2 * unit, white);
             }
-            light(g, bezierAt(l.from, l.ctrl, l.to, u), color, 3 * unit);
-        }
-        for (const u of messages)
-            light(g, bezierAt(l.from, l.ctrl, l.to, u), gold, 4 * unit);
+            light(g, at(u * length), tint, 3 * unit);
+        };
+        const n = Math.min(4, working);
+        for (let i = 0; i < n; i++)
+            packet((t * 0.32 + i / n) % 1, false, color);
+        for (const m of messages)
+            packet(m.u, m.inbound, gold);
     }
     g.restore();
 }

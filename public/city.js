@@ -12,7 +12,7 @@
 import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, progress, runPanel, runTitle } from './runs.js';
+import { colors, elapsed, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS } from '/lib/touch.mjs';
 import { ambience } from '/lib/ambience.mjs';
@@ -83,7 +83,7 @@ export function createWorld(env) {
     let world = W.buildWorld([]);
     let worldSig = null;
     let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
-    let links = []; // every country's ley-line to the shared Datacenter
+    let links = [];
     let dcB = null; // where the mainboard lies on the Datacenter island (world px)
     let dcFly = false; // the auto camera frames the mainboard (tap the island / B)
     let procsOpen = false; // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
@@ -357,6 +357,7 @@ export function createWorld(env) {
                 K.node.socket = socket;
                 l.from = W.toWorld(wc, N.centre(socket));
                 l.ctrl = socket.h > socket.w ? { x: l.to.x, y: l.from.y } : { x: l.from.x, y: l.to.y };
+                l.fibre = N.fibrePath(socket, l);
             }
             dcB = W.dcBoard(world);
             boardListAt = -1e9;
@@ -828,9 +829,9 @@ export function createWorld(env) {
                 continue;
             const u = (nowP - m.born) / m.dur;
             if (m.from.sid === sid && u <= 0.5)
-                out.push(u * 2);
+                out.push({ u: u * 2, inbound: false });
             if (m.to.sid === sid && u >= 0.5 && u <= 1)
-                out.push(2 - u * 2);
+                out.push({ u: 2 - u * 2, inbound: true });
         }
         return out;
     }
@@ -1988,19 +1989,19 @@ export function createWorld(env) {
         const signalTime = performance.now();
         for (const l of links) {
             const K = countries.get(l.sid);
-            if (!K?.wc || !C.inView(cam, C.boundsOf([l.from, l.ctrl, l.to], 16), 0, aspect()))
+            if (!K?.wc || !C.inView(cam, C.boundsOf(l.fibre?.pts ?? [l.from, l.ctrl, l.to], 24), 0, aspect()))
                 continue;
             const messages = fibreMessages(l.sid, signalTime);
-            if (K.node) {
+            if (K.node && l.fibre) {
                 let working = K.sleeping ? 0 : K.node.expansions.reduce((n, e) => n + e.run.working, 0);
                 if (!K.sleeping)
                     for (const chip of K.node.chips.values())
                         if (!chip.end && N.activeStation(chip.agent, effectiveStation(chip.agent)))
                             working++;
-                NA.fibre(c, l, K.wc.color, t, Math.max(1, D / k), working, messages, reduced.matches);
+                NA.fibre(c, l.fibre, K.wc.color, t, D / k, working, messages, reduced.matches);
             }
             else if (!reduced.matches)
-                for (const u of messages)
+                for (const { u } of messages)
                     NA.light(c, W.bezierAt(l.from, l.ctrl, l.to, u), CA.CPAL.amber, 4 * D / k);
         }
         c.restore();
@@ -2215,8 +2216,7 @@ export function createWorld(env) {
             if (!inV(q))
                 continue;
             const run = runOf(q);
-            const qt = run ? (run.name || T.runs.workflow + ' ' + q.label.split(' ').at(-1)).toUpperCase()
-                + ' · ' + T.runs[run.state] + ' · ' + elapsed(run, at) + ' · ' + T.runs.failed + ' ' + run.failed : q.label.toUpperCase();
+            const qt = run ? runPlaque(run, q.label, at, T.runs) : q.label.toUpperCase();
             const qp = S(ox + q.x + 6, oy + q.y + C.QUARTER_HEAD / 2, k);
             if (run)
                 qp.y -= Math.max(0, pfs * 1.3 + 2 * D - (C.QUARTER_HEAD / 2 + 4) * k);
@@ -2246,7 +2246,7 @@ export function createWorld(env) {
                     continue;
                 const done = st.houses.filter((h) => !s || !s.agents[h.aid] || s.agents[h.aid].status === 'done').length;
                 const txt = phase ? (phase.name || T.runs.other).toUpperCase() + ' · ' + T.runs[phase.state]
-                    + (phase.state === 'coming' ? '' : ' · ' + elapsed(phase, at) + ' · ' + progress(phase, T.runs, true))
+                    + (phase.state === 'coming' ? '' : ' · ' + elapsed(phase, at) + ' · ' + progress(phase, T.runs))
                     : plaqueText(st.label.toUpperCase(), `${done}/${st.houses.length}`, (x) => c.measureText(x).width, Math.max(80 * D, 110 * k));
                 const w = Math.min(c.measureText(txt).width + pfs, Math.max(160 * D, (q.w - 20) * k));
                 let p = S(ox + q.x + 12, oy + st.y + 4, k);
@@ -2795,8 +2795,13 @@ export function createWorld(env) {
                     const K = countries.get(l.sid);
                     g.strokeStyle = K && K.wc ? A.hexA(K.wc.color, K.sleeping ? 0.3 : 0.75) : 'rgba(255,255,255,0.5)';
                     g.beginPath();
-                    g.moveTo(l.from.x * sx, l.from.y * sx);
-                    g.quadraticCurveTo(l.ctrl.x * sx, l.ctrl.y * sx, l.to.x * sx, l.to.y * sx);
+                    if (l.fibre)
+                        for (const p of l.fibre.pts)
+                            g.lineTo(p.x * sx, p.y * sx);
+                    else {
+                        g.moveTo(l.from.x * sx, l.from.y * sx);
+                        g.quadraticCurveTo(l.ctrl.x * sx, l.ctrl.y * sx, l.to.x * sx, l.to.y * sx);
+                    }
                     g.stroke();
                 }
                 const c0 = world.dc.core;

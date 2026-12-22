@@ -3,7 +3,7 @@
 export const I18N = {
   en: {
     runs: {
-      title: 'Runs', workflow: 'Workflow', recent: 'Recent runs', other: 'Other', agents: 'agents', timeline: 'Timeline',
+      title: 'Runs', workflow: 'Workflow', recent: 'Recent runs', other: 'Other', agent: 'agent', agents: 'agents', timeline: 'Timeline',
       running: 'running', done: 'done', working: 'working', waiting: 'waiting', failed: 'failed', stopped: 'stopped',
       coming: 'up next', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
     },
@@ -125,7 +125,7 @@ export const I18N = {
   // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
   th: {
     runs: {
-      title: 'รัน', workflow: 'เวิร์กโฟลว์', recent: 'รันล่าสุด', other: 'อื่น ๆ', agents: 'เอเจนต์', timeline: 'ไทม์ไลน์',
+      title: 'รัน', workflow: 'เวิร์กโฟลว์', recent: 'รันล่าสุด', other: 'อื่น ๆ', agent: 'เอเจนต์', agents: 'เอเจนต์', timeline: 'ไทม์ไลน์',
       running: 'กำลังทำงาน', done: 'เสร็จ', working: 'ทำงาน', waiting: 'รอ', failed: 'ล้มเหลว', stopped: 'หยุดแล้ว',
       coming: 'ถัดไป', longest: 'นานที่สุด', close: 'ปิดรายการรัน', parent: 'ผู้เรียก', all: 'ทุกรัน',
     },

@@ -5,6 +5,7 @@ import { applyEvent, createState } from '../lib/state.mjs';
 import { buildWorld, countries } from '../lib/world.mjs';
 import { schedule } from '../parity/demo-schedule.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
+import { I18N } from '../public/i18n.js';
 
 const lib = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export function resolve(s, c, next) { return next(s.startsWith('/lib/') ? ${JSON.stringify(lib)} + s.slice(5) : s, c); }`));
@@ -88,21 +89,101 @@ test('nested spawn is tied to its tool caller, then reports, powers down and rel
   assert.deepEqual(N.centre(b.chips.get('p').box), pos);
 });
 
-test('idle boards and fibres are still, reduced motion freezes working lights', () => {
+// Clip the complete segment against both axes, including diagonals and stroke clearance.
+function crosses(a, b, r, pad = 0) {
+  let lo = 0, hi = 1;
+  for (const [k, size] of [['x', 'w'], ['y', 'h']]) {
+    const min = r[k] - pad, max = r[k] + r[size] + pad, d = b[k] - a[k];
+    if (!d) {
+      if (a[k] < min || a[k] > max) return false;
+    } else {
+      const u = (min - a[k]) / d, v = (max - a[k]) / d;
+      lo = Math.max(lo, Math.min(u, v));
+      hi = Math.min(hi, Math.max(u, v));
+    }
+  }
+  return lo <= hi;
+}
+
+test('all four fibre lanes reach the controller and clear labels, stations, packages and workflow boards at 0..64', () => {
+  for (const workflows of [false, true]) {
+    const state = createState(), b = N.newBoard();
+    event(state, 'main', 'prompt');
+    if (workflows) for (let i = 0; i < 8; i++) {
+      event(state, 'w' + i, 'agent_start', { batch: i ? 'wide' : 'first', phase: 'phase' + i });
+    }
+    for (let n = 0; n <= 64; n++) {
+      if (n) event(state, 'a' + n, 'agent_start', { ts: ts + n });
+      N.populate(b, state.sessions.s, ts + 100);
+      assert.equal(b.expansions.length, workflows ? 2 : 0);
+      const labels = [];
+      art.nodeLabels({ fillText(s, x, y, w) {
+        const h = parseFloat(this.font.split(' ')[1]);
+        labels.push({ x: x - w / 2, y: y - h / 2, w, h });
+      } }, b, I18N.en.island, 'Main agent', 0.35, 1, () => false, ts, false);
+      assert.equal(labels.length, N.blocks.length + n + 1);
+      const obstacles = [...N.blocks, ...labels, ...[...b.chips.values()].filter(c => c.slot >= 0).map(c => c.box)];
+      for (const e of b.expansions) for (const { input } of e.blocks) {
+        for (let i = 1; i < input.length; i++) {
+          assert.ok(!obstacles.some(r => crosses(input[i - 1], input[i], r, 4)), 'workflow bus ' + n);
+        }
+      }
+      obstacles.push(...b.expansions.map(e => e.box));
+      const wc = { x: 0, y: 0, w: b.width, h: b.height };
+      for (const to of [{ x: -200, y: 100 }, { x: b.width + 200, y: 100 }, { x: 400, y: -200 }, { x: 400, y: b.height + 200 }]) {
+        const socket = N.socket(wc, to), lane = N.fibreLane(socket), from = N.centre(socket);
+        const chip = lane.at(-1);
+        assert.deepEqual(lane[0], from);
+        assert.ok(crosses(chip, chip, N.main) && !crosses(chip, chip, N.main, -0.01));
+        for (let i = 1; i < lane.length; i++) {
+          const a = lane[i - 1], p = lane[i], dx = Math.abs(a.x - p.x), dy = Math.abs(a.y - p.y);
+          assert.ok((dx || dy) && (!dx || !dy || dx === dy));
+          assert.ok(!crosses(a, p, N.main, -0.01));
+          assert.ok(!obstacles.some(r => crosses(a, p, r, 12)), JSON.stringify({ n, workflows, a, p }));
+        }
+        const path = N.fibrePath(socket, { from, ctrl: { x: to.x, y: from.y }, to });
+        assert.deepEqual(path.at(0), chip);
+        assert.deepEqual(path.at(path.connector), from);
+        assert.deepEqual(path.at(path.length), to);
+        for (const d of [-1, 1]) {
+          const p = path.at(path.connector + d);
+          assert.ok(Math.abs(Math.hypot(p.x - from.x, p.y - from.y) - 1) < 1e-6);
+        }
+      }
+    }
+  }
+});
+
+test('idle boards and fibres are still, reduced motion uses fixed directional arrows', () => {
   const state = createState(), b = N.newBoard();
   event(state, 'main', 'stop');
   N.populate(b, state.sessions.s, ts);
-  const link = { from: { x: 1, y: 1 }, ctrl: { x: 60, y: 0 }, to: { x: 100, y: 70 } };
-  function paint(time, working, still) {
+  const link = { from: N.centre(N.port), ctrl: { x: 500, y: -100 }, to: { x: 700, y: -100 } };
+  const path = N.fibrePath(N.port, link);
+  function paint(time, working, still, messages = []) {
     const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); return ctx; } });
     art.drawNode(ctx, b, ts + time, a => a.station, still, false);
-    art.fibre(ctx, link, '#ffffff', time / 1000, 1, working, [], still);
+    art.fibre(ctx, path, '#ffffff', time / 1000, 1, working, messages, still);
     return calls;
   }
   assert.deepEqual(paint(20, 0, false), paint(700, 0, false));
   event(state, 'main', 'prompt');
   assert.notDeepEqual(paint(20, 1, false), paint(700, 1, false));
   assert.deepEqual(paint(20, 1, true), paint(700, 1, true));
+  const arrows = (u, inbound) => paint(20, 0, true, [{ u, inbound }]).filter(([k]) => k === 'rotate').slice(1);
+  assert.equal(arrows(0.1, true).length, 2);
+  assert.deepEqual(arrows(0.1, true), arrows(0.9, true));
+  assert.equal(arrows(0.1, true)[0][1], Math.PI / 2);
+  assert.equal(arrows(0.1, false)[0][1], -Math.PI / 2);
+  // The packet head is on the same point in either direction, with its tail behind it.
+  for (const inbound of [true, false]) {
+    const u = path.connector / path.length;
+    const calls = paint(20, 0, false, [{ u, inbound }]).filter(([k]) => k === 'fillRect');
+    const [, x, y, w, h] = calls.at(-2);
+    assert.ok(Math.abs(x + w / 2 - link.from.x) <= 0.5);
+    assert.ok(Math.abs(y + h / 2 - link.from.y) <= 0.5);
+    assert.equal(calls.at(-7)[2] < link.from.y, inbound);
+  }
 });
 
 test('world and swarm demos put 3 and 50 working sub-agents on nodes alongside a city', () => {

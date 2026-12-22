@@ -10,13 +10,18 @@ export function elapsed(r: { start: number | null; end: number | null }, now: nu
   const sec = Math.max(0, Math.floor(((r.end ?? now) - r.start) / 1000));
   return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
 }
-export function progress(r: Phase | Run, t: Text, full = false) {
+export const agentCount = (n: number, t: Text) => n + ' ' + (n === 1 ? t.agent : t.agents);
+export function runPlaque(run: Run, label: string, now: number, t: Text) {
+  const title = run.name || t.workflow + ' ' + label.split(' ').at(-1);
+  return [title.toUpperCase(), t[run.state], elapsed(run, now), ...failures(run, t)].join(' · ');
+}
+const failures = (r: Phase | Run, t: Text) => r.failed > 0 ? [t.failed + ' ' + r.failed] : [];
+export function progress(r: Phase | Run, t: Text) {
   if (r.state === 'coming') return t.coming;
   const parts = [t.done + ' ' + r.done + (r.total === null ? '' : '/' + r.total)];
-  if (full || r.total === null) parts.push(t.working + ' ' + r.working);
+  if (r.working > 0) parts.push(t.working + ' ' + r.working);
   if (r.waiting) parts.push(t.waiting + ' ' + r.waiting);
-  if (full || r.failed) parts.push(t.failed + ' ' + r.failed);
-  return parts.join(' · ');
+  return parts.concat(failures(r, t)).join(' · ');
 }
 export const runTitle = (r: Run, t: Text) => r.name || r.id || t.workflow;
 export interface Entry { sid: string; country: string; run: Run; recent: boolean }
@@ -27,7 +32,7 @@ export function detailHTML(run: Run, now: number, t: Text) {
   const all = groups.flat();
   const longest = all.reduce((best, b) => b.ms > best.ms ? b : best, all[0]);
   const labels = new Map(all.map(b => [b.a.id, b.a.label]));
-  const summary = [elapsed(run, now), run.count + ' ' + t.agents, progress(run, t, true)].join(' · ');
+  const summary = [elapsed(run, now), agentCount(run.count, t), progress(run, t)].join(' · ');
   return `<div class="run-summary">${esc(summary)}</div>
     <div class="run-axis"><b>${t.timeline}</b><span>0:00</span><span>${elapsed(run, now)}</span></div>` +
     run.phases.map((p, i) => `<section style="--signal:${colors[p.state]}">

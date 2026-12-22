@@ -670,7 +670,11 @@ function renderPanel(force?: boolean) {
       const wrap = document.createElement('li'); wrap.className = 'group-wrap';
       const det = document.createElement('details'); det.className = 'group'; det.open = !closedGroups.has(g.key);
       det.addEventListener('toggle', () => { if (det.open) closedGroups.delete(g.key); else closedGroups.add(g.key); });
-      const parts = [`${c.working} ${T.groups.working}`]; if (c.waiting) parts.push(`${c.waiting} ${T.groups.waiting}`); parts.push(`${c.done} ${T.groups.done}`); if (c.failed) parts.push(`${c.failed} ${T.runs.failed}`);
+      const parts = [];
+      if (c.working) parts.push(`${c.working} ${T.groups.working}`);
+      if (c.waiting) parts.push(`${c.waiting} ${T.groups.waiting}`);
+      parts.push(`${c.done} ${T.groups.done}`);
+      if (c.failed) parts.push(`${c.failed} ${T.runs.failed}`);
       det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
       const ul = document.createElement('ul');
       fill(ul, members, g.key);

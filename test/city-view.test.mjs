@@ -211,6 +211,16 @@ test('city view: the workflow quarter sign is drawn even when zoomed out to the 
   const drawn = texts.map((t) => t.s);
   assert.ok(drawn.some((s) => s.startsWith('WORKFLOW 1')), `quarter sign drawn (got ${drawn.filter((s) => /WORKFLOW|BUILD|REVIEW|FIX/.test(s)).join(' | ')})`);
   for (const ph of ['BUILD', 'REVIEW', 'FIX']) assert.ok(drawn.some((s) => s.startsWith(ph)), `${ph} plaque drawn`);
+  assert.ok(!drawn.some(s => s.includes('failed 0')));
+  for (const a of list) if (a.phase === 'Build') Object.assign(a, { status: 'done', endedAt: h.clock });
+  list[0].outcome = 'failed';
+  h.session.lastAt = h.clock;
+  texts.length = 0;
+  h.tick(100);
+  const build = texts.find(t => t.s.startsWith('BUILD')).s;
+  assert.match(build, /failed 1/);
+  assert.doesNotMatch(build, /working 0/);
+  assert.ok(texts.some(t => /^WORKFLOW 1 .*failed 1/.test(t.s)));
 });
 
 test('city view: the info card does not rebuild its buttons while only the running time changes', () => {

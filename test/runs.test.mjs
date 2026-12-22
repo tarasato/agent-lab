@@ -12,7 +12,7 @@ const lib = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export function resolve(s, c, next) { return next(s.startsWith('/lib/') ? ${JSON.stringify(lib)} + s.slice(5) : s, c); }`));
 const { populate, newBoard } = await import('../public/node.js');
 const { drawExpansions } = await import('../public/node-art.js');
-const { detailHTML, progress } = await import('../public/runs.js');
+const { agentCount, detailHTML, progress, runPlaque } = await import('../public/runs.js');
 
 function fixture() {
   const state = createState();
@@ -66,6 +66,42 @@ test('only declared phases come next, escaped detail has one common time scale a
   assert.match(html, /up next/);
   assert.ok(!html.includes('<img') && !html.includes('x'.repeat(41)));
   assert.ok(!detailHTML(r, 11000, I18N.th.runs).includes('Longest'));
+});
+
+test('run and phase plaques omit zero failures and finished work, even in an open run', () => {
+  const { add, s } = fixture();
+  add(100, 'a', 'agent_start', { batch: 'w', phase: 'Plan' });
+  add(200, 'a', 'agent_stop');
+  add(300, 'b', 'agent_start', { batch: 'w', phase: 'Review' });
+  const [open] = runsFor(s), t = I18N.en.runs;
+  assert.equal(runPlaque(open, 'Workflow 1', 1100, t), 'WORKFLOW 1 · running · 0:01');
+  assert.equal(progress(open.phases[0], t), 'done 1');
+  assert.equal(progress(open.phases[1], t), 'done 0 · working 1');
+  add(2100, 'b', 'agent_stop', { ok: false });
+  const [closed] = runsFor(s);
+  assert.equal(runPlaque(closed, 'Workflow 1', 3000, t), 'WORKFLOW 1 · failed · 0:02 · failed 1');
+  assert.equal(progress(closed.phases[1], t), 'done 0/1 · failed 1');
+  assert.doesNotMatch(detailHTML(closed, 3000, t), /working 0|failed 0/);
+});
+
+test('localized agent counts on both board rows and in run details', () => {
+  const { add, s } = fixture();
+  add(100, 'a', 'agent_start', { batch: 'w', phase: 'Plan' });
+  add(200, 'a', 'agent_stop');
+  const board = newBoard();
+  populate(board, s, 300);
+  for (const [lang, one, many] of [['en', '1 agent', '2 agents'], ['th', '1 เอเจนต์', '2 เอเจนต์']]) {
+    const t = I18N[lang].runs;
+    assert.equal(agentCount(1, t), one);
+    assert.equal(agentCount(2, t), many);
+    const labels = [];
+    const g = new Proxy({}, { get: (_, key) => s => { if (key === 'fillText') labels.push(s); } });
+    drawExpansions(g, board, t, 300, true, false, 1);
+    assert.equal(labels.filter(s => s.includes(one + ' ·') || s.includes(one + '   ·')).length, 2);
+    const html = detailHTML(board.expansions[0].run, 300, t);
+    assert.ok(html.includes(one + ' ·'));
+    assert.doesNotMatch(html, /working 0|failed 0|1 agents/);
+  }
 });
 
 test('ten minutes from run end, last ten per session survive roster pruning and reload', () => {

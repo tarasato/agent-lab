@@ -4,7 +4,8 @@ import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
 import type { Run, Phase, Worker } from '/lib/runs.mjs';
 import type { Agent, Session } from '/lib/types.mjs';
 import type { City, Point, Rect } from '/lib/city.mjs';
-import { hash } from '/lib/world.mjs';
+import { bezierAt, hash } from '/lib/world.mjs';
+import type { DcLink } from '/lib/world.mjs';
 
 export type Style = 'city' | 'node';
 export type Policy = Style | 'mixed';
@@ -24,8 +25,51 @@ export const port = box(500, 40, 64, 36);
 /** Use the edge facing the header so the fibre never crosses its own packages. */
 export function socket(wc: Rect, to: Point): Rect {
   if (to.x < wc.x || to.x > wc.x + wc.w) return box(to.x < wc.x ? 34 : 966, 234, 36, 54);
-  return to.y < wc.y ? port : box(500, wc.h - 32, 54, 32);
+  return to.y < wc.y ? port : box(560, wc.h - 32, 54, 32);
 }
+
+// Leave two separate channels below the last station, above the first row of pins.
+const workflowY = 416, fibreY = 436, firstRow = 488;
+
+/** Connector to controller, in board coordinates. The left margin stays clear even
+ * when a daughterboard extends well beyond the right edge of the controller. */
+export function fibreLane(socket: Rect): Point[] {
+  const plug = centre(socket);
+  if (socket.h > socket.w) {
+    const mirror = plug.x > 500;
+    const point = (x: number, y: number) => ({ x: mirror ? 1000 - x : x, y });
+    return [plug, point(44, 224), point(44, 66), point(64, 46), point(232, 46),
+      point(268, 82), point(268, 110), point(316, 158), point(main.x, 158)];
+  }
+  if (plug.y < main.y) return [plug, { x: plug.x, y: main.y }];
+  const chip = { x: plug.x, y: main.y + main.h };
+  if (plug.y < firstRow) return [plug, chip];
+  // Follow the lower chamfer, then the strip outside both the rack and workflow buses.
+  return [plug, { x: plug.x - 10, y: plug.y - 10 }, { x: 78, y: plug.y - 10 },
+    { x: 34, y: plug.y - 54 }, { x: 34, y: fibreY + 18 }, { x: 52, y: fibreY },
+    { x: chip.x - 40, y: fibreY }, { x: chip.x, y: fibreY - 40 }, chip];
+}
+
+/** One distance scale from chip to header, matching the direction of outgoing
+ * messages. Sample the sea arc once per layout, with the plug shared exactly. */
+export function fibrePath(socket: Rect, link: DcLink) {
+  const lane = fibreLane(socket), plug = lane[0];
+  const pts = lane.reverse().map(p => ({ x: link.from.x + (p.x - plug.x), y: link.from.y + (p.y - plug.y) }));
+  for (let i = 1; i <= 24; i++) pts.push(bezierAt(link.from, link.ctrl, link.to, i / 24));
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  const length = cum[cum.length - 1];
+  function at(distance: number) {
+    let i = 1;
+    while (i < pts.length - 1 && cum[i] < distance) i++;
+    const a = pts[i - 1], b = pts[i];
+    const u = Math.max(0, Math.min(1, (distance - cum[i - 1]) / (cum[i] - cum[i - 1] || 1)));
+    return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+  }
+  return { pts, length, at, connector: cum[lane.length - 1] };
+}
+export type FibrePath = ReturnType<typeof fibrePath>;
+
 const slots = [2, 4, 6, 11, 13, 15];
 for (let row = 0; row < 3; row++) for (let col = 1; col <= 7; col++) {
   const i = row * 9 + col;
@@ -51,8 +95,8 @@ export function expansions(runs: Run[], top: number) {
     const blocks = run.phases.map((phase, i) => {
       const x = 80 + pitch * i, cx = x + pitch / 2;
       const r = box(cx, bus + 51, pitch - 28, 76);
-      const input = [{ x: 500, y: 291 }, { x: 500, y: 334 }, { x: 456, y: 378 }, { x: 252, y: 378 }, { x: 252, y: 410 }, { x: 46, y: 410 },
-        { x: 46, y: bus }, { x: cx, y: bus }, { x: cx, y: r.y }];
+      const input = [{ x: 500, y: main.y + main.h }, { x: 500, y: 328 }, { x: 412, y: workflowY },
+        { x: 76, y: workflowY }, { x: 52, y: workflowY + 24 }, { x: 52, y: bus }, { x: cx, y: bus }, { x: cx, y: r.y }];
       const cols = Math.floor((pitch - 12) / 66), step = (pitch - 12) / cols;
       const chips = phase.agents.map((worker, j) => {
         const row = Math.floor(j / cols), n = Math.min(cols, phase.count - row * cols);
@@ -67,7 +111,8 @@ export function expansions(runs: Run[], top: number) {
     list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 }, blocks });
     top = bottom;
   }
-  return { list, width, height: top + (runs.length ? 66 : 0) };
+  // Leave room for the bottom connector and its diagonal turn below the last board.
+  return { list, width, height: top + (runs.length ? 86 : 0) };
 }
 
 export interface NodeBoard {
@@ -76,7 +121,7 @@ export interface NodeBoard {
   names: Record<string, string>; next: number;
 }
 export function newBoard(): NodeBoard {
-  return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, 988, 88, 44), height: 450, signature: '', names: {}, next: Infinity };
+  return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity };
 }
 
 /** Only agents seen alive get a return trip. Live agents always outrank departing ones. */
@@ -124,9 +169,9 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
     row = Math.max(row, r);
     // A rack that thins out may have adjacent survivors. Keep both at their sockets.
     const wide = count <= 6 && col > 0 && col < 8 && !subs.some(o => o !== c && Math.abs(slots[o.slot] - i) === 1);
-    c.box = box(116 + col * 96, 456 + r * 76, wide ? 164 : dense ? 70 : 82, count <= 6 ? 50 : dense ? 38 : 44);
+    c.box = box(116 + col * 96, firstRow + r * 76, wide ? 164 : dense ? 70 : 82, count <= 6 ? 50 : dense ? 38 : 44);
   }
-  b.baseHeight = row < 0 ? 452 : 532 + row * 76;
+  b.baseHeight = row < 0 ? (runs.length ? firstRow : 452) : firstRow + row * 76 + 92;
   const rack = expansions(runs, b.baseHeight);
   b.expansions = rack.list; b.height = rack.height; b.width = rack.width;
   b.jobs.clear();
