@@ -25,6 +25,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "repo",
     "country",
     "xmsg",
+    "session_gone",
 ];
 
 /// `repo` event payload `{key, name, branch, kind}` (key = hashed path; never a path itself).
@@ -113,6 +114,9 @@ pub struct LabEvent {
     pub tool_use_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tokens: Option<Tokens>,
+    /// agent kind (codex, copilot, …); absent = Claude Code
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub agent: Option<String>,
     /// `repo` events: `{key, name, branch, kind}`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub repo: Option<RepoRef>,

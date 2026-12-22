@@ -129,6 +129,9 @@ pub struct Session {
     pub repos: JsMap<RepoEntry>,
     #[serde(default)]
     pub home_repo: String,
+    /// agent kind; absent = Claude Code
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub agent: Option<String>,
     /// set by a `country` event (appended last, like JS)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub country: Option<Country>,
@@ -329,6 +332,7 @@ fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
                 sl: None,
                 repos: JsMap::new(),
                 home_repo: String::new(),
+                agent: None,
                 country: None,
             },
         );
@@ -398,6 +402,10 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         }
         return;
     }
+    if ev.kind == "session_gone" {
+        state.sessions.remove(sid);
+        return;
+    }
     if ev.kind == "xmsg" {
         let (Some(k), Some(to_sid), Some(xk)) = (
             ev.k.as_deref().filter(|x| !x.is_empty()),
@@ -441,6 +449,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     }
     if let Some(pm) = ev.perm.as_deref().filter(|p| !p.is_empty()) {
         s.status.perm = Some(pm.into());
+    }
+    if let Some(k) = ev.agent.as_deref().filter(|k| !k.is_empty()) {
+        s.agent = Some(k.into());
     }
 
     if ev.kind == "statusline" {

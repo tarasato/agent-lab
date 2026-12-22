@@ -10,6 +10,7 @@
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
 import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel } from '/lib/statusline.mjs';
+import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -1001,7 +1002,7 @@ export function createWorld(env: CityEnv) {
       const K = countries.get(sid as string);
       const aid = hit.kind === 'agent' ? ((K && K.actors.get(hit.id)) || {} as Partial<Actor>).aid : hit.id;
       const ag = s && aid && s.agents[aid]; if (!ag) return '';
-      const name = ag.kind === 'head' ? T.city.head : names[ag.id] || ag.label || T.researcher;
+      const name = ag.kind === 'head' ? headName(s, T.city.head) : names[ag.id] || ag.label || T.researcher;
       const st = effectiveStation(ag);
       const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
       const doing = ag.status !== 'done' && st !== 'coffee' ? ` · ${((T.station as Dict)[st] || st)}${ag.summary ? ' · ' + ag.summary : ''}` : '';
@@ -1167,6 +1168,7 @@ export function createWorld(env: CityEnv) {
     if (!K.sleeping && amb && amb.cleaning.crew) for (let i = 0; i < amb.cleaning.crew; i++) { const p = CA.golemPos(city, i, t); CA.drawGolem(p.x, p.y, t, p.dir); }
     // people (depth-sorted): lab coat in the phase colour, the Archmage in a pointed hat, visors on the crew
     const people = [...K.actors.values()].filter((a) => a.mode !== 'gone' && vis({ x: a.x - 10, y: a.y - 40, w: 20, h: 44 })).sort((p, q) => p.y - q.y);
+    const kind = foreignAgent(getSession(K.sid)); // another agent than Claude Code: its colour on the hat + a badge
     for (const a of people) {
       const pose = poseOf(K, a);
       const gc = groupColorOf(K, a);
@@ -1178,9 +1180,10 @@ export function createWorld(env: CityEnv) {
       const face = a.walking || pose === 'sit' || pose === 'read' ? 'front' : (a.dest && a.dest.face) || 'front';
       A.drawPerson(a.x, a.y, {
         t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.head ? a.coat : gc || a.coat, skin: a.skin, hair: a.hair, head: a.head,
-        hairStyle: a.head ? 'silver' : a.hairStyle, goggles: a.head ? null : a.goggles, hat: a.head ? 'wizard' : null, hatColor: '#5a3e8a',
+        hairStyle: a.head ? 'silver' : a.hairStyle, goggles: a.head ? null : a.goggles, hat: a.head ? 'wizard' : null, hatColor: kind ? kind.color : '#5a3e8a',
         visor: a.head ? null : CA.CPAL.cyan, clipboard: !a.head && a.scroll, alpha, phase: a.phase,
       });
+      if (kind && a.head && a.mode !== 'gone') CA.drawKindBadge(a.x, a.y, kind.color);
       if (pose === 'sip' || pose === 'sit') CA.drawMug(a.x, a.y - (pose === 'sit' ? 4 : 0));
     }
     // the harbour pier with its lighthouse (beam while a courier flies to / from here) and the river mouths
@@ -1558,7 +1561,8 @@ export function createWorld(env: CityEnv) {
     const pc = st.ctx == null ? dim : st.ctx < 50 ? '#7dff9a' : st.ctx < 80 ? '#ffe066' : '#ff6b6b';
     // agents first (always known), then what the status line knows: unknown values are left out
     // here (the herald board shows them as "—"), so a narrow banner keeps what matters
-    const out: Seg[] = [[`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
+    const kind = foreignAgent(getSession(K.sid));
+    const out: Seg[] = [...(kind ? [[kind.name, kind.color], sep] as Seg[] : []), [`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
     if (st.waiting) out.push([' ', dim], [`✋${st.waiting}`, '#ffc247']);
     if (st.ultra) out.push(sep, ['⚡ULTRA', '#ff4fd8']);
     if (st.perm) out.push(sep, [permLabel(st.perm), permColor(st.perm)]);
@@ -1757,15 +1761,16 @@ export function createWorld(env: CityEnv) {
       const p = S(ox + a.x, oy + a.y - 31 - sit - (a.head ? 6 : 0), k);
       let topY = p.y;
       if (((pol.tag !== 'none' && !far) || urgent) && !(K.sleeping && !hot && k < 2.5)) {
-        const name = a.head ? T.city.head : names[ag.id] || ag.label || T.researcher;
+        const name = a.head ? headName(s, T.city.head) : names[ag.id] || ag.label || T.researcher;
         c.font = font(fs, 700);
         const nm = clip(c, name, pol.tag === 'full' || urgent ? Math.max(k * 46, fs * 7) : Math.max(fs * 3, pol.clipPx - fs * 0.8));
         const nw = c.measureText(nm).width + fs * 0.8;
         const dy = placeLabel(placed, { x: p.x - nw / 2, y: topY - fs * 0.6, w: nw, h: fs * 1.2 }, { lifts: 2, step: fs * 1.3, keep: urgent });
         if (dy !== null) {
           topY += dy;
-          const col = a.head ? CA.CPAL.cyan : groupColorOf(K, a) || a.coat;
-          rr(c, p.x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, a.head ? 'rgba(62,240,255,0.2)' : A.hexA(a.coat, 0.25), hot ? '#ffffff' : col, Math.max(1, k * 0.4));
+          const kind = a.head ? foreignAgent(s) : null;
+          const col = kind ? kind.color : a.head ? CA.CPAL.cyan : groupColorOf(K, a) || a.coat;
+          rr(c, p.x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, kind ? A.hexA(kind.color, 0.35) : a.head ? 'rgba(62,240,255,0.2)' : A.hexA(a.coat, 0.25), hot ? '#ffffff' : col, Math.max(1, k * 0.4));
           c.fillStyle = '#ffffff'; c.fillText(nm, p.x, topY);
         }
       }
@@ -2000,7 +2005,7 @@ export function createWorld(env: CityEnv) {
       const repo = rp ? `<div class="sub">${esc(T.city.repo)}: ${esc(rp.name)}${rp.branch ? ' · ' + esc(rp.branch) : ''}</div>` : '';
       const following = mode === 'follow' && followKey === selected.id;
       time = fmtDur((ag.endedAt || now()) - ag.startedAt);
-      html = `<div class="row"><b>${esc(isHead ? `${T.city.head} · ${T.head}` : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
+      html = `<div class="row"><b>${esc(isHead ? headName(s, `${T.city.head} · ${T.head}`) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc((T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${tools || tok ? `<div class="chips">${tools} ${tok}</div>` : ''}
@@ -2011,7 +2016,7 @@ export function createWorld(env: CityEnv) {
       const [name, meaning] = selected.kind === 'repo' ? [`${T.city.repo}: ${b.label}`, T.city.repoNote] : (T.city.legend as Legend)[b.id] || [b.id, ''];
       const names = getNames(sid);
       const here = [...K.actors.values()].filter((a) => a.mode === 'live' && !a.path.length && ((a.dest && a.dest.district === b.id) || (b.id === 'citadel' && a.head && (a.destKey === 'citadel' || a.destKey === 'well')) || (b.id === 'gate' && a.head && a.reading)));
-      const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.head ? T.city.head : names[a.aid] || a.agent.label || T.researcher)}</span>`).join(' ');
+      const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.head ? headName(s, T.city.head) : names[a.aid] || a.agent.label || T.researcher)}</span>`).join(' ');
       const leg = selected.kind === 'building' ? buildCityLegend().find((e) => e.id === b.id) : null;
       const tools = leg && leg.tools.length ? `<div class="tools">${esc(T.guide.tools)}: ${leg.tools.slice(0, 8).map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
       html = `<div class="row"><b>${esc(name)}</b>${closeX()}</div><div class="sub">${esc(meaning)}</div>

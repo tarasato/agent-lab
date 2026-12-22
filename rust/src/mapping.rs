@@ -920,6 +920,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
         };
         out.tokens = Some(Tokens { ctx: n(get(tk, "ctx")), out: n(get(tk, "out")), out_delta: n(get(tk, "outDelta")) });
     }
+    out.agent = f("agent").and_then(Value::as_str).filter(|k| agent_kind(k)).map(str::to_string);
     match kind {
         "repo" => {
             // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
@@ -963,6 +964,13 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
         _ => {}
     }
     Some(out)
+}
+
+/// AGENT_KIND in lib/mapping.mjs: `/^[a-z][a-z0-9_-]{0,23}$/`.
+pub fn agent_kind(k: &str) -> bool {
+    k.len() <= 24
+        && k.starts_with(|c: char| c.is_ascii_lowercase())
+        && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 /// XMSG_KINDS in lib/mapping.mjs.

@@ -184,7 +184,8 @@ pub struct LabAgent {
 
 pub fn lab_agents(state: &State) -> Vec<LabAgent> {
     let mut out = Vec::new();
-    for s in state.sessions.values() {
+    // Claude Code's processes only: another agent's session never owns one
+    for s in state.sessions.values().filter(|s| s.agent.is_none()) {
         for a in s.agents.values() {
             let tool_at = a.extra.get("toolAt");
             let since = if truthy(tool_at) { tool_at.and_then(num).unwrap_or(f64::NAN) } else { a.since.0 };

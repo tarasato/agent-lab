@@ -345,8 +345,9 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
   }
 }
 
-const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg']);
+const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg', 'session_gone']);
 const XMSG_KINDS = ['send', 'handback', 'xsession'];
+const AGENT_KIND = /^[a-z][a-z0-9_-]{0,23}$/;
 const SAFE_KEY = /^[\w-]{1,64}$/;
 const REPO_KINDS = ['repo', 'submodule', 'worktree'];
 
@@ -429,6 +430,7 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
     const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.round(x) : undefined);
     out.tokens = { ctx: n(ev.tokens.ctx), out: n(ev.tokens.out), outDelta: n(ev.tokens.outDelta) };
   }
+  if (typeof ev.agent === 'string' && AGENT_KIND.test(ev.agent)) out.agent = ev.agent;
   if (ev.type === 'repo') {
     // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
     const r = ev.repo;
