@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -110,7 +112,7 @@ test('statusline-tee passes the status line through and posts the JSON to the la
   const { port } = await lab.listen();
   const out = await new Promise((resolve) => {
     const child = [process.execPath, '-e', "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('LINE '+JSON.parse(d).model.display_name))"];
-    const p = spawn(process.execPath, [path.join(ROOT, 'scripts', 'statusline-tee.mjs'), '--', ...child], { env: { ...process.env, AGENT_LAB_PORT: String(port) } });
+    const p = spawn(process.execPath, [path.join(ROOT, 'scripts', 'statusline-tee.mjs'), '--', ...child], { env: { ...process.env, AGENT_LAB_PORT: String(port), XDG_CACHE_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'alab-cache-')) } });
     let o = '';
     p.stdout.on('data', (d) => { o += d; });
     p.on('exit', (c) => resolve({ c, o }));
