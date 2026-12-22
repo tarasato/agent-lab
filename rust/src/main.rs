@@ -73,6 +73,7 @@ async fn run() {
         sys_root: opts.sys_root.clone().unwrap_or_else(|| "/sys".into()),
         sysmon: true,
         repos: true,
+        agents: (!opts.no_agents && opts.demo.is_none() && !opts.test_clock).then(agent_lab::agents::Roots::from_env),
     };
     let mut the_lab = lab::Lab::new(lab_opts, clock.clone());
     let (change_tx, change_rx) = mpsc::unbounded_channel::<()>();

@@ -58,6 +58,7 @@ pub fn opts(projects_root: &Path) -> lab::LabOpts {
         sys_root: "/nonexistent-sys".into(),
         sysmon: false,
         repos: true,
+        agents: None,
     }
 }
 

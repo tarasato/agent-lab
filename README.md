@@ -110,7 +110,7 @@ npm run dev        # for working on Agent Lab: auto restart + live reload (see D
 npm run build:web  # after editing web/: type check + compile to public/*.js and lib/*.mjs (needs npm install)
 ```
 
-Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks.
+Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks; `--no-agents` (Rust server) shows Claude Code only.
 
 ### Windows
 
@@ -146,6 +146,28 @@ Sub-agent status is also read from the files Claude Code keeps (read-only), in e
 Agents that are already finished when the world first sees them never appear. **After a server restart** (hooks only, or hooks + tail) the server rebuilds the sessions whose main transcript changed in the last 30 minutes (up to 12 countries): the head plus every sub-agent that is still running, so it no longer shows just an idle head until the next hook. **In hook mode** the server checks the journals of the sessions it knows every 5 s (incremental reads, a few small files), so workflow sub-agents appear and leave even if `SubagentStart` / `SubagentStop` hooks never come for them.
 
 `npm start` stays hooks-only on purpose: adding tail to it would count every tool call twice (once from the hook, once from the transcript). Use `--tail` when hooks are not installed.
+
+### Other coding agents (Rust server)
+
+Besides Claude Code, the Rust server (`scripts/alab.sh`) shows every other coding agent it can find on the machine: one country per session, whose head wears a hat and a badge in the agent's colour and goes by the agent's name. Nothing to set up; an agent that is not installed costs nothing. `--no-agents` turns it off; the Node server and the demos show Claude Code only.
+
+| Agent | Read from | Shows | Not available |
+|---|---|---|---|
+| Codex (CLI, `exec`, desktop) | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME`) | start / end of a turn, tool calls and failures, sub-threads, model, context, output tokens, 5 h / 7 d limits | approvals and the end of an interactive session (both come from Herdr) |
+| GitHub Copilot CLI | `~/.copilot/session-state/*/events.jsonl` (`COPILOT_HOME`) | turns, tool calls, approvals, sub-agents, model, output tokens, session end | context size (Copilot does not write it down) |
+| Hermes | `state.db` in `%LOCALAPPDATA%\hermes` or `~/.hermes` (`HERMES_HOME`) | turns, tool calls by name, sub-agents, model, output tokens, session end | context size, failed tool calls, command names; approvals come from Herdr |
+| any other (Gemini, Cursor, OpenCode, Cline, Amp, Grok, Qwen, …) | [Herdr](https://herdr.dev), when its server runs: `herdr agent list` every 2.5 s | name, folder, working / idle / blocked | tool calls, model, tokens |
+
+- An agent that has a log **and** sits in a Herdr pane is one character: tied by session id, else by folder or title, else to a session of that kind that is still free. Herdr then only adds what the log lacks (blocked, pane closed). Claude Code sessions are never touched by it.
+- Finished sessions leave the map after 2 minutes, quiet ones after 30 (Claude Code's stay, as before).
+- Everything is read-only: no hooks, no settings, nothing is typed into a pane. From the logs only tool names, the first word(s) of a command, file base names and the folder name are kept; for Hermes the text columns are not even selected. Hermes' database is only opened while Hermes itself has it open. Herdr pane titles can hold prompt text and are never shown.
+
+#### Adding an agent
+
+- **Known to Herdr:** it already shows up. Give it a name and a colour with one row in `web/shared/agents.mts` (then `npm run build:web`); without one it gets a neutral grey and its own name.
+- **Writes a JSONL log per session:** add `rust/src/agents/<name>.rs` with a `Format` (`KIND`, `files()` = where the logs are, `record()` = one record → events such as `session`, `prompt`, `tool_start`, `stop`) and one line in `Roots::sources()`. The watcher does the rest. `copilot.rs` is the shortest example.
+- **Anything else** (a database, a socket): implement `Source` (`poll()` → events), like `hermes.rs`.
+- Tool names go through `tool_of()`, which also builds the safe summary: never put text, arguments or paths in an event. Test it in `rust/tests/agents.rs` with an invented log.
 
 ### Big teams, many sessions
 
@@ -265,6 +287,8 @@ lib/workflow.mjs            sub-agent liveness from files: workflow journal / ru
 lib/ambience.mjs            status line → city ambience (fog, runes, vault, rings, sky, golems, ley lines)
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic, swarm, world)
+lib/agents.mjs              the other coding agents: name + colour per kind
+rust/src/agents/            the other coding agents: Codex, Copilot, Hermes, Herdr (Rust server only)
 public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, btop.js = the mainboard renderer (in the world + full view),
                             thoughts.js = the thought-log panel, i18n.js = all UI strings

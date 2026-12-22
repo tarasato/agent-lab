@@ -550,7 +550,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
