@@ -50,6 +50,7 @@ pub fn mime_for(path: &Path) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("mp3") => "audio/mpeg",
         Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
     }

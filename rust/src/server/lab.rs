@@ -58,6 +58,8 @@ pub struct LabOpts {
     /// `opts.repos !== false`: repo detection (a test may swap [`Lab::repo_res`] before spawn,
     /// as Node's `opts.repoResolver`; the resolver reads the lab clock, as `opts.now`)
     pub repos: bool,
+    /// the other coding agents (None = Claude Code only: demo, tests, `--no-agents`)
+    pub agents: Option<crate::agents::Roots>,
 }
 
 /// Run a closure inside the actor (tests, and anything that needs to read the lab in one step).
@@ -157,6 +159,10 @@ impl LabHandle {
         self.send(Cmd::Close(tx));
         let _ = rx.await;
     }
+    /// The actor has stopped.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
     /// Resolves once the actor has stopped (after close()); the HTTP listener stops accepting then.
     pub async fn closed(&self) {
         self.tx.closed().await
@@ -208,6 +214,8 @@ pub struct Lab {
     pub xseen: crate::xsession::SeenSet,
     /// session index, built lazily once per publish() batch
     x_index: Option<crate::xsession::SessionIndex>,
+    /// Herdr panes ↔ sessions
+    herdr: crate::agents::herdr::Merge,
     me: Option<LabHandle>,
     timers: Vec<JoinHandle<()>>,
     sys_timer: Option<JoinHandle<()>>,
@@ -332,6 +340,7 @@ impl Lab {
             scanner,
             xseen: crate::xsession::SeenSet::default(),
             x_index: None,
+            herdr: Default::default(),
             opts,
             clock,
             state: State::new(),
@@ -677,6 +686,9 @@ impl Lab {
             if only.is_some_and(|o| o != sid) {
                 continue;
             }
+            if self.state.sessions.get(&sid).is_some_and(|s| s.agent.is_some()) {
+                continue; // another agent's session has no Claude Code transcript
+            }
             let Some(f) = self.country_file(&sid) else { continue };
             let dir =
                 f.parent().and_then(Path::file_name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -699,14 +711,15 @@ impl Lab {
         }
     }
 
-    /// `pruneSessions()`: keep the MAX_SESSIONS sessions with the highest lastAt (stable sort).
+    /// Empty placeholders cannot evict a country. Within each group, newest first (stable).
     pub fn prune_sessions(&mut self) {
         if self.state.sessions.len() <= MAX_SESSIONS {
             return;
         }
-        let mut list: Vec<(String, f64)> = self.state.sessions.values().map(|s| (s.id.clone(), s.last_at.0)).collect();
-        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        for (id, _) in list.into_iter().skip(MAX_SESSIONS) {
+        let mut list: Vec<_> =
+            self.state.sessions.values().map(|s| (s.id.clone(), s.has_activity, s.last_at.0)).collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)));
+        for (id, _, _) in list.into_iter().skip(MAX_SESSIONS) {
             self.state.sessions.remove(&id);
         }
     }
@@ -736,7 +749,7 @@ impl Lab {
         }
         let sid = evs.first().and_then(|e| e.get("sid")).filter(|s| truthy(Some(s))).map(js_string);
         self.publish(evs);
-        if let Some(sid) = sid {
+        if let Some(sid) = sid.filter(|s| self.state.sessions.contains_key(s)) {
             self.hook_usage(&sid, j.get("transcriptPath"));
             self.learn_root(&sid, j.get("ppid"));
         }
@@ -972,6 +985,14 @@ impl Lab {
         n
     }
 
+    /// What Herdr sees in its panes (see [`crate::agents::herdr`]).
+    pub fn herdr_seen(&mut self, panes: &[crate::agents::herdr::Pane]) {
+        let evs = self.herdr.update(&self.state, panes, self.clock.now_ms());
+        if !evs.is_empty() {
+            self.publish(evs);
+        }
+    }
+
     /// `handoff()`.
     pub fn handoff(&self) -> Handoff {
         Handoff {
@@ -1038,9 +1059,14 @@ impl Lab {
     }
 
     /// Publish what the tailer emitted (backlog / live batches), in order.
-    fn drain_tail(&mut self) {
+    fn drain_tail(&mut self, replay: bool) {
         let batches = std::mem::take(&mut *self.tail_out.lock().unwrap_or_else(|e| e.into_inner()));
-        for b in batches {
+        for mut b in batches {
+            if replay {
+                for e in &mut b {
+                    e["silent"] = true.into();
+                }
+            }
             self.publish(b);
         }
     }
@@ -1049,7 +1075,7 @@ impl Lab {
         if let Some(t) = self.tailer.as_mut() {
             t.poll_all();
         }
-        self.drain_tail();
+        self.drain_tail(false);
     }
 
     /// `startSources()`: backfill (not demo) → demo → tailer (resume from the restored handoff).
@@ -1070,6 +1096,9 @@ impl Lab {
         }
         if let (Some(scenario), Some(me)) = (self.opts.demo.clone(), self.me.clone()) {
             self.demo = Some(crate::demo::start_demo(&scenario, self.clock.clone(), move |evs| me.publish(evs)));
+        }
+        if let (Some(roots), Some(me)) = (self.opts.agents.take(), self.me.clone()) {
+            crate::agents::spawn(roots, me, self.clock.clone());
         }
         if !self.opts.tail {
             return Ok(None);
@@ -1093,7 +1122,7 @@ impl Lab {
         t.start(resume.as_ref().map(|r| &r.pos));
         self.tailer = Some(t);
         self.tail_project = Some(project.clone());
-        self.drain_tail();
+        self.drain_tail(true);
         let poll = if self.tailer_opts.poll_ms > 0.0 { self.tailer_opts.poll_ms } else { 600.0 };
         self.timers.extend(self.interval(poll, || Cmd::TailPoll));
         Ok(Some(project))

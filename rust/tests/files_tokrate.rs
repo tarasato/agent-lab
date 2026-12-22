@@ -67,5 +67,8 @@ fn permission_mode_is_known_before_the_first_reply() {
     assert!(u.ctx.is_nan());
     let clock: SharedClock = VirtualClock::at(5.0);
     let evs = parse_jsonl(&jsonl(&[pm.clone(), pm]), "S", "main", clock);
-    assert_eq!(evs, vec![json!({ "ts": 5.0, "sid": "S", "aid": "main", "type": "usage", "perm": "bypassPermissions" })]);
+    assert_eq!(
+        evs,
+        vec![json!({ "ts": 5.0, "sid": "S", "aid": "main", "type": "usage", "perm": "bypassPermissions" })]
+    );
 }

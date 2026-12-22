@@ -8,6 +8,18 @@ import { createLabServer } from '../server.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(ROOT, 'hooks', 'agent-lab-hook.mjs');
 
+test('both notification sounds are served as MP3', async (t) => {
+  const lab = createLabServer({ port: 0, projectsRoot: ROOT });
+  t.after(() => lab.close());
+  const { port } = await lab.listen();
+  for (const sound of ['success', 'failed']) {
+    const res = await fetch(`http://127.0.0.1:${port}/sounds/${sound}.mp3`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'audio/mpeg');
+    assert.ok((await res.arrayBuffer()).byteLength > 0);
+  }
+});
+
 function runHook(payload, port) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [HOOK], { env: { ...process.env, AGENT_LAB_PORT: String(port) } });

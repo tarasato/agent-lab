@@ -198,3 +198,40 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   button.x-close, .city-card .row .x-close { width: 44px; height: 44px; min-width: 44px; font-size: 18px; }
   .guide-lang { min-height: 44px; }
 }
+
+/* Sound controls share the zoom toolbar. Keep the panel inside the stage on phones. */
+.city-bar #sound-button { display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
+#sound-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }
+#sound-button.muted { color: var(--dim); }
+#sound-button.muted .waves, #sound-button:not(.muted) .slash { display: none; }
+#sound-panel {
+  position: absolute; z-index: 5; top: 48px; right: 8px; width: min(290px, calc(100% - 16px));
+  max-height: calc(100% - 56px); overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #6657a5; background: rgba(15,22,42,.98); box-shadow: 0 8px 30px #03051199;
+  padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan);
+}
+#sound-panel header, #sound-panel label, .sound-row { display: flex; align-items: center; gap: 10px; }
+#sound-panel header, .sound-row { justify-content: space-between; }
+#sound-panel h2 { margin: 0; }
+#sound-panel [role=status]:not(:empty) { color: var(--amber); font-size: 13px; padding: 6px 0; }
+#sound-panel label { cursor: pointer; min-height: 46px; flex: 1; }
+#sound-panel .mute { border-block: 1px solid #303959; margin: 4px 0; font-weight: 600; }
+#sound-panel input[role=switch] {
+  appearance: none; margin: 0; background: #414c6d; width: 34px; height: 20px; border-radius: 20px; cursor: pointer;
+}
+#sound-panel input[role=switch]::before { content: ''; display: block; margin: 3px; width: 14px; height: 14px; border-radius: 50%; background: white; }
+#sound-panel input:checked { background: var(--cyan); }
+#sound-panel input:checked::before { transform: translateX(14px); background: var(--bg); }
+#sound-panel .volume { border-top: 1px solid #303959; margin-top: 4px; padding-top: 6px; }
+#sound-panel input[type=range] { flex: 1; min-width: 0; height: 32px; margin: 0; cursor: pointer; }
+#sound-panel output { width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+#sound-panel button[data-play] { min-height: 32px; border-color: #4b5079; }
+#sound-panel button[data-play] span { color: var(--cyan); }
+#sound-panel button:hover { border-color: var(--cyan); }
+#sound-panel :focus-visible, #sound-button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .city-bar #sound-button, #sound-panel button { min-width: 44px; min-height: 44px; }
+  #sound-panel button[data-play] { min-height: 44px; }
+  #sound-panel { top: 58px; max-height: calc(100% - 66px); }
+  .sound-row { min-height: 50px; }
+}

@@ -194,6 +194,10 @@ fn fake_root() -> TempDir {
     std::fs::create_dir_all(p.join("public/sub")).unwrap();
     std::fs::create_dir_all(p.join("lib")).unwrap();
     std::fs::write(p.join("public/index.html"), "<h1>lab</h1>").unwrap();
+    std::fs::create_dir_all(p.join("public/sounds")).unwrap();
+    for sound in ["success", "failed"] {
+        std::fs::write(p.join(format!("public/sounds/{sound}.mp3")), "audio").unwrap();
+    }
     std::fs::write(p.join("public/app.js"), "export {}").unwrap();
     std::fs::write(p.join("public/style.css"), "a{}").unwrap();
     std::fs::write(p.join("public/data.bin"), [0u8, 1, 2]).unwrap();
@@ -229,6 +233,8 @@ async fn static_files() {
     };
     ok("/index.html?v=3", "text/html; charset=utf-8", "<h1>lab</h1>").await;
     ok("/app.js", "text/javascript; charset=utf-8", "export {}").await;
+    ok("/sounds/success.mp3", "audio/mpeg", "audio").await;
+    ok("/sounds/failed.mp3", "audio/mpeg", "audio").await;
     ok("/style.css", "text/css; charset=utf-8", "a{}").await;
     ok("/sub/x.svg", "image/svg+xml", "<svg/>").await;
     ok("/UP.HTML", "application/octet-stream", "x").await;

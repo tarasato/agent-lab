@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createState, applyEvent, snapshot, LINKS_MAX } from '../lib/state.mjs';
+import { createState, applyEvent, snapshot, LINKS_MAX, sessionPriority } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
 import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
@@ -8,11 +8,42 @@ import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 const T0 = 1_700_000_000_000;
 const ev = (o) => sanitizeEvent({ ts: T0, aid: 'main', ...o });
 
+test('empty sessions never take a country or focus, even when metadata and exit share the same timestamp', () => {
+  const st = createState();
+  const send = (type, fields) => applyEvent(st, ev({ sid: 'empty', type, ...fields }));
+  send('session', { cwd: 'ccmcp' });
+  send('country', { key: 'temp', name: 'Temp' });
+  send('repo', { home: true, repo: { key: 'temp', name: 'temp', kind: 'repo' } });
+  send('statusline', { sl: { model: 'test' } });
+  send('usage', { tokens: { ctx: 0 } });
+  send('stop');
+  assert.deepEqual(countries(st, T0), []);
+  assert.equal(stickyFocus(st, null, T0), null);
+  send('session_end');
+  assert.equal(st.sessions.empty, undefined);
+  send('session_end');
+  assert.equal(st.sessions.empty, undefined);
+  send('session');
+  send('prompt');
+  send('stop');
+  assert.equal(countries(st, T0)[0].sleeping, false);
+  send('session_end');
+  assert.equal(countries(st, T0)[0].sleeping, true);
+});
+
+test('an empty launch cannot evict a country, and usage can restore a quiet session', () => {
+  const st = createState();
+  applyEvent(st, ev({ sid: 'old', type: 'usage', tokens: { ctx: 32 } }));
+  applyEvent(st, ev({ sid: 'new', type: 'session', ts: T0 + 1 }));
+  assert.equal(Object.values(st.sessions).sort(sessionPriority)[0].id, 'old');
+  assert.deepEqual(countries(st, T0 + SLEEP_MS + 1).map(c => [c.sid, c.sleeping]), [['old', true]]);
+});
+
 function stateWith(n, { agents = 0 } = {}) {
   const st = createState();
   for (let i = 0; i < n; i++) {
     const sid = `s${String(i).padStart(2, '0')}`;
-    applyEvent(st, ev({ ts: T0 + i * 1000, sid, type: 'session' }));
+    applyEvent(st, ev({ ts: T0 + i * 1000, sid, type: 'prompt' }));
     applyEvent(st, ev({ ts: T0 + i * 1000, sid, type: 'country', name: `Land ${i}`, key: `k${i}` }));
     for (let a = 0; a < agents * (i % 3); a++) applyEvent(st, ev({ ts: T0 + i * 1000 + a, sid, aid: `ag${i}x${a}`, type: 'agent_start' }));
   }
@@ -72,7 +103,7 @@ test('world: stable order by startedAt and stable, distinct-neighbour colours', 
   assert.equal(COUNTRY_COLORS.length, 8);
   // same key → same colour and flag in another world
   const solo = createState();
-  applyEvent(solo, ev({ sid: 'z', type: 'session' }));
+  applyEvent(solo, ev({ sid: 'z', type: 'prompt' }));
   applyEvent(solo, ev({ sid: 'z', type: 'country', name: 'Land 0', key: 'k0' }));
   const z = countries(solo, T0)[0];
   assert.equal(z.color, c1[0].color);
@@ -189,7 +220,7 @@ test('world signature: touching a repo again does not reorder the districts or r
   const { countries, worldSignature } = await import('../lib/world.mjs');
   const st = createState();
   const ap = (e) => applyEvent(st, { sid: 's1', ...e });
-  ap({ type: 'session', ts: 1, aid: 'main' });
+  ap({ type: 'prompt', ts: 1, aid: 'main' });
   ap({ type: 'repo', ts: 2, aid: 'main', home: true, repo: { key: 'home00000000', name: 'app', branch: 'main', kind: 'repo' } });
   ap({ type: 'repo', ts: 3, aid: 'a1', repo: { key: 'rA0000000000', name: 'rA', branch: 'b', kind: 'submodule' } });
   ap({ type: 'repo', ts: 4, aid: 'a2', repo: { key: 'rB0000000000', name: 'rB', branch: 'b', kind: 'submodule' } });
@@ -209,8 +240,8 @@ test('world signature: touching a repo again does not reorder the districts or r
 
 test('stickyFocus: two busy sessions do not take turns; a quiet or ended one hands over', () => {
   const st = createState();
-  applyEvent(st, ev({ ts: T0, sid: 'a', type: 'session' }));
-  applyEvent(st, ev({ ts: T0 + 10, sid: 'b', type: 'session' }));
+  applyEvent(st, ev({ ts: T0, sid: 'a', type: 'prompt' }));
+  applyEvent(st, ev({ ts: T0 + 10, sid: 'b', type: 'prompt' }));
   let f = stickyFocus(st, null, T0 + 20);
   assert.equal(f, 'b', 'nothing picked yet: the newest');
   // a and b alternate events: the pick stays on b (the old latestSession swapped every event)

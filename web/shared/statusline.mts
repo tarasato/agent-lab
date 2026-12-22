@@ -4,6 +4,7 @@
 // the status line JSON when scripts/statusline-tee.mjs posts it; otherwise Agent Lab derives what
 // it can (≈ = estimated) and shows "—" for what only Claude Code knows.
 import { sessionRepos } from './state.mjs';
+import { foreignAgent } from './agents.mjs';
 import type { AgentGroup } from './groups.mjs';
 import type { Agent, RateLimit, Session, StatusLine, TokenRate } from './types.mjs';
 
@@ -43,10 +44,11 @@ export interface CtxInfo { pct: number | undefined; used: number | undefined; si
  * Context window use: exact from a fresh status line, else estimated from the head's last usage,
  * else the last (stale) status line value. { pct, used, size, est } (pct undefined = unknown).
  */
-export function ctxInfo(s: Pick<Session, 'sl' | 'status'> | null | undefined, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): CtxInfo {
+export function ctxInfo(s: Pick<Session, 'sl' | 'status' | 'agent'> | null | undefined, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): CtxInfo {
   const sl = freshSl(s, nowMs);
   if (sl && Number.isFinite(sl.ctxPct)) return { pct: sl.ctxPct, used: sl.ctxUsed, size: sl.ctxSize, est: false };
-  if (head && head.tokens && head.tokens.ctx) {
+  // (the estimate knows Claude's window sizes only: another agent reports its own, or none)
+  if (!foreignAgent(s) && head && head.tokens && head.tokens.ctx) {
     const used = head.tokens.ctx;
     const size = /\[1m\]/i.test((s && s.status && s.status.model) || '') || used > 200000 ? 1000000 : 200000;
     return { pct: (used / size) * 100, used, size, est: true };
@@ -141,7 +143,8 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | n
   if (st.branch) l1.push(SEP, [st.branch, CRT.magenta]);
   // line 2: model (effort) · fast · agent · vim
   const model = (sl && sl.model) || prettyModel(st.model) || dash;
-  const l2: Seg[] = [[model, CRT.fg]];
+  const other = foreignAgent(s);
+  const l2: Seg[] = other ? [[other.name, other.color], SEP, [model, CRT.fg]] : [[model, CRT.fg]];
   if (known && known.effort) l2.push([` (${known.effort})`, CRT.dim]);
   if (known && known.fast) l2.push(SEP, ['fast', CRT.yellow]);
   const md = sessionMode(s);

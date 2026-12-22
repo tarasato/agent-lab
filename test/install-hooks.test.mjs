@@ -13,7 +13,7 @@ const existing = {
 };
 
 test('hook block covers every event and is fast', () => {
-  for (const ev of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'UserPromptSubmit', 'Stop', 'SubagentStart', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd']) {
+  for (const ev of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd']) {
     assert.ok(ours[ev], ev);
     const h = ours[ev][0].hooks[0];
     assert.equal(h.type, 'command');

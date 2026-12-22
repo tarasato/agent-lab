@@ -109,7 +109,11 @@ pub fn sweep(
             let finished =
                 transcripts.get(&ses.id).is_some_and(|tp| agent_finished(&dirname(tp), &ses.id, &a.id, journals));
             if finished || now - a.last_at.0 > idle_ms {
-                out.push(agent_stop(now, &ses.id, &a.id));
+                let mut end = agent_stop(now, &ses.id, &a.id);
+                if !finished {
+                    end["silent"] = true.into();
+                }
+                out.push(end);
             }
         }
     }
@@ -184,7 +188,8 @@ pub struct LabAgent {
 
 pub fn lab_agents(state: &State) -> Vec<LabAgent> {
     let mut out = Vec::new();
-    for s in state.sessions.values() {
+    // Claude Code's processes only: another agent's session never owns one
+    for s in state.sessions.values().filter(|s| s.agent.is_none()) {
         for a in s.agents.values() {
             let tool_at = a.extra.get("toolAt");
             let since = if truthy(tool_at) { tool_at.and_then(num).unwrap_or(f64::NAN) } else { a.since.0 };

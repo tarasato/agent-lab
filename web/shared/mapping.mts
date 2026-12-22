@@ -327,7 +327,7 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
     case 'Notification': {
       const nt = String(p.notification_type || '');
       const msg = String(p.message || '');
-      if (nt === 'idle_prompt' || /waiting for your input/i.test(msg)) return [{ ...base, aid: 'main', type: 'stop', summary: '' }];
+      if (nt === 'idle_prompt' || /waiting for your input/i.test(msg)) return [{ ...base, aid: 'main', type: 'stop', summary: '', silent: true }];
       return [{ ...base, aid: 'main', type: 'wait', summary: short(msg, 48) }];
     }
     case 'SubagentStart': {
@@ -340,6 +340,8 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
     }
     case 'SubagentStop':
       return [{ ...base, aid: String(p.agent_id || 'agent'), type: 'agent_stop' }];
+    case 'StopFailure':
+      return [{ ...base, aid: 'main', type: 'stop', ok: false }];
     case 'Stop':
       return [{ ...base, aid: 'main', type: 'stop' }];
     case 'PreCompact':
@@ -351,8 +353,9 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
   }
 }
 
-const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg']);
+const EVENT_TYPES = new Set(['session', 'prompt', 'tool_start', 'tool_end', 'wait', 'agent_start', 'agent_stop', 'stop', 'compact', 'session_end', 'usage', 'think', 'statusline', 'repo', 'country', 'xmsg', 'session_gone']);
 const XMSG_KINDS = ['send', 'handback', 'xsession'];
+const AGENT_KIND = /^[a-z][a-z0-9_-]{0,23}$/;
 const SAFE_KEY = /^[\w-]{1,64}$/;
 const REPO_KINDS = ['repo', 'submodule', 'worktree'];
 
@@ -421,6 +424,7 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
   if (ev.batch) out.batch = short(ev.batch, 24);
   if (ev.cwd) out.cwd = short(ev.cwd, 40);
   if (typeof ev.ok === 'boolean') out.ok = ev.ok;
+  if (ev.silent === true) out.silent = true;
   if (PROMPT_SOURCES.includes(ev.source)) out.source = ev.source;
   if (typeof ev.model === 'string' && /^[\w.:\-[\] ]{1,60}$/.test(ev.model)) out.model = ev.model;
   if (typeof ev.branch === 'string') out.branch = short(ev.branch, 60);
@@ -438,6 +442,7 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
     const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.round(x) : undefined);
     out.tokens = { ctx: n(ev.tokens.ctx), out: n(ev.tokens.out), outDelta: n(ev.tokens.outDelta) };
   }
+  if (typeof ev.agent === 'string' && AGENT_KIND.test(ev.agent)) out.agent = ev.agent;
   if (ev.type === 'repo') {
     // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
     const r = ev.repo;

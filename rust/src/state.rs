@@ -113,6 +113,8 @@ pub struct Session {
     pub started_at: JsNum,
     pub last_at: JsNum,
     pub ended: bool,
+    #[serde(default)]
+    pub has_activity: bool,
     pub agents: JsMap<Agent>,
     pub pending_labels: Vec<String>,
     /// toolUseId → `{label, type}`; eviction drops `keys[0]` past 300.
@@ -129,6 +131,9 @@ pub struct Session {
     pub repos: JsMap<RepoEntry>,
     #[serde(default)]
     pub home_repo: String,
+    /// agent kind; absent = Claude Code
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub agent: Option<String>,
     /// set by a `country` event (appended last, like JS)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub country: Option<Country>,
@@ -320,6 +325,7 @@ fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
                 started_at: JsNum(ts),
                 last_at: JsNum(ts),
                 ended: false,
+                has_activity: false,
                 agents: JsMap::new(),
                 pending_labels: Vec::new(),
                 spawns: JsMap::new(),
@@ -329,6 +335,7 @@ fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
                 sl: None,
                 repos: JsMap::new(),
                 home_repo: String::new(),
+                agent: None,
                 country: None,
             },
         );
@@ -398,6 +405,12 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         }
         return;
     }
+    if ev.kind == "session_gone"
+        || (ev.kind == "session_end" && !state.sessions.get(sid).is_some_and(|s| s.has_activity))
+    {
+        state.sessions.remove(sid);
+        return;
+    }
     if ev.kind == "xmsg" {
         let (Some(k), Some(to_sid), Some(xk)) = (
             ev.k.as_deref().filter(|x| !x.is_empty()),
@@ -433,6 +446,14 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         return;
     }
     let s = session(state, sid, ts);
+    // Opening a session and receiving metadata are not work. Backfill may have only usage.
+    s.has_activity |=
+        matches!(ev.kind.as_str(), "prompt" | "think" | "tool_start" | "tool_end" | "wait" | "agent_start" | "compact")
+            || (ev.kind == "usage"
+                && ev
+                    .tokens
+                    .as_ref()
+                    .is_some_and(|t| [t.ctx, t.out, t.out_delta].into_iter().flatten().any(|n| n.0 > 0.0)));
     s.last_at = JsNum(s.last_at.0.max(ts));
     if let Some(cwd) = ev.cwd.as_deref().filter(|c| !c.is_empty()) {
         if s.label.is_empty() {
@@ -444,6 +465,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         if aid == "main" || s.status.perm.is_none() {
             s.status.perm = Some(pm.into());
         }
+    }
+    if let Some(k) = ev.agent.as_deref().filter(|k| !k.is_empty()) {
+        s.agent = Some(k.into());
     }
 
     if ev.kind == "statusline" {
