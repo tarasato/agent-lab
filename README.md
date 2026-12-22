@@ -58,15 +58,18 @@ By default Agent Lab derives what it can: folder, branch and model (from the tra
 
 The server keeps only the fields it shows and reduces paths to the last folder name.
 
-**Ultracode, permission mode, workflow size.** Claude Code's status line JSON has no field for these, so `statusline-tee.mjs` reads them from the session's own files (`lib/sessmode.mjs`, read-only, a few ms) and adds them to the JSON it posts as `agent_lab` (your own command still gets the original input):
+**Ultracode, permission mode, workflow size, token rate.** Claude Code's status line JSON has no field for these, so `statusline-tee.mjs` reads them from the session's own files (`lib/sessmode.mjs`, read-only, a few ms) and adds them to the JSON it posts as `agent_lab` (your own command still gets the original input):
 
 | Shown | Read from |
 |---|---|
 | ultracode on | the `/effort` notice in the main transcript: a user record whose content starts `<local-command-stdout>Ultracode on (this session only)…` (the last on / off notice wins; only the bytes added since the last update are scanned, the position is cached in `~/.cache/agent-lab/sessmode.json`) |
-| permission mode | `"permissionMode"` of the newest transcript record (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk`, any newer word as sent) |
+| permission mode | `"permissionMode"` of the newest transcript record (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk`, any newer word as sent). Before the first prompt there is no transcript, and right after `claude --resume` its last record is from the process before: then the mode the running claude process **started** with, from its command line (`--dangerously-skip-permissions`, `--permission-mode`), else `permissions.defaultMode` in the settings files (`lib/startmode.mjs`; Linux reads `/proc`, Windows asks PowerShell once per session and caches pid, start time and mode in `~/.cache/agent-lab/claudeproc.json`) |
+| token rate | the latest finished reply in the main transcript (`lib/tokrate.mjs`, see below) |
 | workflow size | `workflowSizeGuideline` in `~/.claude.json` (`/config` → Dynamic workflow size) |
 
-The permission mode does not need the tee: every hook post carries it (`permission_mode`) and the server also reads it from the session's transcript (`permissionMode`, on each hook post and in tail mode); the status line value wins when there is one. Labels: `default` (dim), `accept edits`, `auto`, `don't ask` (amber), `plan` (cyan), **`BYPASS`** (red, for `bypassPermissions`); an unknown mode is shown as Claude Code sent it.
+The permission mode does not need the tee: every hook post carries it (`permission_mode`) and the server also reads it from the session's transcript (`permissionMode`, on each hook post and in tail mode); the status line value wins when there is one. Labels: `default` (dim), `accept edits`, `auto`, `don't ask` (amber), `plan` (cyan), **`BYPASS`** (red, for `bypassPermissions`); an unknown mode is shown as Claude Code sent it. A mode changed with shift+tab reaches Claude Code's files and hooks only with the next prompt or tool call, so it shows then, not at the key press. Agent rows and cards show a red `BYPASS` chip when the agent runs without approvals; a sub-agent has the session's mode unless its own hooks say otherwise.
+
+**Token rate (`tok/s`).** Output tokens of the latest finished reply (thinking included) divided by the time from the record before it (the API request, else the last user / tool result record) to its last record. It therefore **includes the wait before the first token** and is lower than the pure generation speed, most of all for short replies. Tool runs, approvals and your own time are not counted. Replies under 50 tokens or 1 second are skipped (the last measurable one stays). The number is dimmed 1 minute after that reply ended and hidden after 10. It is on the herald board and on every agent row / card: the server reads the transcripts of the session heads and of the sub-agents at work every 5 seconds, only files that grew, only their tail.
 
 The herald board shows `model (effort) · fast · ⚡ULTRACODE (size) · mode`, the folded banner `⚡ULTRA · mode`, and while ultracode is on a magenta beam rises from the citadel crystal with a turning rune ring around the tower (guide: *Ultracode beacon*). Running workflows and their agents are already on the map (guild quarters, phase rows).
 
@@ -250,7 +253,9 @@ lib/mapping.mjs             events → stations / animations, tool-input summari
 lib/redact.mjs              secret redaction
 lib/state.mjs               reducer shared by the server and the browser (sessions, countries, repos, links)
 lib/transcript.mjs          transcript JSONL reader (tail mode)
-lib/sessmode.mjs            ultracode / permission mode / workflow size from the session's files (statusline-tee, Node only)
+lib/sessmode.mjs            ultracode / permission mode / workflow size / token rate from the session's files (statusline-tee, Node only)
+lib/startmode.mjs           the permission mode a claude process started with: command line, settings (statusline-tee, Node only)
+lib/tokrate.mjs             tokens per second of the latest finished reply in a transcript (server, statusline-tee)
 lib/statusline.mjs          herald board content (one board per country) (status line, repo rows, agent count, phases) and each country's own status (countryStatus)
 lib/world.mjs               countries (order, colours, flags, sleeping), radial packing around the Datacenter, harbours, the Datacenter island + every country's ley-line to its header
 lib/board.mjs               the mainboard layout (board units) and where it lies on the Datacenter island (shared by the world and the full view)

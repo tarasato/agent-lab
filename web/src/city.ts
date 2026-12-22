@@ -9,7 +9,7 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, phaseRows, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { groupAgents } from '/lib/groups.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -1995,6 +1995,10 @@ export function createWorld(env: CityEnv) {
       const q = K.qOf.get(ag.id);
       const tools = Object.entries(ag.tools || {}).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([x, v]) => `<span class="chip">${esc(x.startsWith('mcp__') ? 'MCP' : x)} ${v}</span>`).join(' ');
       const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
+      const rt = ag.status === 'done' ? null : rateInfo(now(), ag.rate, isHead && s!.sl ? s!.sl.rate : null);
+      const rate = rt ? `<span class="tok${rt.live ? '' : ' old'}">${rt.text}</span>` : '';
+      const pm = ag.status === 'done' ? null : agentPerm(s, ag);
+      const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
       const where = q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(q.q.label)}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
       const rp = ag.repo && s!.repos && s!.repos[ag.repo];
       const repo = rp ? `<div class="sub">${esc(T.city.repo)}: ${esc(rp.name)}${rp.branch ? ' · ' + esc(rp.branch) : ''}</div>` : '';
@@ -2003,7 +2007,7 @@ export function createWorld(env: CityEnv) {
       html = `<div class="row"><b>${esc(isHead ? `${T.city.head} · ${T.head}` : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc((T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
-        ${tools || tok ? `<div class="chips">${tools} ${tok}</div>` : ''}
+        ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
         <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
     } else if (selected.kind === 'building' || selected.kind === 'repo') {
       const b = K.city.byId[selected.id] as C.Building & { label?: string };

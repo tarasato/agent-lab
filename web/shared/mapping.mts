@@ -1,7 +1,7 @@
 // Event -> lab animation mapping and tool-input summaries.
 // Pure ES module (no Node imports) so the hook script, server, browser (guide) and tests share it.
 import { short, redact } from './redact.mjs';
-import type { LabEvent, PromptSource, StatusLine, TalkKind } from './types.mjs';
+import type { LabEvent, PromptSource, StatusLine, TalkKind, TokenRate } from './types.mjs';
 
 // Raw JSON from Claude Code (hook payloads, statusline stdin, tool inputs): read field by field,
 // every value converted / checked before it is kept, so loosely typed on purpose.
@@ -250,6 +250,12 @@ export function permMode(x: unknown): string | undefined {
   return typeof x === 'string' && /^[A-Za-z][\w-]{0,23}$/.test(x) ? x : undefined;
 }
 
+/** A token rate { tps, at } with sane numbers (tps to one decimal), else undefined. */
+export function tokenRate(x: Json | null | undefined): TokenRate | undefined {
+  if (!x || typeof x !== 'object' || !Number.isFinite(x.tps) || !Number.isFinite(x.at) || !(x.tps >= 0.1) || x.tps > 1e5 || !(x.at > 0)) return undefined;
+  return { tps: Math.round(x.tps * 10) / 10, at: x.at };
+}
+
 /** Helper: is this tool the sub-agent launcher? */
 export function isAgentTool(tool: unknown): boolean { return AGENT_TOOLS.has(String(tool || '')); }
 
@@ -353,7 +359,7 @@ const REPO_KINDS = ['repo', 'submodule', 'worktree'];
 /**
  * Keep only the status-line fields Agent Lab shows (same as the user's status line script):
  * folder, model, effort, fast mode, agent, vim mode, context window, 5h / 7d limits, cost,
- * duration, lines added / removed, plus ultracode / permission mode / workflow size (`agent_lab`,
+ * duration, lines added / removed, plus ultracode / permission mode / workflow size / token rate (`agent_lab`,
  * added by scripts/statusline-tee.mjs). Accepts Claude Code's statusline stdin JSON, or an
  * already-reduced object. Paths are cut to the last folder name.
  */
@@ -386,6 +392,7 @@ export function statuslineFields(d: Json | null | undefined): StatusLine {
     ultra: g(d, 'agent_lab', 'ultracode') === true || d.ultra === true ? true : undefined,
     perm: mode(g(d, 'agent_lab', 'permission_mode') ?? d.perm),
     wfSize: mode(g(d, 'agent_lab', 'workflow_size') ?? d.wfSize),
+    rate: tokenRate(g(d, 'agent_lab', 'token_rate') ?? d.rate),
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out as StatusLine;
@@ -419,6 +426,8 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
   if (typeof ev.branch === 'string') out.branch = short(ev.branch, 60);
   const pm = permMode(ev.perm);
   if (pm) out.perm = pm;
+  const rate = tokenRate(ev.rate);
+  if (rate) out.rate = rate;
   if (ev.lines && typeof ev.lines === 'object') {
     const n = (x: number) => (Number.isFinite(x) && x >= 0 ? Math.min(1e6, Math.round(x)) : 0);
     out.lines = { add: n(ev.lines.add), del: n(ev.lines.del) };

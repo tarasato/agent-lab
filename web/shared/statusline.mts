@@ -5,7 +5,7 @@
 // it can (≈ = estimated) and shows "—" for what only Claude Code knows.
 import { sessionRepos } from './state.mjs';
 import type { AgentGroup } from './groups.mjs';
-import type { Agent, RateLimit, Session, StatusLine } from './types.mjs';
+import type { Agent, RateLimit, Session, StatusLine, TokenRate } from './types.mjs';
 
 /** One coloured run of text: [text, colour]. */
 export type Seg = [string, string];
@@ -109,8 +109,28 @@ export function permLabel(m: string): string {
   return Object.prototype.hasOwnProperty.call(known, m) ? known[m] : m;
 }
 
+/** A token rate counts as current this long after its reply ended, then it is dimmed, then it goes. */
+export const RATE_LIVE_MS = 60 * 1000;
+export const RATE_KEEP_MS = 10 * 60 * 1000;
+/** The newest of some token rates as { text, live }, or null when there is none or it is too old to show. */
+export function rateInfo(nowMs: number, ...rates: (TokenRate | null | undefined)[]): { text: string; live: boolean } | null {
+  let r: TokenRate | null = null;
+  for (const x of rates) if (x && Number.isFinite(x.tps) && Number.isFinite(x.at) && (!r || x.at > r.at)) r = x;
+  if (!r || nowMs - r.at > RATE_KEEP_MS) return null;
+  return { text: `${Math.round(r.tps)} tok/s`, live: nowMs - r.at <= RATE_LIVE_MS };
+}
+/**
+ * The permission mode to show on an agent's own row: BYPASS whenever it runs without approvals (a
+ * sub-agent without a mode of its own has the session's), else only a mode that differs from the session's.
+ */
+export function agentPerm(s: Parameters<typeof sessionMode>[0], a: Pick<Agent, 'kind' | 'perm'>): string | null {
+  const session = sessionMode(s).perm;
+  const own = a.kind === 'head' ? session : a.perm || session;
+  return own && (/^bypass/i.test(own) || own !== session) ? own : null;
+}
+
 /** Build the status lines as arrays of [text, colour] segments. */
-export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
+export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
   const sl = freshSl(s, nowMs);
   const known = lastSl(s);                    // last values; marked ≈ once stale
   const st: Partial<Session['status']> = s.status || {};
@@ -150,7 +170,7 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | und
       if (w.resets) l4.push([` ↻ ${resetLabel(label, w.resets)} (${countdown(w.resets - nowMs / 1000)})`, CRT.dim]);
     } else l4.push([`${label} ${dash}`, CRT.dim]);
   }
-  // line 5: cost · duration · +added/-removed
+  // line 5: cost · duration · +added/-removed · token rate
   const hasCost = !!(known && Number.isFinite(known.cost));
   const cost = hasCost ? `${sl ? '' : '≈'}$${known!.cost!.toFixed(2)}` : `$${dash}`;
   const dI = durationInfo(s, nowMs);
@@ -160,6 +180,8 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens'> | null | und
   const del = known && Number.isFinite(known.removed) ? known.removed : st.del || 0;
   const l5: Seg[] = [[cost, hasCost ? CRT.fg : CRT.dim], SEP, [dur, CRT.fg]];
   if (add || del) l5.push(SEP, [`+${add}`, CRT.fg], ['/', CRT.dim], [`-${del}`, CRT.red]);
+  const rate = rateInfo(nowMs, known && known.rate, head && head.rate);
+  if (rate) l5.push(SEP, [rate.text, rate.live ? CRT.fg : CRT.dim]);
   // repo rows: folder · branch for each repo the session works in (home first, at most 4, then +n)
   const { list, more } = sessionRepos(s, 4);
   const rows = list.map((r) => {

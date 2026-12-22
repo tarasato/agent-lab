@@ -16,6 +16,9 @@ export type LinkKind = 'send' | 'handback' | 'xsession';
 export type PromptSource = 'telegram' | 'terminal' | 'channel';
 export type RepoKind = 'repo' | 'submodule' | 'worktree';
 
+/** Tokens per second of the latest finished reply (lib/tokrate.mjs); at = when that reply ended, ms. */
+export interface TokenRate { tps: number; at: number }
+
 /** Statusline fields a session reported (statuslineFields: absent keys are left out). */
 export interface StatusLine {
   folder?: string;
@@ -37,6 +40,8 @@ export interface StatusLine {
   ultra?: true;
   /** permission mode of the session (agent_lab.permission_mode: default / auto / plan / acceptEdits …) */
   perm?: string;
+  /** token rate of the session's latest reply (agent_lab.token_rate) */
+  rate?: TokenRate;
   /** dynamic workflow size guideline (agent_lab.workflow_size, from ~/.claude.json) */
   wfSize?: string;
 }
@@ -67,6 +72,8 @@ export interface LabEvent {
   branch?: string;
   /** permission mode (hook permission_mode / transcript permissionMode): default, acceptEdits, plan, auto, bypassPermissions, … */
   perm?: string;
+  /** 'usage': token rate of this agent's latest finished reply */
+  rate?: TokenRate;
   lines?: { add: number; del: number };
   sl?: StatusLine;
   toolUseId?: string;
@@ -105,6 +112,9 @@ export interface Agent {
   endedAt: number | null;
   lastAt: number;
   toolAt?: number;
+  /** sub-agents: the permission mode its own hooks report */
+  perm?: string;
+  rate?: TokenRate;
   tools: Record<string, number>;
   toolTotal: number;
   tokens: { ctx: number; out: number };

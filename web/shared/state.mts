@@ -170,7 +170,8 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
   state.lastFeed = null;
 
   if (!s.status) s.status = { model: '', branch: '', add: 0, del: 0 };
-  if (ev.perm) s.status.perm = ev.perm;
+  // a sub-agent may run in a mode of its own: it only speaks for the session while nothing else has
+  if (ev.perm && (aid === 'main' || !s.status.perm)) s.status.perm = ev.perm;
   if (ev.type === 'statusline') {
     if (ev.sl) s.sl = { ...ev.sl, at: ts };
     return state;
@@ -196,12 +197,14 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       if (Number.isFinite(ev.tokens.out)) a.tokens.out = ev.tokens.out as number;
       if (Number.isFinite(ev.tokens.outDelta)) a.tokens.out += ev.tokens.outDelta as number;
     }
+    if (ev.rate && !(a.rate && a.rate.at > ev.rate.at)) a.rate = { tps: ev.rate.tps, at: ev.rate.at };
     return state;
   }
 
   const a = agent(s, aid, ts);
   a.lastAt = Math.max(a.lastAt, ts);
   if (aid !== 'main') {
+    if (ev.perm) a.perm = ev.perm;
     if (ev.parentToolUseId) {
       a.parentToolUseId = ev.parentToolUseId;
       const sp = (s.spawns || {})[ev.parentToolUseId];
