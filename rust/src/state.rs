@@ -590,6 +590,10 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     let mut new_link: Option<Link> = None;
     let ev_summary = or_empty(&ev.summary);
     let ev_tool = or_empty(&ev.tool);
+    if ev.ok == Some(false) && matches!(ev.kind.as_str(), "stop" | "agent_stop" | "session_end") {
+        a.result = Some(AgentResult { station: a.station.clone(), ok: false, at: JsNum(ts) });
+    }
+
     match ev.kind.as_str() {
         "session" => {
             s.ended = false;
@@ -647,17 +651,21 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                         ("at", jnum(ts)),
                     ]));
                 }
-                if let Some(sl) = ev.spawn_label.as_deref().filter(|x| !x.is_empty()) {
-                    s.pending_labels.push(sl.into());
-                    if s.pending_labels.len() > 64 {
-                        s.pending_labels.remove(0);
+                let sl = or_empty(&ev.spawn_label);
+                if !sl.is_empty() || (aid != "main" && st == "summon") {
+                    if !sl.is_empty() {
+                        s.pending_labels.push(sl.into());
+                        if s.pending_labels.len() > 64 {
+                            s.pending_labels.remove(0);
+                        }
                     }
                     if let Some(tu) = ev.tool_use_id.as_deref().filter(|x| !x.is_empty()) {
                         let ty = or_empty(&ev.spawn_type);
-                        s.spawns.insert(
-                            tu,
-                            obj(&[("label", Value::String(sl.into())), ("type", Value::String(ty.into()))]),
-                        );
+                        let mut spawn = obj(&[("label", Value::String(sl.into())), ("type", Value::String(ty.into()))]);
+                        if aid != "main" {
+                            spawn["parent"] = Value::String(aid.into());
+                        }
+                        s.spawns.insert(tu, spawn);
                         if s.spawns.len() > 300 {
                             let k0 = s.spawns.keys()[0].to_string();
                             s.spawns.remove(&k0);
@@ -775,7 +783,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     }
 }
 
-/// `prune(s, ts)`: drop done agents older than DONE_KEEP_MS, then keep AGENTS_MAX by lastAt (stable).
+/// `prune(s, ts)`: drop done agents older than DONE_KEEP_MS, then evict finished agents first, oldest first.
 pub fn prune(s: &mut Session, ts: f64) {
     s.agents.retain(|k, a| {
         k == "main"
@@ -783,15 +791,15 @@ pub fn prune(s: &mut Session, ts: f64) {
                 && a.ended_at.is_some_and(|e| e.0 != 0.0 && !e.0.is_nan())
                 && ts - a.ended_at.unwrap().0 > DONE_KEEP_MS)
     });
-    let mut left: Vec<(f64, String)> =
-        s.agents.values().filter(|a| a.id != "main").map(|a| (a.last_at.0, a.id.clone())).collect();
+    let mut left: Vec<_> =
+        s.agents.values().filter(|a| a.id != "main").map(|a| (a.status != "done", a.last_at.0, a.id.clone())).collect();
     if left.len() <= AGENTS_MAX {
         return;
     }
     // Array.prototype.sort is stable (lastAt is never NaN / -0: ts = ev.ts || now)
-    left.sort_by(|x, y| x.0.total_cmp(&y.0));
+    left.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
     let drop = left.len() - AGENTS_MAX;
-    for (_, id) in left.into_iter().take(drop) {
+    for (_, _, id) in left.into_iter().take(drop) {
         s.agents.remove(&id);
     }
 }

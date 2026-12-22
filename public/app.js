@@ -34,7 +34,7 @@ const namesFor = (sid) => displayNames(sid ? state.sessions[sid] : undefined, T.
 const view = document.getElementById('lab');
 const vctx = view.getContext('2d');
 const world = createWorld({
-    view, T, now, looks: (k) => looks(k), idleAfter: IDLE_AFTER,
+    islands: true, view, T, now, looks: (k) => looks(k), idleAfter: IDLE_AFTER,
     getState: () => state,
     getSession: (sid) => state.sessions[sid] || null,
     getNames: (sid) => namesFor(sid),

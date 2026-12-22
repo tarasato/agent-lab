@@ -21,8 +21,15 @@ fn schedule_is_deterministic() {
         for (off, evs) in &a {
             assert!(!evs.is_empty());
             for e in evs {
+                if sc == "swarm" && e["sid"] == "world-cinder" {
+                    assert!(e["ts"].as_f64().unwrap() < T0);
+                    continue;
+                }
                 assert_eq!(e["ts"].as_f64().unwrap(), T0 + off);
-                assert_eq!(e["sid"], "demo-session-1");
+                assert!(
+                    e["sid"] == "demo-session-1"
+                        || (sc == "swarm" && matches!(e["sid"].as_str(), Some("world-aurora" | "world-brimstone")))
+                );
             }
         }
     }

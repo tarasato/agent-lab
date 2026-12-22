@@ -127,6 +127,7 @@ export interface Agent {
   repo: string;
   waiting: boolean;
   parentToolUseId?: string;
+  parentId?: string;
 }
 
 export interface Repo {
@@ -152,7 +153,7 @@ export interface Session {
   hasActivity: boolean;
   agents: Record<string, Agent>;
   pendingLabels: string[];
-  spawns: Record<string, { label: string; type: string }>;
+  spawns: Record<string, { label: string; type: string; parent?: string }>;
   talk: Talk | null;
   mail: { at: number; source: PromptSource } | null;
   /** perm: the permission mode from hook payloads / transcript records (absent until seen) */

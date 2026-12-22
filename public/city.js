@@ -20,8 +20,11 @@ import * as C from '/lib/city.mjs';
 import * as W from '/lib/world.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
+import * as N from './node.js';
+import * as NA from './node-art.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
+import { I18N } from './i18n.js';
 const MIN_DWELL = 1100;
 const TALK_MS = 4500;
 const MAIL_MS = 7000;
@@ -55,7 +58,8 @@ const GLYPHS = {
 };
 const GLYPH_COLOR = { btop: '#7dff6a', guide: '#ff9bea', panel: '#3ef0ff' };
 export function createWorld(env) {
-    const { view, T, now, idleAfter } = env;
+    const { view, now, idleAfter } = env;
+    const T = { ...env.T, island: env.T.island || I18N.en.island };
     const getState = env.getState || (() => ({ sessions: {}, links: [] }));
     // sid may be null / undefined (nothing selected): no session then
     const getSession = (sid) => (env.getSession ? env.getSession(sid) : (getState().sessions || {})[sid]) || null;
@@ -70,6 +74,7 @@ export function createWorld(env) {
     const controlState = env.controlState || (() => ({}));
     const onFocus = env.onFocus || (() => { }); // the focused country changed (side panel follows)
     const sysInfo = env.sysInfo || (() => null);
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const vctx = view.getContext('2d');
     const buf = document.createElement('canvas');
     const bctx = buf.getContext('2d');
@@ -146,6 +151,34 @@ export function createWorld(env) {
         }
         catch { /* private mode */ }
     }
+    let policy = 'mixed';
+    const overrides = new Map();
+    if (env.islands)
+        try {
+            const prefs = JSON.parse(localStorage.getItem('agentlab.islands') || '{}');
+            if (prefs.policy === 'node' || prefs.policy === 'city')
+                policy = prefs.policy;
+            for (const [sid, style] of Object.entries(prefs.overrides || {}))
+                if (style === 'node' || style === 'city')
+                    overrides.set(sid, style);
+        }
+        catch { /* private mode */ }
+    function changeStyle(sid, style) {
+        if (sid) {
+            if (style === 'node' || style === 'city')
+                overrides.set(sid, style);
+            else
+                overrides.delete(sid);
+        }
+        else
+            policy = style === 'node' || style === 'city' ? style : 'mixed';
+        try {
+            localStorage.setItem('agentlab.islands', JSON.stringify({ policy, overrides: Object.fromEntries(overrides) }));
+        }
+        catch { /* private mode */ }
+        refreshWorld(now(), true);
+        renderCard();
+    }
     // ---------------------------------------------------------- DOM: toolbar + info card
     const bar = document.createElement('div');
     bar.className = 'city-bar';
@@ -155,6 +188,21 @@ export function createWorld(env) {
     card.className = 'city-card';
     card.hidden = true;
     wrap.append(bar, card);
+    if (env.islands) {
+        const picker = document.createElement('select');
+        picker.className = 'island-style';
+        picker.title = T.island.global;
+        picker.setAttribute('aria-label', T.island.global);
+        for (const [v, label] of [['mixed', T.island.mixed], ['city', T.island.cities], ['node', T.island.nodes]]) {
+            const option = document.createElement('option');
+            option.value = v;
+            option.textContent = label;
+            picker.append(option);
+        }
+        picker.value = policy;
+        picker.addEventListener('change', () => changeStyle(null, picker.value));
+        bar.append(picker);
+    }
     bar.addEventListener('click', (e) => {
         const b = e.target.closest('button');
         if (!b)
@@ -169,6 +217,13 @@ export function createWorld(env) {
         if (!b)
             return;
         cardHeld = false; // the click has landed: the card may change now
+        if (b.dataset.style && selected?.sid)
+            changeStyle(selected.sid, b.dataset.style);
+        if (b.dataset.aid && selected?.sid) {
+            const sid = selected.sid;
+            select({ kind: 'house', sid, id: b.dataset.aid });
+            openThoughts(sid, b.dataset.aid);
+        }
         if (b.dataset.act === 'close')
             select(null);
         if (b.dataset.act === 'follow')
@@ -212,7 +267,9 @@ export function createWorld(env) {
             f += s.id + ':' + Number(s.hasActivity) + ':' + Object.keys(s.agents || {}).length + ':' + Object.keys(s.repos || {}).length + ':' + (s.lastAt || 0) + ':' + (s.ended ? 1 : 0) + '|';
         return f;
     }
+    let nextRemoval = Infinity;
     function refreshWorld(nowMs, force = false) {
+        force ||= nowMs >= nextRemoval;
         const st = getState();
         const fp = fingerprint(st);
         if (!force && fp === stateSig && nowMs - listAt < LIST_MS * 4 && nowMs >= listAt)
@@ -222,20 +279,55 @@ export function createWorld(env) {
         listAt = nowMs;
         stateSig = fp;
         const list = W.countries(st, nowMs);
-        const sig = W.worldSignature(list);
+        nextRemoval = Infinity;
+        for (const c of list) {
+            let K = countries.get(c.sid);
+            if (!K) {
+                K = createCountry(c.sid);
+                countries.set(c.sid, K);
+            }
+            const node = env.islands && N.islandStyle(c.sid, policy, overrides.get(c.sid)) === 'node';
+            if (!!node !== !!K.node) {
+                K.node = node ? N.newBoard() : undefined;
+                K.actors.clear();
+                K.spots.clear();
+                K.spawnQueue = [];
+                K.synced = false;
+                K.frameInfo = { n: {}, mail: null, summon: false, recycle: false };
+                for (let i = messengers.length - 1; i >= 0; i--) {
+                    const m = messengers[i];
+                    if (m.from.sid === c.sid || m.to.sid === c.sid)
+                        messengers.splice(i, 1);
+                }
+            }
+            if (K.node) {
+                const prev = K.node.signature;
+                N.populate(K.node, st.sessions[c.sid], nowMs);
+                K.node.names = getNames(c.sid);
+                nextRemoval = Math.min(nextRemoval, K.node.next);
+                if (prev !== K.node.signature) {
+                    K.staticLayer = null;
+                    K.sleepLayer = null;
+                    mini = null;
+                }
+            }
+        }
+        const sig = list.map(c => {
+            const node = countries.get(c.sid).node;
+            return node ? c.sid + '#node:' + node.height : W.worldSignature([c]);
+        }).join('||');
         if (sig !== worldSig) {
-            world = W.buildWorld(list);
+            world = W.buildWorld(list, { build: c => {
+                    const board = countries.get(c.sid).node;
+                    return board ? N.parcel(board, c.sid) : C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid });
+                } });
             worldSig = sig;
             mini = null;
             terrain = W.buildTerrain(world);
             terrainLayer = null;
             for (const c of world.countries) {
-                let K = countries.get(c.sid);
-                if (!K) {
-                    K = createCountry(c.sid);
-                    countries.set(c.sid, K);
-                }
-                const g = geoOf(c);
+                const K = countries.get(c.sid);
+                const g = K.node ? 'node:' + K.node.height : geoOf(c);
                 if (g !== K.geoSig) {
                     K.geoSig = g;
                     K.staticLayer = null;
@@ -244,9 +336,23 @@ export function createWorld(env) {
                 K.wc = c;
                 adoptCity(K, c.city, C.cityMembers(c.quarters));
             }
-            world.countries.forEach((c, i) => { const K = countries.get(c.sid); if (K)
+            world.countries.forEach((c, i) => { const K = countries.get(c.sid); if (K && !K.node)
                 K.coast = coastOf(c, i); });
             links = W.dcLinks(world);
+            for (const l of links) {
+                const K = countries.get(l.sid);
+                if (!K.node)
+                    continue;
+                const wc = K.wc;
+                const socket = N.socket(wc, l.to);
+                if (socket.x !== K.node.socket.x || socket.y !== K.node.socket.y) {
+                    K.staticLayer = null;
+                    K.sleepLayer = null;
+                }
+                K.node.socket = socket;
+                l.from = W.toWorld(wc, N.centre(socket));
+                l.ctrl = socket.h > socket.w ? { x: l.to.x, y: l.from.y } : { x: l.from.x, y: l.to.y };
+            }
             dcB = W.dcBoard(world);
             boardListAt = -1e9;
         }
@@ -257,6 +363,8 @@ export function createWorld(env) {
                 if (!wc || !K)
                     return;
                 Object.assign(wc, { name: c.name, color: c.color, flag: c.flag, sleeping: c.sleeping, homeRepo: c.homeRepo, repos: c.repos, quarters: c.quarters });
+                if (K.node)
+                    return;
                 const m = C.cityMembers(c.quarters);
                 if (m !== K.memSig) {
                     const city = C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid });
@@ -430,6 +538,8 @@ export function createWorld(env) {
             K.amb = ambience(s, nowMs, { idleAfterMs: idleAfter });
             K.ambAt = nowMs;
         }
+        if (K.node)
+            return;
         if (K.sleeping) {
             syncSleeping(K, s);
             return;
@@ -616,10 +726,20 @@ export function createWorld(env) {
         return a ? { K: K, a } : null;
     };
     const worldPos = (K, p) => ({ x: K.wc.x + p.x, y: K.wc.y + p.y });
+    function agentPoint(key) {
+        const i = key.indexOf('/'), K = countries.get(key.slice(0, i));
+        const chip = K?.node?.chips.get(key.slice(i + 1));
+        if (chip && K?.wc)
+            return W.toWorld(K.wc, N.centre(chip.box));
+        const hit = actorOf(key);
+        return hit ? worldPos(hit.K, hit.a) : null;
+    }
     function endPoint(sid, aid) {
         const K = countries.get(sid);
         if (!K || !K.wc || !K.city)
             return null;
+        if (K.node)
+            return { K, local: N.centre(K.node.chips.get(aid)?.box || N.main) };
         const hit = actorOf(`${sid}/${aid || 'main'}`) || actorOf(`${sid}/main`);
         if (hit)
             return { K, local: { x: hit.a.x, y: hit.a.y } };
@@ -640,6 +760,11 @@ export function createWorld(env) {
             return null;
         const from = worldPos(a.K, a.local), to = worldPos(b.K, b.local);
         if (a.K === b.K) {
+            if (a.K.node) {
+                const board = a.K.node;
+                const pts = N.between(board.chips.get(l.from.aid)?.box || N.main, board.chips.get(l.to.aid)?.box || N.main);
+                return { k: l.k, kind: l.kind, cross: false, from: l.from, to: l.to, born: nowP, dur: 1400, ...polyline(pts.map(p => worldPos(a.K, p))) };
+            }
             // inside one country: a courier walks there (A* on the country's own grid)
             const path = C.findPath(a.K.city.grid, a.local, b.local).map((p) => worldPos(a.K, p));
             const pl = polyline([from, ...path]);
@@ -688,6 +813,20 @@ export function createWorld(env) {
                 seenLinks.delete(k);
             }
         }
+    }
+    const electronic = (m) => countries.get(m.from.sid)?.node || countries.get(m.to.sid)?.node;
+    function fibreMessages(sid, nowP) {
+        const out = [];
+        for (const m of messengers) {
+            if (!m.cross || !electronic(m))
+                continue;
+            const u = (nowP - m.born) / m.dur;
+            if (m.from.sid === sid && u <= 0.5)
+                out.push(u * 2);
+            if (m.to.sid === sid && u >= 0.5 && u <= 1)
+                out.push(2 - u * 2);
+        }
+        return out;
     }
     function messengerAt(m, nowP) {
         const age = nowP - m.born;
@@ -738,6 +877,8 @@ export function createWorld(env) {
     const fitWorld = () => clamp(C.camFit(landRect(), { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
     /** Frame one country's action (a small team close up, a crowd with its working quarters). */
     function countryTarget(K) {
+        if (K.node)
+            return clamp(C.camFit(C.boundsOf(islandPts(K), 12), { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
         const ox = K.wc.x, oy = K.wc.y, city = K.city;
         const pts = [];
         for (const a of K.actors.values()) {
@@ -797,11 +938,10 @@ export function createWorld(env) {
         if (!cam)
             cam = autoTarget();
         if (mode === 'follow') {
-            const hit = actorOf(followKey);
-            if (!hit)
+            const p = agentPoint(followKey);
+            if (!p)
                 mode = 'auto';
             else {
-                const p = worldPos(hit.K, hit.a);
                 cam = clamp(C.camLerp(cam, C.camCenter({ x: p.x, y: p.y - 14 }, Math.min(cam.w, Math.max(MIN_W, cam.w)), aspect()), dt, 6));
             }
         }
@@ -907,6 +1047,15 @@ export function createWorld(env) {
             if (!K.city || !countryInView(K, 40))
                 continue;
             const city = K.city;
+            if (K.node) {
+                for (const [id, chip] of K.node.chips)
+                    add(K, 'agent', K.sid + '/' + id, chip.box);
+                if (K.node.more.length)
+                    add(K, 'overflow', K.sid, K.node.overflow);
+                add(K, 'control', 'uplink', K.node.socket, { act: 'btop' });
+                add(K, 'island', K.sid, city.land);
+                continue;
+            }
             for (const b of city.buildings)
                 add(K, 'building', b.id, b);
             for (const b of city.repoBlocks)
@@ -966,6 +1115,8 @@ export function createWorld(env) {
         const e = C.hitTest(entities(), w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
         if (!e)
             return null;
+        if (e.kind === 'island')
+            return { kind: 'flag', id: e.id, sid: e.sid };
         if (e.kind === 'house') { // a house stands for its resident
             const key = `${e.sid}/${e.id}`;
             const K = countries.get(e.sid);
@@ -996,6 +1147,8 @@ export function createWorld(env) {
         if (e.kind === 'house')
             return { sid, aid: e.id };
         const K = countries.get(sid), a = K && K.actors.get(e.id);
+        if (K?.node)
+            return { sid, aid: e.id.slice(sid.length + 1) };
         return a ? { sid, aid: a.aid } : null;
     }
     /** A tap / click on the canvas: controls act, an agent opens its card and its thought log, the rest selects. */
@@ -1220,7 +1373,7 @@ export function createWorld(env) {
     // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
     let hoverTipKey = '';
     function hoverTip(h, e) {
-        const key = h && (h.kind === 'control' || h.kind === 'board') ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+        const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h))?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
         if (key === hoverTipKey)
             return;
         hoverTipKey = key;
@@ -1241,16 +1394,18 @@ export function createWorld(env) {
             const sid = hit.kind === 'agent' ? sidOf(hit) : hit.sid;
             const s = getSession(sid), names = getNames(sid);
             const K = countries.get(sid);
-            const aid = hit.kind === 'agent' ? ((K && K.actors.get(hit.id)) || {}).aid : hit.id;
+            const aid = selectedAgent(hit)?.aid;
             const ag = s && aid && s.agents[aid];
             if (!ag)
                 return '';
-            const name = ag.kind === 'head' ? headName(s, T.city.head) : names[ag.id] || ag.label || T.researcher;
+            const name = ag.kind === 'head' ? headName(s, K?.node ? T.island.main : T.city.head) : names[ag.id] || ag.label || T.researcher;
             const st = effectiveStation(ag);
             const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
             const doing = ag.status !== 'done' && st !== 'coffee' ? ` · ${(T.station[st] || st)}${ag.summary ? ' · ' + ag.summary : ''}` : '';
             return `${name} — ${T.status[statusKey] || statusKey}${doing}`;
         }
+        if (hit.kind === 'overflow')
+            return T.island.more;
         if (hit.kind === 'building')
             return legendText(hit.id);
         if (hit.kind === 'amenity')
@@ -1393,7 +1548,7 @@ export function createWorld(env) {
      */
     function layerOf(K) {
         if (!K.staticLayer) {
-            K.staticLayer = CA.buildCityStatic(K.city, C.STATIC_MAX);
+            K.staticLayer = K.node ? NA.buildNodeStatic(K.city, K.node) : CA.buildCityStatic(K.city, C.STATIC_MAX);
             K.sleepLayer = null;
             K.layerBuilds = (K.layerBuilds || 0) + 1;
         }
@@ -1598,9 +1753,13 @@ export function createWorld(env) {
             bctx.setTransform(1, 0, 0, 1, 0, 0);
             // the sky tint is baked into a copy of the layer (only where the city is drawn: the same tint
             // is blended into the country's land by terrainOf), so no rectangle shows around the city
-            const tint = K.amb && !K.sleeping ? CA.skyTint(Math.round(K.amb.sky.night * 20) / 20) : null;
+            const tint = !K.node && K.amb && !K.sleeping ? CA.skyTint(Math.round(K.amb.sky.night * 20) / 20) : null;
             bctx.drawImage(tint ? tintedLayer(K, tint) : layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
             bctx.setTransform(bs, 0, 0, bs, ox, oy);
+            if (K.node) {
+                NA.drawNode(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping);
+                continue;
+            }
             drawCountry(K, t, nowMs, nowP, { x: cam.x - K.wc.x, y: cam.y - K.wc.y, w: cam.w });
         }
         // every country's ley-line to the Datacenter (over the cities: it is in the sky)
@@ -1612,6 +1771,8 @@ export function createWorld(env) {
                 const K = countries.get(l.sid);
                 if (!K || !K.wc)
                     continue;
+                if (K.node)
+                    continue;
                 const bb = C.boundsOf([l.from, l.to, { x: l.ctrl.x, y: (l.ctrl.y + Math.min(l.from.y, l.to.y)) / 2 }], 8);
                 if (!C.inView(cam, bb, 20, aspect()))
                     continue;
@@ -1620,6 +1781,11 @@ export function createWorld(env) {
         }
         // messengers (world px)
         for (const m of messengers) {
+            if (electronic(m)) {
+                if (!m.cross && !reduced.matches)
+                    NA.pulse(bctx, m.pts, CA.CPAL.amber, Math.min(1, (nowP - m.born) / m.dur), false);
+                continue;
+            }
             const p = messengerAt(m, nowP);
             if (p.alpha <= 0 || !C.inView(cam, { x: p.x - 12, y: p.y - 30, w: 24, h: 36 }, 0, aspect()))
                 continue;
@@ -1695,6 +1861,8 @@ export function createWorld(env) {
             const K = countries.get(l.sid);
             if (!K || !K.wc)
                 continue;
+            if (K.node)
+                continue; // fibre runs all the way to the header in display pixels
             let u0 = 1;
             while (u0 > 0 && inB(W.bezierAt(l.from, l.ctrl, l.to, u0 - 0.01)))
                 u0 -= 0.01;
@@ -1778,6 +1946,28 @@ export function createWorld(env) {
     function overlay(t, nowMs, k) {
         const c = vctx, D = dpr();
         drawWorldBoard(c, t, nowMs, k, D);
+        c.save();
+        c.scale(k, k);
+        c.translate(-cam.x, -cam.y);
+        const signalTime = performance.now();
+        for (const l of links) {
+            const K = countries.get(l.sid);
+            if (!K?.wc || !C.inView(cam, C.boundsOf([l.from, l.ctrl, l.to], 16), 0, aspect()))
+                continue;
+            const messages = fibreMessages(l.sid, signalTime);
+            if (K.node) {
+                let working = 0;
+                if (!K.sleeping)
+                    for (const chip of K.node.chips.values())
+                        if (!chip.end && N.activeStation(chip.agent, effectiveStation(chip.agent)))
+                            working++;
+                NA.fibre(c, l, K.wc.color, t, Math.max(1, D / k), working, messages, reduced.matches);
+            }
+            else if (!reduced.matches)
+                for (const u of messages)
+                    NA.light(c, W.bezierAt(l.from, l.ctrl, l.to, u), CA.CPAL.amber, 4 * D / k);
+        }
+        c.restore();
         const fs = Math.max(Math.round(10 * D), Math.round(k * 3.7));
         c.textBaseline = 'middle';
         c.textAlign = 'center';
@@ -1790,6 +1980,14 @@ export function createWorld(env) {
         for (const K of shown) {
             const ox = K.wc.x, oy = K.wc.y, city = K.city, s = getSession(K.sid);
             const inV = (r) => C.inView(cam, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
+            if (K.node) {
+                c.save();
+                c.translate((ox - cam.x) * k, (oy - cam.y) * k);
+                c.scale(k, k);
+                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, id => [hovered, selected].some(e => e?.kind === 'agent' && e.id === K.sid + '/' + id), nowMs, K.sleeping);
+                c.restore();
+                continue;
+            }
             // hovered / selected building outline
             for (const e of [hovered, selected]) {
                 if (!e || e.sid !== K.sid || (e.kind !== 'building' && e.kind !== 'amenity' && e.kind !== 'repo' && e.kind !== 'landmark' && e.kind !== 'control'))
@@ -1879,12 +2077,14 @@ export function createWorld(env) {
         const flags = layoutBanners(c, k, D, shown, nowMs, far);
         const placed = [...plaques, ...flags.map((b) => b.box)];
         for (const K of shown)
-            if (getSession(K.sid))
+            if (!K.node && getSession(K.sid))
                 agentLabels(c, t, nowMs, K, k, fs, D, placed, far);
         // zoomed out, a courier is a few px: a glowing scroll marker keeps it visible
         if (k < 1.2) {
             const nowP = performance.now();
             for (const m of messengers) {
+                if (electronic(m))
+                    continue;
                 const p = messengerAt(m, nowP);
                 if (p.alpha <= 0)
                     continue;
@@ -1911,12 +2111,13 @@ export function createWorld(env) {
             c.textAlign = 'left';
             const mr = miniRect();
             // wrapped at the " · " breaks (never cut): on a phone the touch hint takes two or three lines
-            const lines = wrapHint(c, touchUI ? T.city.hintTouch : T.city.hint, (mr ? mr.x : view.width) - 30 * D);
+            const left = mr && mr.x < 10 * D ? mr.w + 16 * D : 8 * D;
+            const lines = wrapHint(c, touchUI ? T.city.hintTouch : T.city.hint, view.width - (mr?.w || 0) - 36 * D);
             const lh = 16 * D;
             const w = Math.max(...lines.map((l) => c.measureText(l).width)) + 14 * D, h = lines.length * lh + 6 * D;
-            rr(c, 8 * D, view.height - 8 * D - h, w, h, 6 * D, 'rgba(8,11,24,0.8)', 'rgba(62,240,255,0.5)', D);
+            rr(c, left, view.height - 8 * D - h, w, h, 6 * D, 'rgba(8,11,24,0.8)', 'rgba(62,240,255,0.5)', D);
             c.fillStyle = '#c7cfe8';
-            lines.forEach((l, i) => c.fillText(l, 15 * D, view.height - 8 * D - h + 3 * D + lh * (i + 0.5)));
+            lines.forEach((l, i) => c.fillText(l, left + 7 * D, view.height - 8 * D - h + 3 * D + lh * (i + 0.5)));
             c.textAlign = 'center';
         }
         if (!countries.size) {
@@ -2122,6 +2323,16 @@ export function createWorld(env) {
             const b = { K, box: { x: 0, y: 0, w: 0, h: rowH + sfs * 1.45 }, full, name: K.wc.name, max, fw, bfs, status: statusSegs(K, nowMs), sfs, rowH, lines: s && (boardFold[foldKey(K)] === 'open' || (!far && !isFolded(K))) ? boardLines(s, nowMs) : null, lf: 0, lh: 0 };
             size(b);
             place(b);
+            if (b.lines && !b.moved && boardFold[foldKey(K)] !== 'open' && shown.some(other => {
+                if (!other.node || (other === K && (countries.size === 1 || flySid)))
+                    return false;
+                const p = S(other.wc.x, other.wc.y, k);
+                return b.box.x < p.x + other.wc.w * k && b.box.x + b.box.w > p.x &&
+                    b.box.y < p.y + (other.wc.h - 30) * k && b.box.y + b.box.h > p.y + 60 * k;
+            })) {
+                compact(b);
+                place(b);
+            }
             return b;
         });
         const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -2484,7 +2695,17 @@ export function createWorld(env) {
             h = maxH;
             w = (h * world.w) / world.h;
         }
-        return { x: view.width - w - 8 * D, y: view.height - h - 8 * D, w, h };
+        const x = view.width - w - 8 * D, y = view.height - h - 8 * D;
+        // Keep the minimap off the bottom rack. Its hit test uses this same rectangle.
+        if (cam)
+            for (const K of countries.values()) {
+                if (!K.node || !K.wc)
+                    continue;
+                const k = view.width / cam.w, p = S(K.wc.x, K.wc.y, k);
+                if (p.x < view.width && p.x + K.wc.w * k > x && p.y < view.height && p.y + K.wc.h * k > y)
+                    return { x: 8 * D, y, w, h };
+            }
+        return { x, y, w, h };
     }
     function minimap(c, D) {
         const m = miniRect();
@@ -2542,6 +2763,8 @@ export function createWorld(env) {
         }
         const nowP = performance.now();
         for (const ms of messengers) {
+            if (electronic(ms))
+                continue;
             const p = messengerAt(ms, nowP);
             c.fillStyle = CA.CPAL.amber;
             c.fillRect(m.x + p.x * sx - D, m.y + p.y * sx - D, 2 * D, 2 * D);
@@ -2588,7 +2811,7 @@ export function createWorld(env) {
         }
         let html = '', time = null;
         if (selected.kind === 'agent' || selected.kind === 'house') {
-            const aid = selected.kind === 'agent' ? (K.actors.get(selected.id) || {}).aid : selected.id;
+            const aid = selectedAgent()?.aid;
             const ag = s && aid && s.agents[aid];
             if (!ag) {
                 selected = null;
@@ -2606,16 +2829,21 @@ export function createWorld(env) {
             const rate = rt ? `<span class="tok${rt.live ? '' : ' old'}">${rt.text}</span>` : '';
             const pm = ag.status === 'done' ? null : agentPerm(s, ag);
             const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
-            const where = q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(q.q.label)}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
+            const where = K.node && ag.phase ? `<div class="sub">${esc(T.city.phase)}: ${esc(ag.phase)}</div>` : q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(q.q.label)}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
             const rp = ag.repo && s.repos && s.repos[ag.repo];
             const repo = rp ? `<div class="sub">${esc(T.city.repo)}: ${esc(rp.name)}${rp.branch ? ' · ' + esc(rp.branch) : ''}</div>` : '';
             const following = mode === 'follow' && followKey === selected.id;
             time = fmtDur((ag.endedAt || now()) - ag.startedAt);
-            html = `<div class="row"><b>${esc(isHead ? headName(s, `${T.city.head} · ${T.head}`) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
+            html = `<div class="row"><b>${esc(isHead ? headName(s, K.node ? T.island.main : `${T.city.head} · ${T.head}`) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
         <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
+        }
+        else if (selected.kind === 'overflow' && K.node) {
+            const board = K.node;
+            html = `<div class="row"><b>${esc(T.island.more)} (${board.more.length})</b>${closeX()}</div>` +
+                board.more.map(a => `<button type="button" data-aid="${esc(a.id)}">${esc(board.names[a.id] || a.label || a.id)} · ${esc(T.status[a.status])}</button>`).join(' ');
         }
         else if (selected.kind === 'building' || selected.kind === 'repo') {
             const b = K.city.byId[selected.id];
@@ -2668,6 +2896,11 @@ export function createWorld(env) {
         <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div>
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button></div>`;
+            if (env.islands) {
+                const value = overrides.get(K.sid) || 'random';
+                html += `<div class="island-options">${esc(T.island.style)} ` +
+                    ['city', 'node', 'random'].map(v => `<button type="button" data-style="${v}" aria-pressed="${value === v}"${policy !== 'mixed' ? ' disabled' : ''}>${esc(T.island[v])}</button>`).join(' ') + '</div>';
+            }
         }
         else {
             selected = null;
@@ -2702,7 +2935,8 @@ export function createWorld(env) {
             if (onScreen || K.acc >= OFFSCREEN_STEP || !K.synced) {
                 syncCountry(K, nowMs, nowP);
                 K.synced = true;
-                stepCountry(K, K.acc, nowP);
+                if (!K.node)
+                    stepCountry(K, K.acc, nowP);
                 K.acc = 0;
                 K.steps = (K.steps || 0) + 1;
             }
@@ -2738,7 +2972,7 @@ export function createWorld(env) {
                 hovered = null;
             }
         },
-        reset() { countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
+        reset() { listAt = -1e9; countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
         onKey,
         flyTo,
         flyToBoard,
@@ -2759,7 +2993,7 @@ export function createWorld(env) {
             if (!K)
                 return;
             const key = `${sid}/${aid}`;
-            if (!K.actors.has(key)) {
+            if (!agentPoint(key)) {
                 selected = { kind: 'house', id: aid, sid: sid };
                 renderCard();
                 return;
@@ -2787,8 +3021,7 @@ export function createWorld(env) {
                 buffer: { w: buf.width, h: buf.height },
                 city: first ? first.city : null,
                 /** Screen px of an actor's feet (world = country offset + local). */
-                toScreen(key) { const hit = actorOf(key); if (!hit || !cam)
-                    return null; const k = view.width / cam.w; return { x: (hit.K.wc.x + hit.a.x - cam.x) * k, y: (hit.K.wc.y + hit.a.y - cam.y) * k }; },
+                toScreen(key) { const p = agentPoint(key); return p && cam ? C.worldToScreen(cam, p.x, p.y, view.width) : null; },
                 worldOf(sid, p) { const K = countries.get(sid); return K && K.wc ? { x: K.wc.x + p.x, y: K.wc.y + p.y } : null; },
             };
         },

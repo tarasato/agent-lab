@@ -1,8 +1,14 @@
 # Agent Lab
 
-A real-time pixel-art **world** for Claude Code and its sub-agents. The Rust server also discovers Codex, Copilot, Hermes and agents in Herdr. Each session that has done work gets a country on the map, with its own landmass in an animated sea, with a blended sci-fi + magic city growing on it (no wall, no rectangle). One shared **Datacenter** (this machine) sits on its own island at the centre of the world, the countries around it, linked to every country by a ley-line. There is one look (no theme switch).
+A real-time pixel-art **world** for Claude Code and its sub-agents. The Rust server also discovers Codex, Copilot, Hermes and agents in Herdr. Each session that has done work gets a country on the map, with its own landmass in an animated sea, with a seeded city or computer node on it. One shared **Datacenter** (this machine) sits on its own island at the centre of the world, the countries around it, linked to cities by ley-lines and to computer nodes by fibre.
 
 Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate the world view; run `npm run demo:world` to see it live.
+
+## Computer nodes
+
+**Mixed** assigns a stable style by session ID. Tap a country's banner to choose **City**, **Computer node** or **Random**. The top-right selector can force all islands to either style. Returning to Mixed restores individual choices. This browser remembers both settings.
+
+The main chip and up to 64 sub-agent chips have their own sockets. Follow the lights to the active stations, zoom in for names or tap a chip for its card and thoughts. Amber means waiting for approval, red means a recent failure. Tap **+N** for the remaining crew. The herald board lists repos and workflow progress. Fibre carries activity toward the Datacenter and messages in the direction sent. Both world and swarm demos include teams of 3 and 50.
 
 ## What you see
 
@@ -105,7 +111,7 @@ Node.js 18+, no dependencies to install for running it (the compiled page is com
 ```bash
 npm start          # receive hook events → http://localhost:6767
 npm run demo       # demo: replays a synthetic session in a loop, no hooks needed
-npm run demo:swarm # demo of a big workflow: ~30 sub-agents in phases, a quarter per run, streets per phase
+npm run demo:swarm # phased workflow alongside the world demo
 npm run demo:world # demo of three countries: one asleep, messages across the sea
 npm run tail       # read the latest project's transcripts (read-only), no hooks needed
 node server.mjs --tail <folder under ~/.claude/projects>   # pick the project

@@ -1,7 +1,12 @@
-// UI strings. One blended sci-fi + magic world: there is no theme switch. The page is English;
+// UI strings. The page is English;
 // the Guide can also be read in Thai (I18N.th: the guide's own strings, picked in the guide).
 export const I18N = {
     en: {
+        island: {
+            style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
+            cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent',
+            stations: { microscope: 'Read', computer: 'Edit', flask: 'Run', centrifuge: 'Test', antenna: 'Web', tube: 'MCP', rocket: 'Ship', console: 'Think', summon: 'Spawn', talk: 'Chat', recycle: 'Compact' },
+        },
         title: 'Agent Lab', subtitle: 'A live world of coding agents',
         sound: {
             title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
@@ -54,7 +59,7 @@ export const I18N = {
             here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
             hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
             hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building · hold for a tooltip',
-            note: 'One country (a city on its own land, on one world map) per coding session with activity, up to 12 in one world · one district per repo the crew works in · tap an agent for its thought log · generated from the same tables the renderer uses, so it never drifts',
+            note: 'One country (city or computer node) per coding session with activity, up to 12. Tap its banner to choose a city or computer node in Mixed mode. On a node, chips are agents, lit traces lead to work stations and amber means approval is needed. Tap a chip for its thought log. Repos and phases appear on the herald board.',
             privacy: {
                 title: 'Privacy',
                 items: [
@@ -114,6 +119,11 @@ export const I18N = {
     },
     // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
     th: {
+        island: {
+            style: 'รูปแบบเกาะ', global: 'ทุกเกาะ', mixed: 'ผสม', random: 'สุ่ม', city: 'เมือง', node: 'โหนดคอมพิวเตอร์',
+            cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก',
+            stations: { microscope: 'อ่าน', computer: 'แก้ไข', flask: 'รัน', centrifuge: 'ทดสอบ', antenna: 'เว็บ', tube: 'MCP', rocket: 'ส่งงาน', console: 'คิด', summon: 'สร้าง', talk: 'คุย', recycle: 'ย่อบริบท' },
+        },
         station: {
             microscope: 'ตรวจดู', computer: 'เขียน', flask: 'ทดลอง', centrifuge: 'ทดสอบ', antenna: 'ดึงข้อมูล',
             rocket: 'ปล่อยขึ้น', tube: 'ส่งท่อ', summon: 'อัญเชิญ', talk: 'คุยกัน', console: 'คิด', coffee: 'พักกาแฟ', waiting: 'ขออนุญาต', recycle: 'บีบบริบท',
@@ -123,7 +133,7 @@ export const I18N = {
         },
         city: {
             title: 'คู่มือโลก', env: 'เมืองสะท้อน status line',
-            note: 'หนึ่งประเทศ (เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม บนแผนที่โลกเดียวกัน) ต่อหนึ่ง session ที่มีงานเกิดขึ้น สูงสุด 12 ประเทศ · หนึ่งย่านต่อหนึ่ง repo ที่ทีมทำงาน · แตะเอเจนต์เพื่อดู thought log · สร้างจากตารางเดียวกับที่ใช้วาด จึงไม่มีวันคลาดกัน',
+            note: 'หนึ่งเกาะต่อเซสชันที่มีงาน สูงสุด 12 เกาะ ในโหมดผสมแตะป้ายเกาะเพื่อเลือกเมืองหรือโหนดคอมพิวเตอร์ ชิปแทนเอเจนต์ แสงวิ่งไปยังสถานีที่ทำงาน สีเหลืองอำพันหมายถึงรออนุมัติ แตะชิปเพื่อดูบันทึกความคิด ดู repo และเฟสบนกระดานประจำเกาะ',
             hint: 'ลากเพื่อเลื่อน · ล้อเมาส์ / หยิกเพื่อซูม · คลิกเอเจนต์หรืออาคาร · F ติดตาม · 0 ภาพรวม',
             lang: 'English',
             legend: {

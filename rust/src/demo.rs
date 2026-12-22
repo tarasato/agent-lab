@@ -319,6 +319,28 @@ pub fn world_script() -> Vec<Step> {
     add(&mut out, 4.7, sb, "main", "tool_end", json!({ "tool": "Agent", "ok": true }));
     add(&mut out, 4.6, sb, "wb1", "repo", json!({ "repo": repo("demoapidocs1", "api-docs", "feat/review") }));
     tool(&mut out, 5.5, sb, "wb1", "Read", "routes.ts", 2.0, true);
+    // Three agents on Aurora, fifty on Brimstone, alongside the sleeping city.
+    for (aid, label, name) in [("wa2", "Search", "WebSearch"), ("wa3", "Review", "Edit")] {
+        add(&mut out, 4.0, sa, aid, "agent_start", json!({ "label": label }));
+        tool(&mut out, 5.0, sa, aid, name, "login.ts", 6.0, true);
+        add(&mut out, 18.0, sa, aid, "agent_stop", json!({}));
+    }
+    add(&mut out, 11.5, sa, "wa2", "wait", json!({ "tool": "Bash" }));
+    let jobs = ["Read", "Edit", "Bash", "WebFetch", "mcp__demo__check", "TodoWrite"];
+    for i in 2..=50 {
+        let aid = format!("wb{i}");
+        add(
+            &mut out,
+            4.5,
+            sb,
+            &aid,
+            "agent_start",
+            json!({ "label": format!("API {i}"), "phase": "Review", "batch": "wf_api" }),
+        );
+        let summary = if i % 12 == 2 { "npm test" } else { "routes.ts" };
+        tool(&mut out, 5.0, sb, &aid, jobs[i % jobs.len()], summary, 10.0, i != 14);
+        add(&mut out, 20.0, sb, &aid, "agent_stop", json!({}));
+    }
     // Aurora's head writes to Brimstone across the sea
     add(
         &mut out,
@@ -555,6 +577,14 @@ pub fn schedule(scenario: &str, round: u32, t0: f64) -> Vec<(f64, Vec<Value>)> {
             }
         };
         out.push((off, evs));
+    }
+    if scenario == "swarm" {
+        for i in 0..4 {
+            let offset = f64::from(i) * round_ms("world");
+            let cycle = world_schedule((round - 1) * 4 + i + 1, t0 + offset);
+            out.extend(cycle.into_iter().map(|(off, evs)| (off + offset, evs)));
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
     out
 }

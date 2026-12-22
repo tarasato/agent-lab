@@ -84,7 +84,10 @@ function prune(s: Session, ts: number): void {
     const a = s.agents[k];
     if (a.status === 'done' && a.endedAt && ts - a.endedAt > DONE_KEEP_MS) delete s.agents[k];
   }
-  const left = Object.values(s.agents).filter((a) => a.id !== 'main').sort((a, b) => a.lastAt - b.lastAt);
+  // A burst of short tasks must not evict an older agent that is still working.
+  const left = Object.values(s.agents).filter((a) => a.id !== 'main');
+  if (left.length <= AGENTS_MAX) return;
+  left.sort((a, b) => Number(b.status === 'done') - Number(a.status === 'done') || a.lastAt - b.lastAt);
   while (left.length > AGENTS_MAX) delete s.agents[left.shift()!.id];
 }
 
@@ -230,6 +233,10 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     // late events from a finished agent: ignore for animation
   }
 
+  if (ev.ok === false && (ev.type === 'stop' || ev.type === 'agent_stop' || ev.type === 'session_end')) {
+    a.result = { station: a.station, ok: false, at: ts };
+  }
+
   switch (ev.type) {
     case 'session':
       s.ended = false;
@@ -254,11 +261,11 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
         s.talk = { from: aid, to: to || '', kind: ev.talkKind, at: ts };
         if (to && to !== aid && ev.toolUseId) addLink(state, { k: ev.toolUseId, from: { sid: s.id, aid }, to: { sid: s.id, aid: to }, kind: ev.talkKind === 'report' ? 'handback' : 'send', at: ts });
       }
-      if (ev.spawnLabel) {
-        s.pendingLabels.push(ev.spawnLabel); if (s.pendingLabels.length > 64) s.pendingLabels.shift();
+      if (ev.spawnLabel || (aid !== 'main' && ev.station === 'summon')) {
+        if (ev.spawnLabel) { s.pendingLabels.push(ev.spawnLabel); if (s.pendingLabels.length > 64) s.pendingLabels.shift(); }
         if (ev.toolUseId) {
           s.spawns = s.spawns || {};
-          s.spawns[ev.toolUseId] = { label: ev.spawnLabel, type: ev.spawnType || '' };
+          s.spawns[ev.toolUseId] = { label: ev.spawnLabel || '', type: ev.spawnType || '', ...(aid !== 'main' ? { parent: aid } : {}) };
           const keys = Object.keys(s.spawns); if (keys.length > 300) delete s.spawns[keys[0]];
         }
       }

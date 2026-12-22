@@ -141,7 +141,7 @@ fn world_script_three_countries_messages_and_a_sleeper() {
     // agents start and stop
     let starts = s.iter().filter(|e| e.kind == "agent_start").count();
     let stops = s.iter().filter(|e| e.kind == "agent_stop").count();
-    assert_eq!((starts, stops), (2, 2));
+    assert_eq!((starts, stops), (53, 53));
     // messages: one crossing each way, a walk at home, one to the sleeper
     let xs: Vec<(&str, &str, &str)> = s
         .iter()
