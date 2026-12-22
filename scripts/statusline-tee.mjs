@@ -34,6 +34,8 @@ process.stdin.on('end', async () => {
   let code = 0;
   const finish = () => { if (posted && childDone) process.exit(code); };
 
+  setTimeout(() => process.exit(code), 8000).unref(); // whatever hangs (the command, the process query): never pile up
+
   if (cmd.length) {
     const child = spawn(cmd[0], cmd.slice(1), { stdio: ['pipe', 'inherit', 'inherit'], shell: false });
     child.on('error', () => { childDone = true; code = 0; finish(); });
