@@ -1136,7 +1136,7 @@ export function touchSlop(e: { w: number; h: number }, touchPx: number): { sx: n
  * Returns the entity or null.
  */
 export function hitTest<E extends HitBox>(entities: Iterable<E>, wx: number, wy: number, { slop = 0, touchPx = 0 }: { slop?: number; touchPx?: number } = {}): E | null {
-  const rank: Record<string, number> = { agent: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1 };
+  const rank: Record<string, number> = { agent: 3, overflow: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1 };
   let best: E | null = null, bestD = 0;
   for (const e of entities) {
     const a = e.kind === 'agent' ? slop : 0;

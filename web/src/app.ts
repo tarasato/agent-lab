@@ -42,7 +42,7 @@ const namesFor = (sid: string | null): Record<string, string> => displayNames(si
 const view = document.getElementById('lab') as HTMLCanvasElement;
 const vctx = view.getContext('2d')!;
 const world = createWorld({
-  view, T, now, looks: (k: string) => looks(k), idleAfter: IDLE_AFTER,
+  islands: true, view, T, now, looks: (k: string) => looks(k), idleAfter: IDLE_AFTER,
   getState: () => state,
   getSession: (sid: string) => state.sessions[sid] || null,
   getNames: (sid: string) => namesFor(sid),

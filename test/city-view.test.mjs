@@ -33,6 +33,7 @@ function fakeEl(tag) {
     innerHTMLSets: 0,
     get innerHTML() { return html; },
     set innerHTML(v) { html = v; el.innerHTMLSets++; el.timeEl = { textContent: '' }; },
+    setAttribute(k, v) { el[k] = v; },
     append(...xs) { el.children.push(...xs); for (const x of xs) x.parentElement = el; },
     addEventListener(type, fn) { (handlers[type] ||= []).push(fn); },
     fire(type, e) { for (const fn of handlers[type] || []) fn(e); },
@@ -51,7 +52,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 
 const { createWorld, MSG_MAX } = await import('../public/city.js');
 
-function harness({ w = 1280, h = 720, board = null } = {}) {
+function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   let clock = 1_000_000;
   const state = { sessions: {}, links: [] };
   const view = fakeEl('canvas'); view.width = w; view.height = h;
@@ -64,7 +65,7 @@ function harness({ w = 1280, h = 720, board = null } = {}) {
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
   const city = createWorld({
-    view, T: I18N.en, now: () => clock, idleAfter: 60000,
+    islands, view, T: I18N.en, now: () => clock, idleAfter: 60000,
     looks: () => ({ coat: '#336699', skin: '#ffddaa', hair: '#222222', phase: 0, hairStyle: 'short', goggles: null }),
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
@@ -94,6 +95,49 @@ const mkSession = (id, list, extra = {}) => {
   return { id, agents, hasActivity: true, cwd: '/x', title: '', startedAt: 1, lastAt: 1_000_000, ended: false, repos: {}, homeRepo: '', ...extra };
 };
 const live = (h) => Object.values(h.session.agents).filter((a) => a.kind !== 'head' && a.status !== 'done');
+
+test('node: no actors, paths or walkers, stable cached packages, chip, board and +N taps', () => {
+  const h = harness({ islands: true, w: 1500, h: 940 });
+  const sid = 'world-brimstone';
+  h.session = mkSession(sid, Array.from({ length: 67 }, (_, i) => agent('a' + i, i, { label: 'worker ' + i })));
+  h.state.links.push({ k: 'local', at: h.clock, kind: 'send', from: { sid, aid: 'main' }, to: { sid, aid: 'a5' } });
+  h.tick(80, 18);
+  const K = h.city.debug.countries.get(sid);
+  assert.equal(K.node.chips.size, 65);
+  assert.equal(K.node.more.length, 3);
+  assert.equal(K.actors.size + K.spawnQueue.length + K.spots.size + K.city.grid.walk.length + K.city.roads.length, 0);
+  assert.equal(K.layerBuilds, 1);
+  const tap = ({ x, y }) => {
+    for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: x, clientY: y });
+  };
+  const local = (x, y) => {
+    const cam = h.city.debug.cam, k = h.view.width / cam.w;
+    return { x: (K.wc.x + x - cam.x) * k, y: (K.wc.y + y - cam.y) * k };
+  };
+  tap(h.city.debug.toScreen(sid + '/a5'));
+  assert.deepEqual(h.thoughts.at(-1), [sid, 'a5']);
+  assert.match(h.card.innerHTML, /worker 5/);
+  tap(h.city.debug.toScreen(sid + '/main'));
+  assert.deepEqual(h.thoughts.at(-1), [sid, 'main']);
+  const r = K.node.overflow;
+  tap(local(r.x + r.w / 2, r.y + r.h / 2));
+  assert.equal(h.city.debug.selected.kind, 'overflow');
+  assert.match(h.card.innerHTML, /worker 66/);
+  tap(local(370, 310));
+  assert.equal(h.city.debug.flySid, sid);
+  assert.match(h.card.innerHTML, /data-style="random"/);
+  const click = style => h.card.fire('click', { target: { closest: () => ({ dataset: { style } }) } });
+  click('city'); h.tick();
+  assert.ok(K.actors.size && !K.node);
+  click('random'); h.tick();
+  assert.equal(K.actors.size, 0);
+  assert.equal(K.node.chips.size, 65);
+  const picker = h.bar.children[0];
+  picker.value = 'city'; picker.fire('change'); h.tick();
+  assert.ok(!K.node);
+  picker.value = 'node'; picker.fire('change'); h.tick();
+  assert.equal(K.actors.size, 0);
+});
 
 test('city view: a pruned agent replaced by a new one (same street size) gets the new one a house', () => {
   const h = harness();
