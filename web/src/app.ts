@@ -16,7 +16,7 @@ import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
 import { flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
-import { countryStatus } from '/lib/statusline.mjs';
+import { countryStatus, rateInfo, agentPerm, permLabel, permColor } from '/lib/statusline.mjs';
 
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
@@ -631,9 +631,13 @@ function renderPanel(force?: boolean) {
       const elapsed = (ag.endedAt || now()) - ag.startedAt;
       const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
       const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
+      const rt = ag.status === 'done' ? null : rateInfo(now(), ag.rate, ag.kind === 'head' && s.sl ? s.sl.rate : null);
+      const rate = rt ? `<span class="tok${rt.live ? '' : ' old'}">${rt.text}</span>` : '';
+      const pm = ag.status === 'done' ? null : agentPerm(s, ag);
+      const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
       li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st as keyof Strings['station']] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
-        <div class="row chips">${tools}${tok}</div>`;
+        <div class="row chips">${perm}${tools}${tok}${rate}</div>`;
       return li;
     };
     // done agents beyond the 10 newest fold into one "N done" line (click to show them)

@@ -12,6 +12,7 @@
 // - applyEvent:    { events, now, every }  output = snapshot(state) after every `every`-th event
 //                                          (and after the last one); every = 1 for the test sequences
 // - parseJsonl:    { text, sid, aid, now }
+// - tokenRate:     [records, { main, cut }] output = { tps, at } | null
 // - classifyProcs: [procs]                 output = [[pid, tag], ...] (Map entries)
 // - linkShells:    { shells, agents, sidRoot: [[sid, pid]], sticky: [[pid, {sid, aid, at}]], before, after }
 //                  output = { links: [[pid, {sid, aid}]], sticky: [[pid, {sid, aid, at}]] (after the call) }
@@ -38,6 +39,7 @@ import {
   parseUevent, parseDpm, pciName, parseFdinfo, gpuProcRows, nvidiaGpus,
 } from '../lib/sysparse.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
+import { rateOf } from '../lib/tokrate.mjs';
 import { assetVersions } from '../server.mjs';
 import { schedule, roundMs } from './demo-schedule.mjs';
 
@@ -236,6 +238,8 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     { agent_lab: { ultracode: false, permission_mode: 'a b', workflow_size: 'x'.repeat(25) }, ultra: true, perm: 'plan', wfSize: 'small' },
     { agent_lab: { permission_mode: 5, workflow_size: null }, perm: 'plan', wfSize: 'big-1' },
     { agent_lab: [true], ultra: 1, perm: 'ünï', wfSize: '' },
+    { agent_lab: { token_rate: { tps: 88.88, at: 5000, x: 'y' } } }, { agent_lab: { token_rate: { tps: 0.05, at: 5 } }, rate: { tps: 5, at: 5 } },
+    { rate: { tps: 100.25, at: 1797674400000 } }, { rate: { tps: '5', at: 5 } }, { rate: { tps: 1e6, at: 5 } }, { rate: { tps: 5, at: -5 } }, { rate: [5] },
     { agent_lab: 'x', ultra: true, perm: 'acceptEdits', wfSize: 'a_b-c' },
   ];
   for (const d of sls) add('statuslineFields', [d], statuslineFields(d));
@@ -264,6 +268,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     f('tokens', sr.pick([{ ctx: 100, out: 5, outDelta: 2 }, { ctx: -1, out: 1.5, outDelta: 'x' }, {}, null, { ctx: 1e21 }, { outDelta: 0.5 }]));
     add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
   }
+  for (const rate of [{ tps: 88.88, at: 5000 }, { tps: 0, at: 5 }, { tps: 12.35, at: 5.5, z: 1 }, 'x', null, { tps: 5 }]) { const ev = { type: 'usage', ts: 1, sid: 's', aid: 'a1', perm: 'plan', rate }; add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev))); }
   for (const ev of [null, 'x', 1, [], { type: 'session', ts: NaN }, { type: 'session', ts: Infinity }]) add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
 
   // normalizeHook: every hook event, with and without the meta reader
@@ -338,6 +343,12 @@ function applySeq(name, events, now = NOW, every = 1) {
     { type: 'tool_start', aid: 'a1', tool: 'Bash', station: 'centrifuge', summary: 'npm test' },
     { type: 'tool_end', aid: 'a1', tool: 'Bash', station: 'centrifuge', ok: false, ts: 2000 },
     { type: 'agent_stop', aid: 'a1', ts: 3000 },
+  ]));
+  applySeq('state:rate+perm', run([
+    { type: 'tool_start', aid: 'a1', tool: 'Read', station: 'microscope', perm: 'bypassPermissions' }, { type: 'prompt', perm: 'default' },
+    { type: 'tool_start', aid: 'a1', tool: 'Read', station: 'microscope', perm: 'acceptEdits', parentToolUseId: 'p1' },
+    { type: 'usage', aid: 'a1', rate: { tps: 80.5, at: 900 } }, { type: 'usage', aid: 'a1', rate: { tps: 70, at: 800 } }, { type: 'usage', aid: 'a1', rate: { tps: 90, at: 900 } },
+    { type: 'usage', aid: 'a2', rate: { tps: 100, at: 950 } }, { type: 'tool_start', aid: 'a2', tool: 'Read', station: 'microscope' }, { type: 'usage', perm: 'plan' }, { type: 'usage', rate: { tps: 60.1, at: 990 }, tokens: { ctx: 5 } },
   ]));
   applySeq('state:wait', run([
     { type: 'wait', summary: 'Permission' }, { type: 'tool_end', ok: true, station: 'flask', ts: 1100 }, { type: 'compact', ts: 1200 },
@@ -663,6 +674,35 @@ for (const sc of ['default', 'swarm']) {
 }
 
 for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e21', '1e20', '123456789012345680000', '1e-7', '1e-6', '1.5e-7', '-1.5e-7', '0.000001', '5e-324', '1.7976931348623157e308', 'NaN', 'Infinity', '-Infinity', '9007199254740993', '1734567890123.456', '1797674400000', '0.1e-5', '4.35', '100', '1e100', '2e-7', '123.456e10', '0.5', '-1e-7', '1.2345678901234567e-7', '255']) add('jsNumber', [t], String(Number(t)));
+
+// tokenRate: random record streams (requests, user records, replies in several records, junk)
+{
+  const r = rng(77);
+  const t = (ms) => new Date(NOW + ms).toISOString();
+  for (let i = 0; i < 400; i++) {
+    const recs = []; let ms = 0, id = 0;
+    for (let k = 1 + r.int(14); k > 0; k--) {
+      ms += r.chance(0.08) ? -r.int(3000) : r.int(r.chance(0.2) ? 90000 : 9000);
+      const o = r.chance(0.08) ? { isSidechain: true } : {};
+      const kind = r.int(10);
+      if (kind < 2) recs.push({ type: 'user', timestamp: t(ms), ...o });
+      else if (kind < 4) recs.push({ type: 'api-request', timestamp: t(ms) });
+      else if (kind === 4) recs.push(r.pick([null, 5, [], {}, { type: 'user' }, { type: 'user', timestamp: 'x' }, { type: 'attachment', timestamp: t(ms) }, { type: 'assistant', timestamp: t(ms), message: 'x' }, { type: 'assistant', timestamp: t(ms), message: { id: 5 } }]));
+      else {
+        if (r.chance(0.6)) id++;
+        const m = { id: `m${id}`, model: r.chance(0.05) ? '<synthetic>' : 'claude-x', stop_reason: r.chance(0.1) ? null : 'end_turn', usage: r.chance(0.05) ? null : { output_tokens: r.pick([0, 49, 50, 51, 333, 1234, 9999, '500']) } };
+        recs.push({ type: 'assistant', timestamp: t(ms), message: m, ...o, ...(r.chance(0.05) ? { isApiErrorMessage: true } : {}) });
+      }
+    }
+    const opts = { main: r.chance(0.7), cut: r.chance(0.3) };
+    add('tokenRate', [recs, opts], rateOf(recs, opts));
+  }
+}
+{
+  const pm = (m) => JSON.stringify({ type: 'permission-mode', permissionMode: m, sessionId: 's' });
+  const text = [pm('plan'), pm('plan'), JSON.stringify({ type: 'user', timestamp: '2026-12-19T10:00:00Z', permissionMode: 'auto', message: { content: 'x' } }), pm('auto'), pm('bypassPermissions'), pm('a b'), JSON.stringify({ type: 'permission-mode' }), pm('auto')].join('\n');
+  for (const aid of ['main', 'a1']) add('parseJsonl', { text, sid: 's', aid, now: NOW }, parseJsonl(text, { sid: 's', aid, now: () => NOW }));
+}
 
 // ---------------------------------------------------------------------------------------------
 
