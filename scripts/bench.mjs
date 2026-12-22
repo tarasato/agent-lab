@@ -57,7 +57,7 @@ async function start(kind, projects, extra) {
   const common = ['--port', String(PORT[kind]), '--projects-root', projects, '--quiet', ...extra];
   const env = { ...process.env, AGENT_LAB_PORT: '' };
   const child = kind === 'rust'
-    ? spawn(RUST_BIN, ['--root', ROOT, ...common], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    ? spawn(RUST_BIN, ['--root', ROOT, '--no-agents', ...common], { env, stdio: ['ignore', 'ignore', 'pipe'] })
     : spawn(process.execPath, [path.join(ROOT, 'server.mjs'), ...common], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   children.add(child);
   let err = '';

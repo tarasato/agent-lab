@@ -1,8 +1,9 @@
-import { createState, applyEvent, displayNames } from '/lib/state.mjs';
+import { createState, applyEvent, sessionPriority, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
+import { mountSounds } from './sounds.js';
 import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop } from './btop.js';
 import * as A from './art.js';
@@ -12,6 +13,7 @@ import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './th
 import { buildCity } from '/lib/city.mjs';
 import { flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
 import { countryStatus, rateInfo, agentPerm, permLabel, permColor } from '/lib/statusline.mjs';
+import { foreignAgent, headName } from '/lib/agents.mjs';
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
 // ------------------------------------------------------------ state
@@ -51,6 +53,7 @@ const world = createWorld({
     connState: () => (!connected ? 'bad' : pending ? 'warn' : 'ok'),
     controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
+const sounds = mountSounds(document.querySelector('.city-bar'), T.sound);
 /** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act) {
     if (act === 'btop')
@@ -231,7 +234,7 @@ let boot = null;
 let pending = null; // fresh server state collected while the stale lab is still shown
 let staleSince = 0;
 let assets = null; // dev mode: { css, js } versions of the browser files
-const sessionCount = (st) => Object.keys((st && st.sessions) || {}).length;
+const sessionCount = (st) => Object.values(st?.sessions || {}).filter(s => s.hasActivity).length;
 function adopt(next) {
     // the world keeps its walking crowds: actors whose agent is gone leave on the next frame
     state = next;
@@ -249,6 +252,7 @@ function connect() {
         const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
         boot = d.boot || null;
         modes = d.modes || [];
+        sounds.reset(d.serverNow);
         clockOffset = d.serverNow - Date.now();
         connected = true;
         if (d.dev && d.assets)
@@ -269,10 +273,12 @@ function connect() {
     es.addEventListener('ev', (e) => {
         const target = pending || state;
         const evs = JSON.parse(e.data);
-        for (const ev of evs)
+        for (const ev of evs) {
+            sounds.event(ev, target.sessions[ev.sid]);
             applyEvent(target, ev);
+        }
         thoughts.onEvents(evs); // the shown agent did something: refetch its new entries (debounced)
-        const ids = Object.values(target.sessions).sort((a, b) => b.lastAt - a.lastAt).slice(12).map((s) => s.id);
+        const ids = Object.values(target.sessions).sort(sessionPriority).slice(12).map((s) => s.id);
         for (const id of ids)
             delete target.sessions[id];
         if (pending && sessionCount(pending)) {
@@ -282,7 +288,7 @@ function connect() {
         schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
     });
     es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
-    es.onerror = () => { connected = false; renderPanel(true); };
+    es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); };
     es.onopen = () => { connected = true; };
 }
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS)
@@ -362,7 +368,7 @@ function restoreUi() {
 let restoreFocus = null; // a dev reload remembers the focused country until it is back
 function focusId() {
     const f = world.focusSid || restoreFocus;
-    if (f && state.sessions[f])
+    if (f && state.sessions[f]?.hasActivity)
         return f;
     return autoFocus();
 }
@@ -398,7 +404,7 @@ function refreshGroups() {
 function frame(ts) {
     const dt = Math.min(0.05, (ts - last) / 1000);
     last = ts;
-    if (restoreFocus && state.sessions[restoreFocus]) {
+    if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) {
         world.flyTo(restoreFocus);
         restoreFocus = null;
     }
@@ -482,7 +488,7 @@ function linkOf(link) {
     if (!ses)
         return null;
     if (link.aid === 'main')
-        return { name: T.head, color: PAL.cyan, group: null };
+        return { name: headName(ses, T.head), color: PAL.cyan, group: null };
     const ag = ses.agents[link.aid];
     if (!ag)
         return null;
@@ -543,6 +549,8 @@ function setBtop(on) {
     x.hidden = !on;
     x.setAttribute('aria-label', T.city.dc.close);
     x.title = T.city.dc.close;
+    if (on)
+        sounds.close();
     world.setActive(!on); // the world toolbar / card / gestures step aside for btop
     if (on)
         view.style.touchAction = 'none'; // the board takes the drag (it scrolls on a phone)
@@ -901,7 +909,7 @@ function renderPanel(force) {
             const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
             li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
             li.dataset.aid = ag.id;
-            const color = ag.kind === 'head' ? PAL.cyan : looks(`${sid}/${ag.id}`).coat;
+            const color = ag.kind === 'head' ? foreignAgent(s)?.color || PAL.cyan : looks(`${sid}/${ag.id}`).coat;
             const elapsed = (ag.endedAt || now()) - ag.startedAt;
             const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
             const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
@@ -909,7 +917,7 @@ function renderPanel(force) {
             const rate = rt ? `<span class="tok${rt.live ? '' : ' old'}">${rt.text}</span>` : '';
             const pm = ag.status === 'done' ? null : agentPerm(s, ag);
             const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
-            li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
+            li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? headName(s, T.head) : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${perm}${tools}${tok}${rate}</div>`;
             return li;
@@ -979,7 +987,7 @@ function renderPanel(force) {
     }
     for (const f of items) {
         const li = document.createElement('li');
-        const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
+        const who = f.aid === 'main' ? headName(state.sessions[f.sid], T.head) : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
         let what;
         if (f.type === 'tool_start' && f.station === 'talk')
             what = T.talk[f.aid === 'main' ? 'task' : 'report'];
@@ -987,6 +995,10 @@ function renderPanel(force) {
             what = `${T.station[f.station] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
         else if (f.type === 'tool_end') {
             what = `${T.ev.fail} · ${f.summary || f.tool}`;
+            li.className = 'bad';
+        }
+        else if (f.ok === false) {
+            what = T.ev.fail;
             li.className = 'bad';
         }
         else if (f.type === 'wait') {
@@ -1083,7 +1095,7 @@ function thoughtsShown() {
 function thoughtsWho() {
     const { sid, aid } = thoughts.state;
     const ses = sid && state.sessions[sid];
-    const name = !sid ? '' : aid === 'main' ? T.head : namesFor(sid)[aid] || (ses && ses.agents[aid] && ses.agents[aid].label) || T.researcher;
+    const name = !sid ? '' : aid === 'main' ? headName(ses || null, T.head) : namesFor(sid)[aid] || (ses && ses.agents[aid] && ses.agents[aid].label) || T.researcher;
     const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
     $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
 }

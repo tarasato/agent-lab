@@ -680,7 +680,11 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
             let nt = text_or_empty(get(p, "notification_type"));
             let msg = text_or_empty(get(p, "message"));
             if nt == "idle_prompt" || WAITING_RE.is_match(&msg) {
-                vec![base().put("aid", Some(s("main"))).put("type", Some(s("stop"))).put("summary", Some(s("")))]
+                vec![base()
+                    .put("aid", Some(s("main")))
+                    .put("type", Some(s("stop")))
+                    .put("summary", Some(s("")))
+                    .put("silent", Some(Value::Bool(true)))]
             } else {
                 vec![base()
                     .put("aid", Some(s("main")))
@@ -717,6 +721,9 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
                 .put("batch", sh(batch, 24))]
         }
         "SubagentStop" => vec![base().put("aid", Some(s(&agent_or()))).put("type", Some(s("agent_stop")))],
+        "StopFailure" => {
+            vec![base().put("aid", Some(s("main"))).put("type", Some(s("stop"))).put("ok", Some(Value::Bool(false)))]
+        }
         "Stop" => vec![base().put("aid", Some(s("main"))).put("type", Some(s("stop")))],
         "PreCompact" => vec![base()
             .put("aid", Some(s("main")))
@@ -911,6 +918,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.batch = sh("batch", 24);
     out.cwd = sh("cwd", 40);
     out.ok = f("ok").and_then(Value::as_bool);
+    out.silent = f("silent").and_then(Value::as_bool).filter(|b| *b);
     out.source = f("source").and_then(Value::as_str).filter(|x| PROMPT_SOURCES.contains(x)).map(str::to_string);
     out.model = f("model").and_then(Value::as_str).filter(|m| model_ok(m)).map(str::to_string);
     out.branch = f("branch").and_then(Value::as_str).map(|x| short(x, 60));
@@ -934,6 +942,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
         };
         out.tokens = Some(Tokens { ctx: n(get(tk, "ctx")), out: n(get(tk, "out")), out_delta: n(get(tk, "outDelta")) });
     }
+    out.agent = f("agent").and_then(Value::as_str).filter(|k| agent_kind(k)).map(str::to_string);
     match kind {
         "repo" => {
             // { key (hash), name (folder), branch, kind } only: absolute paths (paths/_paths) never pass
@@ -977,6 +986,13 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
         _ => {}
     }
     Some(out)
+}
+
+/// AGENT_KIND in lib/mapping.mjs: `/^[a-z][a-z0-9_-]{0,23}$/`.
+pub fn agent_kind(k: &str) -> bool {
+    k.len() <= 24
+        && k.starts_with(|c: char| c.is_ascii_lowercase())
+        && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 /// XMSG_KINDS in lib/mapping.mjs.

@@ -5,6 +5,7 @@
 //! files = meta/workflow/transcript/sources · server = server/* · sys = sysparse/sysmon ·
 //! demo = demo · cli-dev = cli/dev + main.rs.
 
+pub mod agents;
 pub mod cli;
 pub mod clock;
 pub mod demo;

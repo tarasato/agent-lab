@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createState, applyEvent, snapshot } from './lib/state.mjs';
+import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
 import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions } from './lib/workflow.mjs';
@@ -39,8 +39,8 @@ export function parseArgs(argv) {
   return o;
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs', '/lib/world.mjs', '/lib/board.mjs']);
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg' };
+const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs', '/lib/world.mjs', '/lib/board.mjs', '/lib/agents.mjs']);
 const MAX_SESSIONS = 12;
 const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
 
@@ -90,7 +90,7 @@ export function createLabServer(opts) {
   const hello = () => ({ state: snapshot(state), serverNow: Date.now(), modes, boot, dev: !!opts.dev, assets });
 
   function pruneSessions() {
-    const list = Object.values(state.sessions).sort((a, b) => b.lastAt - a.lastAt);
+    const list = Object.values(state.sessions).sort(sessionPriority);
     for (const s of list.slice(MAX_SESSIONS)) delete state.sessions[s.id];
   }
 
@@ -329,7 +329,7 @@ export function createLabServer(opts) {
         for (const e of evs) { delete e._paths; if (typeof e._xto !== 'string' || e.type !== 'tool_start') delete e._xto; delete e._xin; }
         if (evs[0] && Array.isArray(j.paths)) evs[0]._paths = j.paths.slice(0, PATHS_MAX);
         publish(evs);
-        if (evs[0] && evs[0].sid) { hookUsage(String(evs[0].sid), j.transcriptPath); learnRoot(String(evs[0].sid), j.ppid); }
+        if (evs[0] && evs[0].sid && state.sessions[evs[0].sid]) { hookUsage(String(evs[0].sid), j.transcriptPath); learnRoot(String(evs[0].sid), j.ppid); }
         res.writeHead(204); res.end();
       });
       return;
@@ -425,7 +425,7 @@ export function createLabServer(opts) {
         if (a.id === 'main' || a.status === 'done') continue;
         const tp = transcripts.get(ses.id);
         const finished = !!tp && agentFinished(path.dirname(tp), ses.id, a.id, { journals });
-        if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop' });
+        if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop', silent: !finished });
       }
     }
     if (out.length) publish(out);
@@ -527,9 +527,15 @@ export function createLabServer(opts) {
       if (opts.demo) stoppers.push(startDemo((evs) => publish(evs), { scenario: opts.demo === true ? 'default' : opts.demo }));
       if (opts.tail) {
         if (!project) throw new Error('no Claude Code project transcripts found under ' + opts.projectsRoot);
-        const t = new TranscriptTailer({ projectDir: path.join(opts.projectsRoot, project), emit: (evs) => publish(evs), ...(opts.tailerOpts || {}) });
+        let replay = true;
+        const t = new TranscriptTailer({
+          projectDir: path.join(opts.projectsRoot, project),
+          emit: (evs) => publish(replay ? evs.map(e => ({ ...e, silent: true })) : evs),
+          ...(opts.tailerOpts || {}),
+        });
         tailer = t; tailProject = project;
         t.start({ resume: resumeTail && resumeTail.project === project ? resumeTail.pos : null });
+        replay = false;
         resumeTail = null;
         stoppers.push(() => t.stop());
         return project;
@@ -565,7 +571,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).

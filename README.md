@@ -1,19 +1,19 @@
 # Agent Lab
 
-A real-time pixel-art **world** that shows what **Claude Code**, its **sub-agents** and every running **session** are doing right now. Each session is a country on one world map: its own landmass in an animated sea, with a blended sci-fi + magic city growing on it (no wall, no rectangle). One shared **Datacenter** (this machine) sits on its own island at the centre of the world, the countries around it, linked to every country by a ley-line. There is one look (no theme switch).
+A real-time pixel-art **world** for Claude Code and its sub-agents. The Rust server also discovers Codex, Copilot, Hermes and agents in Herdr. Each session that has done work gets a country on the map, with its own landmass in an animated sea, with a blended sci-fi + magic city growing on it (no wall, no rectangle). One shared **Datacenter** (this machine) sits on its own island at the centre of the world, the countries around it, linked to every country by a ley-line. There is one look (no theme switch).
 
 Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate the world view; run `npm run demo:world` to see it live.
 
 ## What you see
 
-- **Countries.** One country per Claude Code session, up to 12, packed around the Datacenter into one world map (aiming at 16:9): each city stands on its own landmass with an irregular coastline (value noise seeded by the country key, so a session keeps its coast), beaches and shallow water; neighbours whose land meets share a dashed border, the rest is an animated sea with a few wild islets. **The Datacenter** is one island for the whole world, always at the exact centre of the map: the countries are packed around it in rings (each takes the free spot beside an island already placed that keeps the map smallest and closest to 16:9; the map is symmetric about the Datacenter; deterministic, 1..12 countries, never overlapping, sea between every coast, also on the minimap). **The island is this machine's motherboard**, live and right on the map (see *The Datacenter* below): one expansion header per country in its colour. Every country's **uplink mast** (on its plaza) sends a ley-line arc that plugs into its own header: pulses run up it, one per agent working there and faster with this machine's CPU; a pale pulse comes back while the network receives; the line dims while the country sleeps. Only real numbers move anything. A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over a country, to fly there.
+- **Countries.** Up to 12 sessions with activity, packed around the Datacenter into one world map (aiming at 16:9): each city stands on its own landmass with an irregular coastline (value noise seeded by the country key, so a session keeps its coast), beaches and shallow water; neighbours whose land meets share a dashed border, the rest is an animated sea with a few wild islets. **The Datacenter** is one island for the whole world, always at the exact centre of the map: the countries are packed around it in rings (each takes the free spot beside an island already placed that keeps the map smallest and closest to 16:9; the map is symmetric about the Datacenter; deterministic, 1..12 countries, never overlapping, sea between every coast, also on the minimap). **The island is this machine's motherboard**, live and right on the map (see *The Datacenter* below): one expansion header per country in its colour. Every country's **uplink mast** (on its plaza) sends a ley-line arc that plugs into its own header: pulses run up it, one per agent working there and faster with this machine's CPU; a pale pulse comes back while the network receives; the line dims while the country sleeps. Only real numbers move anything. A country is named after its session (agent name, custom title, project folder or working folder) and gets a stable colour and a 3-band flag with a rune; neighbours never share a colour. Tap a flag, or the name banner over a country, to fly there.
 - **A city plan per country.** Every city is laid out from its own seed (the country key: same session = same city). A small planning heuristic places the districts (the citadel at the heart between the gate and the guild hall, skyport and observatory on the open north edge, the tavern by the market near the harbour plaza, the library by the observatory, forge and alchemy side by side, the proving grounds at an edge), the lots sit in uneven rows and each has its own outline (chamfered, rounded, trapezoid, notched; the citadel stands on an oval). Roads grow like a real town: a loose ring road around the town, then avenues from the citadel to every door, each found by A* over a noisy cost field that prefers roads already built, so they curve and merge into trunks, with roundabouts (crystal fountains) where they branch. A river comes in from the west, winds between the middle and the south districts, turns south along the east edge and runs under the plaza to the sea; roads cross it on bridges. **No rectangle around a city:** there is no city wall; the town is paved only around its lots, districts, houses, the plaza and along the roads, each grown by a seeded noisy margin (`cityFootprint`, cells of 4 px) with a ragged edge, and the country's own meadow, forests and groves show in between; quarter lanes end with their last house, the plaza is a rounded square with wandering edges, parks are groves on the meadow, farms are scattered, and the sky tint / fog are baked or soft-edged so no rectangle shows at night either. Agents walk on the roads: the walk grid makes roads cheap and open ground dear (A* is weighted, and the path smoothing never leaves the road to cut a corner).
 - **What a country has.** Besides the districts: a market (its lanterns = agents working), a mage temple (a candle per idle agent), a walled garden, an uplink mast (its ley-line to the Datacenter board; tap it to fly there; its beacon = the live connection), a power plant on the plaza (its reactor glows with this machine's CPU), the harbour pier from the south gate to the coast with moored boats and a lighthouse (its beam sweeps while a courier flies to or from the country), a landing pad north of the town (its lights chase while an agent works at the skyport), farms scattered on the meadow (scenery, no data). Only real data lights anything up.
 - **The Archmage** = the main agent of a session: lab coat in the phase colour and a pointed hat. Thinks at the citadel in the middle of the city and walks to the district that matches the current activity.
 - **Sub-agents** are summoned through the guild-hall portal, get their scroll (task), work in the district for what they are doing (or at a holo-desk in their house) and report back before they vanish. Visors / goggles, coat = phase colour.
 - **Repo districts.** The home repo (the head's working folder) is the city core. Every other repo the crew touches (Read / Edit / Write / Glob / Grep paths, `cd` in Bash, the hook `cwd`) gets a district south of the core, signed `folder · branch` (max 6 per country, 8 remembered). An agent working in one walks there with its station icon over its head. Plain repos, submodules and worktrees are recognised; a detached HEAD shows its short sha.
 - **Messengers.** A message between agents flies as an airship courier with a glowing scroll: from the sender to its harbour, over the sea, to the other country's harbour and its Archmage (a cross-session message or a hand-back from another session). Inside one country it is a runner. At most 12 fly at once; message bodies are never shown.
-- **Sleeping countries.** A session that ended, or has been quiet for 10 minutes with nobody working, goes to sleep: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel.
+- **Sleeping countries.** Opening a session or reporting its folder and settings alone leaves the map unchanged. An empty session disappears on exit. A session that did work and ended, or has been quiet for 10 minutes with nobody working, goes to sleep: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel.
 - **Thought log.** Tap an agent: its card has a *Thoughts* button and the side panel (a third tab on a phone) shows what it thought, said and did, newest first. More loads as you scroll; new entries glow at the top. Encrypted thinking shows as "(thinking encrypted)". It is **local-only** — see Privacy.
 
 | Claude Code activity | District |
@@ -44,6 +44,8 @@ The page has no header bar: the world takes the whole window. The controls live 
 
 - **Landmarks on every plaza:** the uplink mast (like the Datacenter island itself) flies to the **Datacenter board** (B; again = its full view), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The uplink's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
 - **Holo-compass** (top left, 44 px targets): the same three controls from any camera position.
+- **Sounds** (speaker beside Overview, top right) lets you mute all alerts, switch main completions, sub-agent completions and failures on or off independently, and set the volume. **Play** previews each sound at the selected volume even when alerts are muted. Escape closes the menu. Settings are saved in this browser when local storage is available.
+- Click, tap or use the keyboard once to enable audio. The menu shows a message if the browser still blocks it. Only live events play, and simultaneous finishes share one alert. Failed turns (including Claude Code's `StopFailure` hook), failed delegations and aborted Codex turns use the failure sound. A shell command returning a nonzero exit code stays in the log without playing an alert.
 - Keyboard / screen-reader users get visually hidden buttons (`#btop-btn`, `#guide-btn`, `#log-toggle`, `#log-show`) that show up when focused. Keys: **B**, **L**, Escape; in the world **F** follow, **0** / Home overview, `+` `−` zoom.
 - **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
 - The side panel shows the crew, elapsed time, tool counts, tokens, a live event log and the thought log. Long event-log entries are cut to one line — click one to expand it, or use **Expand all / Collapse all**.
@@ -113,7 +115,7 @@ npm run dev        # for working on Agent Lab: auto restart + live reload (see D
 npm run build:web  # after editing web/: type check + compile to public/*.js and lib/*.mjs (needs npm install)
 ```
 
-Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks.
+Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks; `--no-agents` (Rust server) shows Claude Code only.
 
 ### Windows
 
@@ -149,6 +151,29 @@ Sub-agent status is also read from the files Claude Code keeps (read-only), in e
 Agents that are already finished when the world first sees them never appear. **After a server restart** (hooks only, or hooks + tail) the server rebuilds the sessions whose main transcript changed in the last 30 minutes (up to 12 countries): the head plus every sub-agent that is still running, so it no longer shows just an idle head until the next hook. **In hook mode** the server checks the journals of the sessions it knows every 5 s (incremental reads, a few small files), so workflow sub-agents appear and leave even if `SubagentStart` / `SubagentStop` hooks never come for them.
 
 `npm start` stays hooks-only on purpose: adding tail to it would count every tool call twice (once from the hook, once from the transcript). Use `--tail` when hooks are not installed.
+
+### Other coding agents (Rust server)
+
+Besides Claude Code, the Rust server (`scripts/alab.sh`) shows every other coding agent it can find on the machine: one country per session, whose head wears a hat and a badge in the agent's colour and goes by the agent's name. Nothing to set up; an agent that is not installed costs nothing. `--no-agents` turns it off; the Node server and the demos show Claude Code only.
+
+| Agent | Read from | Shows | Not available |
+|---|---|---|---|
+| Codex (CLI, `exec`, desktop) | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME`) | start / end of a turn, tool calls and failures, sub-threads, model, context, output tokens, 5 h / 7 d limits | approvals and the end of an interactive session (both come from Herdr) |
+| GitHub Copilot CLI | `~/.copilot/session-state/*/events.jsonl` (`COPILOT_HOME`) | turns, tool calls, approvals, sub-agents, model, output tokens, session end | context size (Copilot does not write it down) |
+| Hermes | `state.db` in `%LOCALAPPDATA%\hermes` or `~/.hermes` (`HERMES_HOME`) | turns, tool calls by name, sub-agents, model, output tokens, session end | context size, failed tool calls, command names; approvals come from Herdr |
+| any other (Gemini, Cursor, OpenCode, Cline, Amp, Grok, Qwen, …) | [Herdr](https://herdr.dev), when its server runs: `herdr agent list` every 2.5 s | name, folder, working / idle / blocked | tool calls, model, tokens |
+
+- **Codex** uses a green hat and badge and its own name. A `codex exec` run starts working on `task_started` and ends on `task_complete` or `turn_aborted`. Interactive sessions go idle between turns. A Windows working directory appears under its final folder name.
+- An agent that has a log **and** sits in a Herdr pane is one character: tied by session id, else by folder or title, else to a session of that kind that is still free. Herdr then only adds what the log lacks (blocked, pane closed). Claude Code sessions are never touched by it.
+- Finished sessions leave the map after 2 minutes, quiet ones after 30 (Claude Code's stay, as before).
+- Everything is read-only: no hooks, no settings, nothing is typed into a pane. From the logs only tool names, the first word(s) of a command, file base names and the folder name are kept; for Hermes the text columns are not even selected. Hermes' database is only opened while Hermes itself has it open. Herdr pane titles can hold prompt text and are never shown.
+
+#### Adding an agent
+
+- **Known to Herdr:** it already shows up. Give it a name and a colour with one row in `web/shared/agents.mts` (then `npm run build:web`); without one it gets a neutral grey and its own name.
+- **Writes a JSONL log per session:** add `rust/src/agents/<name>.rs` with a `Format` (`KIND`, `files()` = where the logs are, `record()` = one record → events such as `session`, `prompt`, `tool_start`, `stop`) and one line in `Roots::sources()`. The watcher does the rest. `copilot.rs` is the shortest example.
+- **Anything else** (a database, a socket): implement `Source` (`poll()` → events), like `hermes.rs`.
+- Tool names go through `tool_of()`, which also builds the safe summary: never put text, arguments or paths in an event. Test it in `rust/tests/agents.rs` with an invented log.
 
 ### Big teams, many sessions
 
@@ -211,7 +236,8 @@ node scripts/install-hooks.mjs uninstall   # back up, then remove only the Agent
 ```
 
 - Writes to `~/.claude/settings.json` (user scope) by **merging**: existing hooks, permissions and other keys are kept. An invalid JSON file is never touched.
-- Hooks added: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`.
+- Existing installations need the updated hook list for Claude Code API failure alerts.
+- Hooks added: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `StopFailure` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`.
 - The hook (`hooks/agent-lab-hook.mjs`) is fire-and-forget: short timeout (0.6 s per try, hard cap 1.5 s), prints nothing, always exits 0 — if the server is not running, Claude Code carries on as usual.
 - It posts to `127.0.0.1:6767` and falls back to the old default 4777. Override with `AGENT_LAB_PORT` or `AGENT_LAB_URL` (localhost only).
 - Cost: one short node process per event (about 50–100 ms).
@@ -270,6 +296,8 @@ lib/workflow.mjs            sub-agent liveness from files: workflow journal / ru
 lib/ambience.mjs            status line → city ambience (fog, runes, vault, rings, sky, golems, ley lines)
 lib/legend.mjs              Guide data (built from the mapping tables)
 lib/demo.mjs                synthetic demo sessions (classic, swarm, world)
+lib/agents.mjs              the other coding agents: name + colour per kind
+rust/src/agents/            the other coding agents: Codex, Copilot, Hermes, Herdr (Rust server only)
 public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, btop.js = the mainboard renderer (in the world + full view),
                             thoughts.js = the thought-log panel, i18n.js = all UI strings

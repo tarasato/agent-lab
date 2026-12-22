@@ -64,7 +64,7 @@ function newAgent(sid: string, aid: string, ts: number): Agent {
 function session(state: LabState, sid: string, ts: number): Session {
   let s = state.sessions[sid];
   if (!s) {
-    s = state.sessions[sid] = { id: sid, label: '', startedAt: ts, lastAt: ts, ended: false, agents: {}, pendingLabels: [], spawns: {}, talk: null, mail: null, status: { model: '', branch: '', add: 0, del: 0 }, sl: null, repos: {}, homeRepo: '' };
+    s = state.sessions[sid] = { id: sid, label: '', startedAt: ts, lastAt: ts, ended: false, hasActivity: false, agents: {}, pendingLabels: [], spawns: {}, talk: null, mail: null, status: { model: '', branch: '', add: 0, del: 0 }, sl: null, repos: {}, homeRepo: '' };
   }
   return s;
 }
@@ -149,6 +149,12 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     state.lastFeed = null;
     return state;
   }
+  // Forget expired sessions and empty launches, including a lone SessionEnd.
+  if (ev.type === 'session_gone' || (ev.type === 'session_end' && !state.sessions[ev.sid]?.hasActivity)) {
+    delete state.sessions[ev.sid];
+    state.lastFeed = null;
+    return state;
+  }
   if (ev.type === 'xmsg') {
     state.lastFeed = null;
     if (!ev.k || !ev.toSid || !ev.kind || !LINK_KINDS.includes(ev.kind)) return state;
@@ -164,6 +170,10 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     return state;
   }
   const s = session(state, ev.sid || 'session', ts);
+  // SessionStart, folder/status metadata and idle notifications do not earn a country.
+  // Backfill can supply only a usage record for a real, already quiet session.
+  if (['prompt', 'think', 'tool_start', 'tool_end', 'wait', 'agent_start', 'compact'].includes(ev.type)
+      || (ev.type === 'usage' && ev.tokens && Object.values(ev.tokens).some(n => n > 0))) s.hasActivity = true;
   s.lastAt = Math.max(s.lastAt, ts);
   if (ev.cwd && !s.label) s.label = ev.cwd;
   const aid = ev.aid || 'main';
@@ -172,6 +182,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
   if (!s.status) s.status = { model: '', branch: '', add: 0, del: 0 };
   // a sub-agent may run in a mode of its own: it only speaks for the session while nothing else has
   if (ev.perm && (aid === 'main' || !s.status.perm)) s.status.perm = ev.perm;
+  if (ev.agent) s.agent = ev.agent;
   if (ev.type === 'statusline') {
     if (ev.sl) s.sl = { ...ev.sl, at: ts };
     return state;
@@ -305,6 +316,11 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     }
   }
   return state;
+}
+
+/** Empty placeholders must not evict a country at the session cap. */
+export function sessionPriority(a: Session, b: Session): number {
+  return Number(b.hasActivity) - Number(a.hasActivity) || b.lastAt - a.lastAt;
 }
 
 /** Most recently active session id (or null). */

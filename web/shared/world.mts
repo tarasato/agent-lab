@@ -92,6 +92,7 @@ export function countries(state: Pick<LabState, 'sessions'> | null | undefined, 
   const list = Object.values<Session>((state && state.sessions) || {}).sort((a, b) => (a.startedAt - b.startedAt) || (a.id < b.id ? -1 : 1));
   const out: Country[] = [];
   for (const s of list) {
+    if (!s.hasActivity) continue;
     const key = (s.country && s.country.key) || s.id;
     const name = (s.country && s.country.name) || shortName(s.label) || s.id.slice(0, 8);
     const near = out.slice(-2).map((c) => c.color);
@@ -281,10 +282,10 @@ export const FOCUS_QUIET_MS = 30 * 1000; // the auto-picked country is kept whil
  */
 export function stickyFocus(state: Pick<LabState, 'sessions'> | null | undefined, prev: string | null | undefined, now = Date.now(), quietMs = FOCUS_QUIET_MS): string | null {
   const ss: Record<string, Session> = (state && state.sessions) || {};
-  const p = prev && ss[prev];
+  const p = prev && ss[prev]?.hasActivity && ss[prev];
   if (p && !p.ended && now - (p.lastAt || 0) <= quietMs) return prev!;
   let best: Session | null = null;
-  for (const s of Object.values(ss)) if (!best || (s.lastAt || 0) > (best.lastAt || 0)) best = s;
+  for (const s of Object.values(ss)) if (s.hasActivity && (!best || (s.lastAt || 0) > (best.lastAt || 0))) best = s;
   if (p && best && best.id !== prev && (best.lastAt || 0) <= (p.lastAt || 0)) return prev!;
   return best ? best.id : null;
 }

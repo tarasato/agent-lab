@@ -266,6 +266,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     f('lines', sr.pick([{ add: 3, del: 1 }, { add: -1, del: 2.5 }, { add: 2e6, del: 'x' }, {}, null, 'x', { add: NaN, del: 1e21 }]));
     f('sl', sr.pick([SL_JSON, { folder: 'x' }, null, 'x', {}]));
     f('tokens', sr.pick([{ ctx: 100, out: 5, outDelta: 2 }, { ctx: -1, out: 1.5, outDelta: 'x' }, {}, null, { ctx: 1e21 }, { outDelta: 0.5 }]));
+    f('agent', sr.pick(['codex', 'hermes', 'Bad', '', 'x'.repeat(25), 'a_b-9', 5, null]));
     add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
   }
   for (const rate of [{ tps: 88.88, at: 5000 }, { tps: 0, at: 5 }, { tps: 12.35, at: 5.5, z: 1 }, 'x', null, { tps: 5 }]) { const ev = { type: 'usage', ts: 1, sid: 's', aid: 'a1', perm: 'plan', rate }; add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev))); }
@@ -296,7 +297,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     { ...base, hook_event_name: 'Notification', message: 'Claude is Waiting for your input' },
     { ...base, hook_event_name: 'Notification', message: 'Claude needs your permission to use Bash token=abc' },
     { ...base, hook_event_name: 'SubagentStart', agent_id: 'x2', agent_type: 'Explore' }, { ...base, hook_event_name: 'SubagentStart', agent_id: 'w1' }, { ...base, hook_event_name: 'SubagentStart' },
-    { ...base, hook_event_name: 'SubagentStop', agent_id: 'x2' }, { ...base, hook_event_name: 'Stop' }, { ...base, hook_event_name: 'PreCompact', trigger: 'auto' },
+    { ...base, hook_event_name: 'SubagentStop', agent_id: 'x2' }, { ...base, hook_event_name: 'Stop' }, { ...base, hook_event_name: 'StopFailure' }, { ...base, hook_event_name: 'PreCompact', trigger: 'auto' },
     { ...base, hook_event_name: 'SessionEnd', reason: 'logout' }, { ...base, hook_event_name: 'Weird' }, { hook_event_name: 'Stop' }, { hook_event_name: 'Stop', cwd: 'C:\\x\\y\\' },
     null, 'x', 5,
   ];
@@ -354,7 +355,11 @@ function applySeq(name, events, now = NOW, every = 1) {
     { type: 'wait', summary: 'Permission' }, { type: 'tool_end', ok: true, station: 'flask', ts: 1100 }, { type: 'compact', ts: 1200 },
     { type: 'usage', tokens: { ctx: 5000, outDelta: 10 } }, { type: 'usage', tokens: { ctx: 6000, outDelta: 15 } },
   ]));
+  applySeq('state:empty', run([{ type: 'session' }, { type: 'usage', tokens: { ctx: 0 } }, { type: 'stop' }, { type: 'session_end' }]));
+  applySeq('state:worked', run([{ type: 'session' }, { type: 'think' }, { type: 'stop' }, { type: 'session_end' }]));
   applySeq('state:end', [...run([{ type: 'agent_start', aid: 'a1' }, { type: 'session_end', ts: 1500 }]), { sid: 's2', aid: 'main', type: 'session', ts: 9000 }]);
+  applySeq('state:agent', [{ ts: NOW, sid: 'cx', aid: 'main', type: 'session', agent: 'codex', cwd: 'app' }, { ts: NOW + 1, sid: 'cx', aid: 'main', type: 'think', agent: 'codex' }, { ts: NOW + 2, sid: 'zz', aid: 'main', type: 'session_gone' }]);
+  applySeq('state:gone', [{ ts: NOW, sid: 'cx', aid: 'main', type: 'session', agent: 'codex' }, { ts: NOW + 1, sid: 's2', aid: 'main', type: 'session' }, { ts: NOW + 2, sid: 'cx', aid: 'main', type: 'session_gone', agent: 'codex' }]);
   const big = [];
   for (let i = 0; i < 60; i++) big.push({ sid: 's1', aid: `w${i}`, type: 'agent_start', ts: 1000 + i, label: `impl:${i}`, phase: 'Implement', batch: 'wf_1' });
   big.push({ sid: 's1', aid: 'w0', type: 'tool_start', tool: 'Read', station: 'microscope', phase: 'Other', ts: 2000 });

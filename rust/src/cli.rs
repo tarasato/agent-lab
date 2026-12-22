@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm", "world"];
 pub const DEFAULT_PORT: u16 = 6767;
 pub const USAGE: &str =
-    "agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--dev]";
+    "agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]";
 
 /// Parsed options (parseArgs + hidden test flags).
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +21,8 @@ pub struct Opts {
     pub quiet: bool,
     pub dev: bool,
     pub help: bool,
+    /// Claude Code only
+    pub no_agents: bool,
     // hidden
     pub root: Option<PathBuf>,
     pub proc_root: Option<PathBuf>,
@@ -91,6 +93,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
         quiet: false,
         dev: false,
         help: false,
+        no_agents: false,
         root: None,
         proc_root: None,
         sys_root: None,
@@ -126,6 +129,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
             "--projects-root" => o.projects_root = next(&mut i).unwrap_or_default().into(),
             "--quiet" => o.quiet = true,
             "--dev" => o.dev = true,
+            "--no-agents" => o.no_agents = true,
             "--help" | "-h" => o.help = true,
             "--root" => o.root = next(&mut i).map(PathBuf::from),
             "--proc-root" => o.proc_root = next(&mut i).map(PathBuf::from),

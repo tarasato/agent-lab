@@ -10,7 +10,8 @@
 
 export type EventType =
   | 'session' | 'prompt' | 'tool_start' | 'tool_end' | 'wait' | 'agent_start' | 'agent_stop'
-  | 'stop' | 'compact' | 'session_end' | 'usage' | 'think' | 'statusline' | 'repo' | 'country' | 'xmsg';
+  | 'stop' | 'compact' | 'session_end' | 'usage' | 'think' | 'statusline' | 'repo' | 'country' | 'xmsg'
+  | 'session_gone';
 export type TalkKind = 'task' | 'report' | 'chat';
 export type LinkKind = 'send' | 'handback' | 'xsession';
 export type PromptSource = 'telegram' | 'terminal' | 'channel';
@@ -67,6 +68,8 @@ export interface LabEvent {
   batch?: string;
   cwd?: string;
   ok?: boolean;
+  /** Replay, idle notification or inferred timeout. */
+  silent?: true;
   source?: PromptSource;
   model?: string;
   branch?: string;
@@ -78,6 +81,8 @@ export interface LabEvent {
   sl?: StatusLine;
   toolUseId?: string;
   tokens?: { ctx?: number; out?: number; outDelta?: number };
+  /** agent kind (codex, copilot, …, see agents.mts); absent = Claude Code */
+  agent?: string;
   /** type 'repo' */
   repo?: { key: string; name: string; branch: string; kind: RepoKind };
   home?: true;
@@ -144,6 +149,7 @@ export interface Session {
   startedAt: number;
   lastAt: number;
   ended: boolean;
+  hasActivity: boolean;
   agents: Record<string, Agent>;
   pendingLabels: string[];
   spawns: Record<string, { label: string; type: string }>;
@@ -154,6 +160,8 @@ export interface Session {
   sl: (StatusLine & { at: number }) | null;
   repos: Record<string, Repo>;
   homeRepo: string;
+  /** agent kind; absent = Claude Code */
+  agent?: string;
   country?: { name: string; key: string };
 }
 

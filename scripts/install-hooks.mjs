@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const MARKER = 'agent-lab-hook.mjs';
 export const TOOL_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest'];
-export const OTHER_EVENTS = ['Notification', 'UserPromptSubmit', 'Stop', 'SubagentStart', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd'];
+export const OTHER_EVENTS = ['Notification', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SubagentStart', 'SubagentStop', 'PreCompact', 'SessionStart', 'SessionEnd'];
 
 export function hookCommand(hookPath) {
   return `node "${hookPath.replace(/\\/g, '/')}"`;

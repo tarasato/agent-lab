@@ -2,7 +2,12 @@
 // the Guide can also be read in Thai (I18N.th: the guide's own strings, picked in the guide).
 export const I18N = {
   en: {
-    title: 'Agent Lab', subtitle: 'A live world of Claude Code sessions',
+    title: 'Agent Lab', subtitle: 'A live world of coding agents',
+    sound: {
+      title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
+      sub: 'Sub-agent done', failed: 'Work failed', volume: 'Volume', play: 'Play',
+      blocked: 'Sound is blocked. Tap Play to enable it.', error: 'Could not play this sound. Try again.',
+    },
     head: 'Head agent', researcher: 'Sub-agent',
     agents: 'Crew', feed: 'Event log',
     reconnecting: 'Reconnecting to the Agent Lab server…', rebuildingLong: 'Server restarted — rebuilding the world (showing the last known state)',
@@ -49,7 +54,7 @@ export const I18N = {
       here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
       hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
       hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building · hold for a tooltip',
-      note: 'One country (a city on its own land, on one world map) per Claude Code session, up to 12 in one world · one district per repo the crew works in · tap an agent for its thought log · generated from the same tables the renderer uses, so it never drifts',
+      note: 'One country (a city on its own land, on one world map) per coding session with activity, up to 12 in one world · one district per repo the crew works in · tap an agent for its thought log · generated from the same tables the renderer uses, so it never drifts',
       privacy: {
         title: 'Privacy',
         items: [
@@ -77,7 +82,7 @@ export const I18N = {
         hud: ['Herald boards', 'Every country has its own herald board over its island, edged in its colour: the same fields as that session\'s Claude Code status line (folder · branch, model (effort) · fast · ⚡ULTRACODE · permission mode, ctx bar, 5h / 7d limits, cost · time · lines · tok/s of the latest reply (dim after a minute, gone after ten), repos), its agents working / idle / total and its workflow phases · the chevron folds it to the compact banner and back (remembered per country; folded by default on a phone) · zoomed far out, or when two boards would overlap, they show as banners · tap a board to fly to its country · drag an expanded board (mouse or finger) to move it out of the way: it stays there relative to its island (remembered per country); double-click / double-tap its title to put it back'],
         repo: ['Repo district', 'One workshop per repo the crew works in besides the home repo (max 6, south of the core), signed "folder · branch" · an agent working in it walks there with the station icon over its head · only the folder name, branch and a hashed key are known to the page, never the full path'],
         messenger: ['Airship courier', 'A message between agents: across the sea from harbour to harbour for another session (a hand-back or a cross-session message), a runner with a glowing scroll inside one country · at most 12 fly at once · only session ids / names travel, never the message body'],
-        country: ['Country', 'One country per Claude Code session (up to 12), named after the session, with its own flag and colour · a city that grows on its own landmass, no wall and no rectangle (same session = same coastline and outline); neighbours that touch share a dashed border, the rest is sea · countries off screen keep moving, just less often'],
+        country: ['Country', 'One country per coding session with activity (up to 12), named after the session, with its own flag and colour · a city that grows on its own landmass, no wall and no rectangle (same session = same coastline and outline); neighbours that touch share a dashed border, the rest is sea · countries off screen keep moving, just less often'],
         sleep: ['Sleeping country', 'The session ended or has been quiet for 10 minutes: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel'],
         datacenter: ['Datacenter (one for the whole world)', 'This machine, on its own island at the centre of the world (the countries around it): the island IS its motherboard, seen from above, live, right on the map — the CPU socket with one die per core (lit by its load, the numbers on it when you zoom in), the VRM phases glowing with total CPU, four RAM DIMMs filling chip by chip with memory used + a swap bank, the M.2 drive with read / write LEDs, the NIC with port LEDs, the GPU card in the PCIe slot (only when the machine reports one: GPU % in big digits, VRAM, temperature, power and a mini history graph), the PCH, copper traces with pulses that follow the real numbers, and one expansion header per country in its colour (a pin per agent working) · every country\'s ley-line plugs into its own header · zoomed out it shows its parts and lights, zoom in for every number · tap the island (or press B, or tap any uplink mast) to fly onto the board; then tap a part for its numbers, a country header to fly to that country, the PCH for the process list (a small panel with a ✕), the GPU card for nvtop (GPU % / VRAM % graphs, temperature, power, fan, clocks, encode / decode and the processes using the GPU: pid, name, VRAM, GPU %; ✕ or Escape closes it), and FULL VIEW (or B again) for the full-screen board with the agents + process lists beside it (✕, Escape or B closes it)'],
         uplink: ['Uplink mast', 'On every plaza: where the country\'s ley-line to the Datacenter starts; it plugs into the country\'s own expansion header on the Datacenter board · its runes light one per agent working here, and pulses run up the line (one per working agent, faster with this machine\'s CPU; a pale pulse comes back down while the network receives; the line dims while the country sleeps) · the beacon on its hut is the live connection (slow cyan blink = connected, amber = server restarted and rebuilding, fast red blink = lost) · tap it to fly to the Datacenter board'],
@@ -94,7 +99,7 @@ export const I18N = {
         board: ['Notice board', 'This guide: every district, landmark and sign of the city in one list · zoomed in, its face shows the mode (live hooks / transcript tail / demo) · tap it to open'],
         obelisk: ['Control obelisk', 'Shows / hides the side panel (L) · its runes glow amber, then red, as a usage limit (5 h / 7 d) runs out'],
         flagpole: ['Flag pole', 'The country flag (one per session): tap it, or the name banner over the country, to fly there and list the repos (folder · branch)'],
-        compass: ['Holo-compass (top left)', 'The same controls from anywhere: the Datacenter (B: fly to its board; again = the full view), this guide, and show / hide the side panel (L) · hover or hold a button for its name · every view or card these open has a ✕ to close it'],
+        compass: ['Holo-compass (top left)', 'Use the speaker at the top right to adjust sounds. The compass opens the Datacenter (B: fly to its board; again = the full view), this guide, and show / hide the side panel (L) · hover or hold a button for its name · every view or card these open has a ✕ to close it'],
         thoughts: ['Thought log', 'Tap an agent: its card opens and the side panel shows what it thought, said and did, newest first (more loads as you scroll; new entries glow at the top) · read on demand from the transcript on this machine only (localhost), never over the LAN or the live stream, with secrets masked · encrypted thinking stays "(thinking encrypted)"'],
         'env-ctx': ['Fog + dim lanterns', 'Context window use: past 60 % a fog rolls over the streets, past 70 % the lanterns dim'],
         'env-limits': ['Obelisk runes', 'Usage limits: the control obelisk glows amber at 50 %, red at 80 % of the 5-hour or 7-day window'],
@@ -118,7 +123,7 @@ export const I18N = {
     },
     city: {
       title: 'คู่มือโลก', env: 'เมืองสะท้อน status line',
-      note: 'หนึ่งประเทศ (เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม บนแผนที่โลกเดียวกัน) ต่อหนึ่ง session ของ Claude Code สูงสุด 12 ประเทศ · หนึ่งย่านต่อหนึ่ง repo ที่ทีมทำงาน · แตะเอเจนต์เพื่อดู thought log · สร้างจากตารางเดียวกับที่ใช้วาด จึงไม่มีวันคลาดกัน',
+      note: 'หนึ่งประเทศ (เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม บนแผนที่โลกเดียวกัน) ต่อหนึ่ง session ที่มีงานเกิดขึ้น สูงสุด 12 ประเทศ · หนึ่งย่านต่อหนึ่ง repo ที่ทีมทำงาน · แตะเอเจนต์เพื่อดู thought log · สร้างจากตารางเดียวกับที่ใช้วาด จึงไม่มีวันคลาดกัน',
       hint: 'ลากเพื่อเลื่อน · ล้อเมาส์ / หยิกเพื่อซูม · คลิกเอเจนต์หรืออาคาร · F ติดตาม · 0 ภาพรวม',
       lang: 'English',
       legend: {
@@ -133,7 +138,7 @@ export const I18N = {
         forge: ['โรงตีเหล็ก', 'แก้ไข / เขียนไฟล์'],
         alchemy: ['หอเล่นแร่แปรธาตุ', 'รันคำสั่ง shell'],
         colosseum: ['ลานพิสูจน์', 'ทดสอบ / build · ลำแสงเขียว = ผ่าน · ควันดำ = ไม่ผ่าน'],
-        country: ['ประเทศ', 'หนึ่งประเทศต่อหนึ่ง session ของ Claude Code (สูงสุด 12) ตั้งชื่อตาม session มีธงและสีของตัวเอง · เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม (session เดิม = ชายฝั่งเดิม) เพื่อนบ้านที่ติดกันมีเส้นพรมแดนประ ที่เหลือเป็นทะเล · ประเทศที่อยู่นอกจอยังขยับต่อ แค่ถี่น้อยลง'],
+        country: ['ประเทศ', 'หนึ่งประเทศต่อหนึ่ง session ที่มีงานเกิดขึ้น (สูงสุด 12) ตั้งชื่อตาม session มีธงและสีของตัวเอง · เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม (session เดิม = ชายฝั่งเดิม) เพื่อนบ้านที่ติดกันมีเส้นพรมแดนประ ที่เหลือเป็นทะเล · ประเทศที่อยู่นอกจอยังขยับต่อ แค่ถี่น้อยลง'],
         quarter: ['ย่านสมาคม + ถนน', 'หนึ่งย่านต่อหนึ่งรอบ workflow (เฟสอย่าง Build / Review / Fix เป็นถนน มีป้ายเสร็จ / ทั้งหมด) หนึ่งย่านต่อชุด sub-agent ประเภทเดียวกัน และย่าน Commons สำหรับที่เหลือ · sub-agent แต่ละตัวมีบ้าน: ไฟเปิด = ทำงาน ไฟดับ + เครื่องหมายถูก = เสร็จ · sub-agent คิดอยู่ที่บ้าน'],
         portal: ['ประตูอัญเชิญ', 'sub-agent เริ่มงาน (ปรากฏพร้อมแสงวาบ) / จบงาน (รายงาน แล้วหายไป)'],
         beacon: ['ยกมือ + สัญญาณเหลือง', 'รอให้คุณอนุมัติ (permission)'],
@@ -156,7 +161,7 @@ export const I18N = {
         board: ['กระดานประกาศ', 'คู่มือนี้: ทุกย่าน สิ่งก่อสร้าง และสัญลักษณ์ของเมืองในรายการเดียว · ซูมใกล้แล้วหน้ากระดานแสดงโหมด (live hooks / transcript tail / demo) · แตะเพื่อเปิด'],
         obelisk: ['เสาโอเบลิสก์ควบคุม', 'แสดง / ซ่อนแผงข้าง (L) · อักษรรูนเรืองส้ม แล้วแดง เมื่อโควตาการใช้งาน (5 ชม. / 7 วัน) ใกล้หมด'],
         flagpole: ['เสาธง', 'ธงประเทศ (หนึ่งต่อ session): แตะธง หรือป้ายชื่อเหนือประเทศ เพื่อบินไปที่นั่นและดูรายการ repo (folder · branch)'],
-        compass: ['เข็มทิศโฮโลแกรม (ซ้ายบน)', 'ปุ่มชุดเดียวกันจากทุกที่: ศูนย์ข้อมูล (B = บินไปที่บอร์ด กดอีกครั้ง = เต็มจอ) คู่มือนี้ และแสดง / ซ่อนแผงข้าง (L) · ชี้เมาส์หรือกดค้างเพื่อดูชื่อ · ทุกหน้าต่างที่เปิดมีปุ่ม ✕ ปิด'],
+        compass: ['เข็มทิศโฮโลแกรม (ซ้ายบน)', 'ปรับเสียงที่ปุ่มลำโพงมุมขวาบน ปุ่มบนเข็มทิศใช้เปิดศูนย์ข้อมูล (B = บินไปที่บอร์ด กดอีกครั้ง = เต็มจอ) คู่มือนี้ และแสดง / ซ่อนแผงข้าง (L) · ชี้เมาส์หรือกดค้างเพื่อดูชื่อ · ทุกหน้าต่างที่เปิดมีปุ่ม ✕ ปิด'],
         thoughts: ['Thought log', 'แตะเอเจนต์: การ์ดเปิดและแผงข้างแสดงสิ่งที่มันคิด พูด และทำ ล่าสุดอยู่บน (เลื่อนเพื่อโหลดเพิ่ม รายการใหม่เรืองแสงด้านบน) · อ่านจาก transcript เมื่อเปิดดู เฉพาะเครื่องนี้ (localhost) ไม่ส่งผ่าน LAN หรือ live stream และปิดบังความลับ · ความคิดที่เข้ารหัสแสดงเป็น "(thinking encrypted)"'],
         'env-ctx': ['หมอก + โคมหรี่', 'การใช้ context window: เกิน 60 % หมอกลอยคลุมถนน เกิน 70 % โคมไฟหรี่ลง'],
         'env-limits': ['อักษรรูนบนโอเบลิสก์', 'โควตาการใช้งาน: โอเบลิสก์เรืองส้มที่ 50 % แดงที่ 80 % ของรอบ 5 ชั่วโมงหรือ 7 วัน'],

@@ -91,7 +91,7 @@ const agent = (id, i, extra = {}) => ({ id, kind: 'researcher', agentType: '', p
 const mkSession = (id, list, extra = {}) => {
   const agents = { main: { id: 'main', kind: 'head', status: 'working', startedAt: 1, station: 'console', tools: {} } };
   for (const a of list) agents[a.id] = a;
-  return { id, agents, cwd: '/x', title: '', startedAt: 1, lastAt: 1_000_000, ended: false, repos: {}, homeRepo: '', ...extra };
+  return { id, agents, hasActivity: true, cwd: '/x', title: '', startedAt: 1, lastAt: 1_000_000, ended: false, repos: {}, homeRepo: '', ...extra };
 };
 const live = (h) => Object.values(h.session.agents).filter((a) => a.kind !== 'head' && a.status !== 'done');
 

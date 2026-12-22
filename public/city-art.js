@@ -1020,6 +1020,12 @@ export function drawGlyph(station, x, y, alpha = 1) {
 }
 /** Mug in hand for agents at the tavern. */
 export function drawMug(x, y) { r(x + 4, y - 14, 3, 3, CPAL.amber); px(x + 7, y - 13, CPAL.amber); px(x + 5, y - 15, '#fff'); }
+/** Badge of another agent than Claude Code: a small plate in its colour on the chest / back of the coat. */
+export function drawKindBadge(x, y, color) {
+    r(x - 3, y - 13, 7, 5, '#0b1020');
+    r(x - 2, y - 12, 5, 3, color);
+    px(x - 2, y - 12, '#ffffff');
+}
 /** Tiny holo-desk at a house door while the resident thinks at home. */
 export function drawHoloDesk(x, y, t) {
     r(x - 5, y - 6, 10, 1, hexA(CPAL.cyan, 0.8));

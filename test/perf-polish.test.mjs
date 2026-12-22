@@ -88,7 +88,7 @@ test('touch slop: at the overview of 12 countries an agent stays tappable within
 /** Every static `T.a.b.c` path the page reads (public/*.js). */
 function usedKeys() {
   const out = new Set();
-  for (const f of ['app.js', 'city.js', 'thoughts.js', 'btop.js', 'city-art.js', 'art.js']) {
+  for (const f of ['app.js', 'city.js', 'thoughts.js', 'btop.js', 'city-art.js', 'art.js', 'sounds.js']) {
     let src = '';
     try { src = readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8'); } catch { continue; }
     for (const m of src.matchAll(/\bT\.([a-zA-Z_]+(?:\.[a-zA-Z_]+)*)/g)) out.add(m[1]);
@@ -125,7 +125,7 @@ test('i18n: the guide has a string for every legend entry, the new world entries
   assert.match(all, /live stream, the event log, cards and tooltips/);
   assert.match(all, /folder name, the branch and a hashed key/);
   assert.match(all, /session ids \/ names only/);
-  assert.match(I18N.en.city.note, /country .* per Claude Code session/);
+  assert.match(I18N.en.city.note, /country .* per coding session with activity/);
   // the thought-log panel strings
   for (const k of ['button', 'title', 'tab', 'local', 'encrypted', 'pick', 'loading', 'empty', 'end', 'missing', 'error']) assert.ok(I18N.en.thoughts[k], `thoughts.${k}`);
 });

@@ -99,6 +99,20 @@ fn waiting_compaction_and_usage() {
 }
 
 #[test]
+fn empty_session_end_drops_metadata_but_keeps_real_work_at_the_same_time() {
+    let mut events = vec![
+        json!({ "type": "session", "cwd": "ccmcp" }),
+        json!({ "type": "usage", "tokens": { "ctx": 0 } }),
+        json!({ "type": "statusline", "sl": { "model": "test" } }),
+        json!({ "type": "stop" }),
+        json!({ "type": "session_end" }),
+    ];
+    assert!(run(&events).sessions.is_empty());
+    events.insert(1, json!({ "type": "think" }));
+    assert!(run(&events).sessions.get("s1").unwrap().ended);
+}
+
+#[test]
 fn session_end_closes_researchers_latest_session_picks_newest() {
     let mut s = run(&[json!({ "type": "agent_start", "aid": "a1" }), json!({ "type": "session_end", "ts": 1500 })]);
     assert_eq!(agent(&s, "s1", "a1").status, "done");
@@ -149,7 +163,7 @@ fn whole_snapshot_matches_node() {
         json!({ "type": "tool_end", "aid": "a1", "tool": "Read", "station": "microscope", "ok": true, "ts": 1200 }),
     ]);
     let want = concat!(
-        r#"{"sessions":{"s1":{"id":"s1","label":"app","startedAt":1000,"lastAt":1200,"ended":false,"agents":{"main":{"id":"main","sid":"s1","kind":"head","label":"","agentType":"","phase":"","batch":"","status":"working","station":"summon","summary":"Job","tool":"Agent","since":1000,"startedAt":1000,"endedAt":null,"lastAt":1000,"tools":{"Agent":1},"toolTotal":1,"tokens":{"ctx":0,"out":0},"result":null,"repo":"","waiting":false,"toolAt":1000},"#,
+        r#"{"sessions":{"s1":{"id":"s1","label":"app","startedAt":1000,"lastAt":1200,"ended":false,"hasActivity":true,"agents":{"main":{"id":"main","sid":"s1","kind":"head","label":"","agentType":"","phase":"","batch":"","status":"working","station":"summon","summary":"Job","tool":"Agent","since":1000,"startedAt":1000,"endedAt":null,"lastAt":1000,"tools":{"Agent":1},"toolTotal":1,"tokens":{"ctx":0,"out":0},"result":null,"repo":"","waiting":false,"toolAt":1000},"#,
         r#""a1":{"id":"a1","sid":"s1","kind":"researcher","label":"Job","agentType":"Explore","phase":"","batch":"","status":"working","station":"microscope","summary":"x","tool":"Read","since":1100,"startedAt":1100,"endedAt":null,"lastAt":1200,"tools":{"Read":1},"toolTotal":1,"tokens":{"ctx":0,"out":0},"result":{"station":"microscope","ok":true,"at":1200},"repo":"","waiting":false,"parentToolUseId":"tu1","toolAt":1100}},"#,
         r#""pendingLabels":[],"spawns":{"tu1":{"label":"Job","type":"Explore"}},"talk":null,"mail":null,"status":{"model":"","branch":"","add":0,"del":0},"sl":null,"repos":{},"homeRepo":""}},"#,
         r#""feed":[{"n":1,"ts":1000,"sid":"s1","aid":"main","label":"","type":"session","station":"coffee","summary":"","tool":""},"#,
@@ -689,7 +703,7 @@ fn repos_country_links_snapshot_matches_node() {
         json!({ "type": "xmsg", "sid": "s2", "k": "m2", "toSid": "s1", "kind": "xsession", "ts": 1008 }),
         json!({ "type": "tool_end", "aid": "a1", "tool": "Read", "station": "microscope", "ok": false, "ts": 1009 }),
     ]);
-    let want = r#"{"sessions":{"s1":{"id":"s1","label":"app","startedAt":1000,"lastAt":1009,"ended":false,"agents":{"main":{"id":"main","sid":"s1","kind":"head","label":"","agentType":"","phase":"","batch":"","status":"working","station":"talk","summary":"","tool":"SendMessage","since":1006,"startedAt":1000,"endedAt":null,"lastAt":1006,"tools":{"SendMessage":1},"toolTotal":1,"tokens":{"ctx":0,"out":0},"result":null,"repo":"","waiting":false,"toolAt":1006},"a1":{"id":"a1","sid":"s1","kind":"researcher","label":"Helper","agentType":"","phase":"","batch":"","status":"working","station":"console","summary":"","tool":"","since":1002,"startedAt":1002,"endedAt":null,"lastAt":1009,"tools":{},"toolTotal":0,"tokens":{"ctx":0,"out":0},"result":{"station":"microscope","ok":false,"at":1009},"repo":"123","waiting":false}},"pendingLabels":[],"spawns":{},"talk":{"from":"a1","to":"main","kind":"report","at":1007},"mail":null,"status":{"model":"","branch":"","add":0,"del":0},"sl":null,"repos":{"123":{"name":"num","branch":"","kind":"repo","at":1004,"first":1004},"h1":{"name":"app","branch":"main","kind":"repo","at":1001,"first":1001},"w1":{"name":"lab","branch":"feat","kind":"worktree","at":1003,"first":1003}},"homeRepo":"h1","country":{"name":"Aurora","key":"ka"}}},"feed":[{"n":1,"ts":1000,"sid":"s1","aid":"main","label":"","type":"session","station":"coffee","summary":"","tool":""},{"n":2,"ts":1002,"sid":"s1","aid":"a1","label":"Helper","type":"agent_start","station":"console","summary":"","tool":""},{"n":3,"ts":1006,"sid":"s1","aid":"main","label":"","type":"tool_start","station":"talk","summary":"","tool":"SendMessage"},{"n":4,"ts":1009,"sid":"s1","aid":"a1","label":"Helper","type":"tool_end","station":"microscope","summary":"","tool":"Read","ok":false}],"seq":4,"links":[{"k":"tu1","from":{"sid":"s1","aid":"main"},"to":{"sid":"s1","aid":"a1"},"kind":"send","at":1006},{"k":"in:x","from":{"sid":"s1","aid":"a1"},"to":{"sid":"s1","aid":"main"},"kind":"handback","at":1007},{"k":"m2","from":{"sid":"s2","aid":"main"},"to":{"sid":"s1","aid":"main"},"kind":"xsession","at":1008}]}"#;
+    let want = r#"{"sessions":{"s1":{"id":"s1","label":"app","startedAt":1000,"lastAt":1009,"ended":false,"hasActivity":true,"agents":{"main":{"id":"main","sid":"s1","kind":"head","label":"","agentType":"","phase":"","batch":"","status":"working","station":"talk","summary":"","tool":"SendMessage","since":1006,"startedAt":1000,"endedAt":null,"lastAt":1006,"tools":{"SendMessage":1},"toolTotal":1,"tokens":{"ctx":0,"out":0},"result":null,"repo":"","waiting":false,"toolAt":1006},"a1":{"id":"a1","sid":"s1","kind":"researcher","label":"Helper","agentType":"","phase":"","batch":"","status":"working","station":"console","summary":"","tool":"","since":1002,"startedAt":1002,"endedAt":null,"lastAt":1009,"tools":{},"toolTotal":0,"tokens":{"ctx":0,"out":0},"result":{"station":"microscope","ok":false,"at":1009},"repo":"123","waiting":false}},"pendingLabels":[],"spawns":{},"talk":{"from":"a1","to":"main","kind":"report","at":1007},"mail":null,"status":{"model":"","branch":"","add":0,"del":0},"sl":null,"repos":{"123":{"name":"num","branch":"","kind":"repo","at":1004,"first":1004},"h1":{"name":"app","branch":"main","kind":"repo","at":1001,"first":1001},"w1":{"name":"lab","branch":"feat","kind":"worktree","at":1003,"first":1003}},"homeRepo":"h1","country":{"name":"Aurora","key":"ka"}}},"feed":[{"n":1,"ts":1000,"sid":"s1","aid":"main","label":"","type":"session","station":"coffee","summary":"","tool":""},{"n":2,"ts":1002,"sid":"s1","aid":"a1","label":"Helper","type":"agent_start","station":"console","summary":"","tool":""},{"n":3,"ts":1006,"sid":"s1","aid":"main","label":"","type":"tool_start","station":"talk","summary":"","tool":"SendMessage"},{"n":4,"ts":1009,"sid":"s1","aid":"a1","label":"Helper","type":"tool_end","station":"microscope","summary":"","tool":"Read","ok":false}],"seq":4,"links":[{"k":"tu1","from":{"sid":"s1","aid":"main"},"to":{"sid":"s1","aid":"a1"},"kind":"send","at":1006},{"k":"in:x","from":{"sid":"s1","aid":"a1"},"to":{"sid":"s1","aid":"main"},"kind":"handback","at":1007},{"k":"m2","from":{"sid":"s2","aid":"main"},"to":{"sid":"s1","aid":"main"},"kind":"xsession","at":1008}]}"#;
     assert_eq!(stringify(&snapshot(&s)), want);
     let mut r = State::new();
     assert!(restore(&mut r, &snapshot(&s)));
