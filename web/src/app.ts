@@ -17,6 +17,7 @@ import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './th
 import { buildCity } from '/lib/city.mjs';
 import { flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
 import { countryStatus } from '/lib/statusline.mjs';
+import { foreignAgent, headName } from '/lib/agents.mjs';
 
 const { PAL } = A;
 const IDLE_AFTER = 75 * 1000;
@@ -357,7 +358,7 @@ function linkOf(link: LinkEnd | null): LinkWho | null {
   const sid = focusId();
   if (link.sid !== sid) return { name: 'other session', color: '#8892b5', group: null };
   const ses = state.sessions[sid!]; if (!ses) return null;
-  if (link.aid === 'main') return { name: T.head, color: PAL.cyan, group: null };
+  if (link.aid === 'main') return { name: headName(ses, T.head), color: PAL.cyan, group: null };
   const ag = ses.agents[link.aid]; if (!ag) return null;
   const g = frameGroups.find((x) => x.members.includes(link.aid)) || null;
   return { name: namesFor(sid)[link.aid] || ag.label || T.researcher, color: looks(`${sid}/${link.aid}`).coat, group: g ? { label: g.label, color: g.color } : null };
@@ -627,11 +628,11 @@ function renderPanel(force?: boolean) {
       const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
       li.className = 'agent ' + statusKey + (ag.kind === 'head' ? ' head' : '') + (compact && ag.kind !== 'head' ? ' compact' : '') + (expandedAgents.has(ag.id) ? ' expanded' : '');
       li.dataset.aid = ag.id;
-      const color = ag.kind === 'head' ? PAL.cyan : looks(`${sid}/${ag.id}`).coat;
+      const color = ag.kind === 'head' ? foreignAgent(s)?.color || PAL.cyan : looks(`${sid}/${ag.id}`).coat;
       const elapsed = (ag.endedAt || now()) - ag.startedAt;
       const tools = Object.entries(ag.tools).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `<span class="chip">${esc(shortTool(k))} ${v}</span>`).join('');
       const tok = ag.tokens && (ag.tokens.ctx || ag.tokens.out) ? `<span class="tok">${T.ctx} ${fmtTok(ag.tokens.ctx)} · ${T.out} ${fmtTok(ag.tokens.out)}</span>` : '';
-      li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? T.head : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
+      li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? headName(s, T.head) : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st as keyof Strings['station']] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
         <div class="row chips">${tools}${tok}</div>`;
       return li;
@@ -673,7 +674,7 @@ function renderPanel(force?: boolean) {
   if (!items.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = T.empty; feed.appendChild(li); }
   for (const f of items) {
     const li = document.createElement('li');
-    const who = f.aid === 'main' ? T.head : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
+    const who = f.aid === 'main' ? headName(state.sessions[f.sid], T.head) : (f.sid === sid && names[f.aid]) || f.label || T.researcher;
     let what: string;
     if (f.type === 'tool_start' && f.station === 'talk') what = T.talk[f.aid === 'main' ? 'task' : 'report'];
     else if (f.type === 'tool_start') what = `${T.station[f.station as keyof Strings['station']] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
@@ -755,7 +756,7 @@ function thoughtsShown() {
 function thoughtsWho() {
   const { sid, aid } = thoughts.state;
   const ses = sid && state.sessions[sid];
-  const name = !sid ? '' : aid === 'main' ? T.head : namesFor(sid)[aid!] || (ses && ses.agents[aid!] && ses.agents[aid!].label) || T.researcher;
+  const name = !sid ? '' : aid === 'main' ? headName(ses || null, T.head) : namesFor(sid)[aid!] || (ses && ses.agents[aid!] && ses.agents[aid!].label) || T.researcher;
   const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
   $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
 }

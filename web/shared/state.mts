@@ -149,6 +149,12 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     state.lastFeed = null;
     return state;
   }
+  // another agent's session that ended a while ago (or turned out to be one the lab already shows)
+  if (ev.type === 'session_gone') {
+    delete state.sessions[ev.sid];
+    state.lastFeed = null;
+    return state;
+  }
   if (ev.type === 'xmsg') {
     state.lastFeed = null;
     if (!ev.k || !ev.toSid || !ev.kind || !LINK_KINDS.includes(ev.kind)) return state;
@@ -171,6 +177,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
 
   if (!s.status) s.status = { model: '', branch: '', add: 0, del: 0 };
   if (ev.perm) s.status.perm = ev.perm;
+  if (ev.agent) s.agent = ev.agent;
   if (ev.type === 'statusline') {
     if (ev.sl) s.sl = { ...ev.sl, at: ts };
     return state;

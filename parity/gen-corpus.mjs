@@ -262,6 +262,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     f('lines', sr.pick([{ add: 3, del: 1 }, { add: -1, del: 2.5 }, { add: 2e6, del: 'x' }, {}, null, 'x', { add: NaN, del: 1e21 }]));
     f('sl', sr.pick([SL_JSON, { folder: 'x' }, null, 'x', {}]));
     f('tokens', sr.pick([{ ctx: 100, out: 5, outDelta: 2 }, { ctx: -1, out: 1.5, outDelta: 'x' }, {}, null, { ctx: 1e21 }, { outDelta: 0.5 }]));
+    f('agent', sr.pick(['codex', 'hermes', 'Bad', '', 'x'.repeat(25), 'a_b-9', 5, null]));
     add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
   }
   for (const ev of [null, 'x', 1, [], { type: 'session', ts: NaN }, { type: 'session', ts: Infinity }]) add('sanitizeEvent', { ev, now: NOW }, withNow(NOW, () => sanitizeEvent(ev)));
@@ -344,6 +345,8 @@ function applySeq(name, events, now = NOW, every = 1) {
     { type: 'usage', tokens: { ctx: 5000, outDelta: 10 } }, { type: 'usage', tokens: { ctx: 6000, outDelta: 15 } },
   ]));
   applySeq('state:end', [...run([{ type: 'agent_start', aid: 'a1' }, { type: 'session_end', ts: 1500 }]), { sid: 's2', aid: 'main', type: 'session', ts: 9000 }]);
+  applySeq('state:agent', [{ ts: NOW, sid: 'cx', aid: 'main', type: 'session', agent: 'codex', cwd: 'app' }, { ts: NOW + 1, sid: 'cx', aid: 'main', type: 'think', agent: 'codex' }, { ts: NOW + 2, sid: 'zz', aid: 'main', type: 'session_gone' }]);
+  applySeq('state:gone', [{ ts: NOW, sid: 'cx', aid: 'main', type: 'session', agent: 'codex' }, { ts: NOW + 1, sid: 's2', aid: 'main', type: 'session' }, { ts: NOW + 2, sid: 'cx', aid: 'main', type: 'session_gone', agent: 'codex' }]);
   const big = [];
   for (let i = 0; i < 60; i++) big.push({ sid: 's1', aid: `w${i}`, type: 'agent_start', ts: 1000 + i, label: `impl:${i}`, phase: 'Implement', batch: 'wf_1' });
   big.push({ sid: 's1', aid: 'w0', type: 'tool_start', tool: 'Read', station: 'microscope', phase: 'Other', ts: 2000 });
