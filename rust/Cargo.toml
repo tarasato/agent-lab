@@ -32,6 +32,8 @@ indexmap = { version = "2", features = ["serde"] }
 regex = "1"
 sha1 = "0.11"
 getrandom = "0.4"
+# Hermes keeps its sessions in SQLite (read-only here); bundled, so nothing to install
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

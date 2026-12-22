@@ -58,6 +58,8 @@ pub struct LabOpts {
     /// `opts.repos !== false`: repo detection (a test may swap [`Lab::repo_res`] before spawn,
     /// as Node's `opts.repoResolver`; the resolver reads the lab clock, as `opts.now`)
     pub repos: bool,
+    /// the other coding agents (None = Claude Code only: demo, tests, `--no-agents`)
+    pub agents: Option<crate::agents::Roots>,
 }
 
 /// Run a closure inside the actor (tests, and anything that needs to read the lab in one step).
@@ -157,6 +159,10 @@ impl LabHandle {
         self.send(Cmd::Close(tx));
         let _ = rx.await;
     }
+    /// The actor has stopped.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
     /// Resolves once the actor has stopped (after close()); the HTTP listener stops accepting then.
     pub async fn closed(&self) {
         self.tx.closed().await
@@ -207,6 +213,8 @@ pub struct Lab {
     pub xseen: crate::xsession::SeenSet,
     /// session index, built lazily once per publish() batch
     x_index: Option<crate::xsession::SessionIndex>,
+    /// Herdr panes ↔ sessions
+    herdr: crate::agents::herdr::Merge,
     me: Option<LabHandle>,
     timers: Vec<JoinHandle<()>>,
     sys_timer: Option<JoinHandle<()>>,
@@ -331,6 +339,7 @@ impl Lab {
             scanner,
             xseen: crate::xsession::SeenSet::default(),
             x_index: None,
+            herdr: Default::default(),
             opts,
             clock,
             state: State::new(),
@@ -675,6 +684,9 @@ impl Lab {
             if only.is_some_and(|o| o != sid) {
                 continue;
             }
+            if self.state.sessions.get(&sid).is_some_and(|s| s.agent.is_some()) {
+                continue; // another agent's session has no Claude Code transcript
+            }
             let Some(f) = self.country_file(&sid) else { continue };
             let dir =
                 f.parent().and_then(Path::file_name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -944,6 +956,14 @@ impl Lab {
         n
     }
 
+    /// What Herdr sees in its panes (see [`crate::agents::herdr`]).
+    pub fn herdr_seen(&mut self, panes: &[crate::agents::herdr::Pane]) {
+        let evs = self.herdr.update(&self.state, panes, self.clock.now_ms());
+        if !evs.is_empty() {
+            self.publish(evs);
+        }
+    }
+
     /// `handoff()`.
     pub fn handoff(&self) -> Handoff {
         Handoff {
@@ -1042,6 +1062,9 @@ impl Lab {
         }
         if let (Some(scenario), Some(me)) = (self.opts.demo.clone(), self.me.clone()) {
             self.demo = Some(crate::demo::start_demo(&scenario, self.clock.clone(), move |evs| me.publish(evs)));
+        }
+        if let (Some(roots), Some(me)) = (self.opts.agents.take(), self.me.clone()) {
+            crate::agents::spawn(roots, me, self.clock.clone());
         }
         if !self.opts.tail {
             return Ok(None);
