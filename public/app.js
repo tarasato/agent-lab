@@ -963,7 +963,9 @@ function renderPanel(force) {
                 closedGroups.delete(g.key);
             else
                 closedGroups.add(g.key); });
-            const parts = [`${c.working} ${T.groups.working}`];
+            const parts = [];
+            if (c.working)
+                parts.push(`${c.working} ${T.groups.working}`);
             if (c.waiting)
                 parts.push(`${c.waiting} ${T.groups.waiting}`);
             parts.push(`${c.done} ${T.groups.done}`);

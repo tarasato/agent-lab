@@ -12,7 +12,7 @@
 import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, progress, runPanel, runTitle } from './runs.js';
+import { colors, elapsed, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS } from '/lib/touch.mjs';
@@ -235,7 +235,7 @@ export function createWorld(env: CityEnv) {
   let world: WorldT = W.buildWorld<W.Country>([]);
   let worldSig: string | null = null;
   let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
-  let links: W.DcLink[] = [];          // every country's ley-line to the shared Datacenter
+  let links: (W.DcLink & { fibre?: N.FibrePath })[] = [];
   let dcB: BoardPlace | null = null;   // where the mainboard lies on the Datacenter island (world px)
   let dcFly = false;                   // the auto camera frames the mainboard (tap the island / B)
   let procsOpen = false;               // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
@@ -421,6 +421,7 @@ export function createWorld(env: CityEnv) {
         K.node.socket = socket;
         l.from = W.toWorld(wc, N.centre(socket));
         l.ctrl = socket.h > socket.w ? { x: l.to.x, y: l.from.y } : { x: l.from.x, y: l.to.y };
+        l.fibre = N.fibrePath(socket, l);
       }
       dcB = W.dcBoard(world); boardListAt = -1e9;
     } else {
@@ -726,12 +727,12 @@ export function createWorld(env: CityEnv) {
   }
   const electronic = (m: Messenger) => countries.get(m.from.sid)?.node || countries.get(m.to.sid)?.node;
   function fibreMessages(sid: string, nowP: number) {
-    const out: number[] = [];
+    const out: NA.FibreMessage[] = [];
     for (const m of messengers) {
       if (!m.cross || !electronic(m)) continue;
       const u = (nowP - m.born) / m.dur;
-      if (m.from.sid === sid && u <= 0.5) out.push(u * 2);
-      if (m.to.sid === sid && u >= 0.5 && u <= 1) out.push(2 - u * 2);
+      if (m.from.sid === sid && u <= 0.5) out.push({ u: u * 2, inbound: false });
+      if (m.to.sid === sid && u >= 0.5 && u <= 1) out.push({ u: 2 - u * 2, inbound: true });
     }
     return out;
   }
@@ -1517,13 +1518,13 @@ export function createWorld(env: CityEnv) {
     const signalTime = performance.now();
     for (const l of links) {
       const K = countries.get(l.sid);
-      if (!K?.wc || !C.inView(cam!, C.boundsOf([l.from, l.ctrl, l.to], 16)!, 0, aspect())) continue;
+      if (!K?.wc || !C.inView(cam!, C.boundsOf(l.fibre?.pts ?? [l.from, l.ctrl, l.to], 24)!, 0, aspect())) continue;
       const messages = fibreMessages(l.sid, signalTime);
-      if (K.node) {
+      if (K.node && l.fibre) {
         let working = K.sleeping ? 0 : K.node.expansions.reduce((n, e) => n + e.run.working, 0);
         if (!K.sleeping) for (const chip of K.node.chips.values()) if (!chip.end && N.activeStation(chip.agent, effectiveStation(chip.agent))) working++;
-        NA.fibre(c, l, K.wc.color, t, Math.max(1, D / k), working, messages, reduced.matches);
-      } else if (!reduced.matches) for (const u of messages) NA.light(c, W.bezierAt(l.from, l.ctrl, l.to, u), CA.CPAL.amber, 4 * D / k);
+        NA.fibre(c, l.fibre, K.wc.color, t, D / k, working, messages, reduced.matches);
+      } else if (!reduced.matches) for (const { u } of messages) NA.light(c, W.bezierAt(l.from, l.ctrl, l.to, u), CA.CPAL.amber, 4 * D / k);
     }
     c.restore();
     const fs = Math.max(Math.round(10 * D), Math.round(k * 3.7));
@@ -1692,8 +1693,7 @@ export function createWorld(env: CityEnv) {
     for (const q of K.city.quarters) {
       if (!inV(q)) continue;
       const run = runOf(q);
-      const qt = run ? (run.name || T.runs.workflow + ' ' + q.label.split(' ').at(-1)).toUpperCase()
-        + ' · ' + T.runs[run.state] + ' · ' + elapsed(run, at) + ' · ' + T.runs.failed + ' ' + run.failed : q.label.toUpperCase();
+      const qt = run ? runPlaque(run, q.label, at, T.runs) : q.label.toUpperCase();
       const qp = S(ox + q.x + 6, oy + q.y + C.QUARTER_HEAD / 2, k);
       if (run) qp.y -= Math.max(0, pfs * 1.3 + 2 * D - (C.QUARTER_HEAD / 2 + 4) * k);
       const qw = Math.min(c.measureText(qt).width + pfs, Math.max(160 * D, (q.w - 12) * k));
@@ -1716,7 +1716,7 @@ export function createWorld(env: CityEnv) {
         if (!st.label && !phase) continue;
         const done = st.houses.filter((h) => !s || !s.agents[h.aid] || s.agents[h.aid].status === 'done').length;
         const txt = phase ? (phase.name || T.runs.other).toUpperCase() + ' · ' + T.runs[phase.state]
-          + (phase.state === 'coming' ? '' : ' · ' + elapsed(phase, at) + ' · ' + progress(phase, T.runs, true))
+          + (phase.state === 'coming' ? '' : ' · ' + elapsed(phase, at) + ' · ' + progress(phase, T.runs))
           : plaqueText(st.label.toUpperCase(), `${done}/${st.houses.length}`, (x: string) => c.measureText(x).width, Math.max(80 * D, 110 * k));
         const w = Math.min(c.measureText(txt).width + pfs, Math.max(160 * D, (q.w - 20) * k));
         let p = S(ox + q.x + 12, oy + st.y + 4, k);
@@ -2145,7 +2145,10 @@ export function createWorld(env: CityEnv) {
         for (const l of links) {
           const K = countries.get(l.sid);
           g.strokeStyle = K && K.wc ? A.hexA(K.wc.color, K.sleeping ? 0.3 : 0.75) : 'rgba(255,255,255,0.5)';
-          g.beginPath(); g.moveTo(l.from.x * sx, l.from.y * sx); g.quadraticCurveTo(l.ctrl.x * sx, l.ctrl.y * sx, l.to.x * sx, l.to.y * sx); g.stroke();
+          g.beginPath();
+          if (l.fibre) for (const p of l.fibre.pts) g.lineTo(p.x * sx, p.y * sx);
+          else { g.moveTo(l.from.x * sx, l.from.y * sx); g.quadraticCurveTo(l.ctrl.x * sx, l.ctrl.y * sx, l.to.x * sx, l.to.y * sx); }
+          g.stroke();
         }
         const c0 = world.dc.core;
         g.fillStyle = CA.CPAL.cyan; g.fillRect(c0.x * sx - 2.5 * D, c0.y * sx - 2.5 * D, 5 * D, 5 * D);
