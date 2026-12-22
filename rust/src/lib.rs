@@ -21,6 +21,7 @@ pub mod state;
 pub mod sysmon;
 pub mod sysparse;
 pub mod thoughts;
+pub mod tokrate;
 pub mod transcript;
 pub mod winsys;
 pub mod workflow;

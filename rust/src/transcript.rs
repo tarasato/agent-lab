@@ -128,11 +128,22 @@ pub struct Parser {
     clock: SharedClock,
     seen_msg: IndexSet<String>,
     pending: HashMap<String, PendingTool>,
+    /// newest record time: records without one (permission-mode) happened after it
+    last_ts: f64,
+    last_perm: Option<String>,
 }
 
 impl Parser {
     pub fn new(sid: &str, aid: &str, clock: SharedClock) -> Self {
-        Self { sid: sid.into(), aid: aid.into(), clock, seen_msg: IndexSet::new(), pending: HashMap::new() }
+        Self {
+            sid: sid.into(),
+            aid: aid.into(),
+            clock,
+            seen_msg: IndexSet::new(),
+            pending: HashMap::new(),
+            last_ts: 0.0,
+            last_perm: None,
+        }
     }
 
     /// `parse(j)` → raw lab events.
@@ -148,6 +159,16 @@ impl Parser {
             return out;
         }
         let now = self.clock.now_ms();
+        if is_main && g("type").and_then(Value::as_str) == Some("permission-mode") {
+            // bookkeeping record without a time, rewritten all the time: an event only when the mode changed
+            let pm = crate::mapping::perm_mode(g("permissionMode"));
+            if pm.is_some() && pm != self.last_perm {
+                let ts = if self.last_ts != 0.0 { self.last_ts } else { now };
+                out.push(serde_json::json!({ "ts": num_value(ts), "sid": self.sid, "aid": self.aid, "type": "usage", "perm": pm }));
+                self.last_perm = pm;
+            }
+            return out;
+        }
         let ts = match g("timestamp") {
             Some(t) if truthy(Some(t)) => {
                 let x = date_parse(&js_string(t));
@@ -159,6 +180,9 @@ impl Parser {
             }
             _ => now,
         };
+        if truthy(g("timestamp")) && ts > self.last_ts {
+            self.last_ts = ts;
+        }
         let mut base = Map::new();
         base.insert("ts".into(), num_value(ts));
         base.insert("sid".into(), self.sid.clone().into());
@@ -311,7 +335,8 @@ impl Parser {
                     ev.insert("_paths".into(), vec![cwd.to_string()].into());
                 }
                 if let Some(pm) = crate::mapping::perm_mode(g("permissionMode")) {
-                    ev.insert("perm".into(), pm.into());
+                    ev.insert("perm".into(), pm.clone().into());
+                    self.last_perm = Some(pm);
                 }
             } else {
                 ev = with("think");
@@ -382,7 +407,7 @@ pub struct Usage {
     pub perm: Option<String>,
 }
 
-/// `readLatestUsage(file)`: None unless the path ends in .jsonl and has an assistant usage record.
+/// `readLatestUsage(file)`: None unless the path ends in .jsonl and has an assistant usage record or a permission mode.
 /// Divergence: a string token count (JS would concatenate) gives `ctx = NaN`.
 pub fn read_latest_usage(file: &Path) -> Option<Usage> {
     let name = file.to_string_lossy();
@@ -410,7 +435,8 @@ pub fn read_latest_usage(file: &Path) -> Option<Usage> {
             perm,
         });
     }
-    None
+    // before the first reply only the mode is known (ctx NaN = unknown, dropped by sanitize)
+    perm.is_some().then(|| Usage { ctx: f64::NAN, perm, ..Default::default() })
 }
 
 /// `defaultProjectsRoot()` = ~/.claude/projects.

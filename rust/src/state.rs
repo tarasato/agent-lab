@@ -439,8 +439,11 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
             s.label = cwd.into();
         }
     }
+    // a sub-agent may run in a mode of its own: it only speaks for the session while nothing else has
     if let Some(pm) = ev.perm.as_deref().filter(|p| !p.is_empty()) {
-        s.status.perm = Some(pm.into());
+        if aid == "main" || s.status.perm.is_none() {
+            s.status.perm = Some(pm.into());
+        }
     }
 
     if ev.kind == "statusline" {
@@ -506,6 +509,12 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                 a.tokens["out"] = jnum(o);
             }
         }
+        if let Some(r) = &ev.rate {
+            let at = |r: &Value| r.get("at").and_then(Value::as_f64).unwrap_or(f64::NAN);
+            if !a.extra.get("rate").is_some_and(|was| at(was) > at(r)) {
+                set_extra(&mut a, "rate", r.clone());
+            }
+        }
         put_back(s, &a);
         return;
     }
@@ -513,6 +522,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     let mut a = agent(s, aid, ts);
     a.last_at = JsNum(a.last_at.0.max(ts));
     if aid != "main" {
+        if let Some(pm) = ev.perm.as_deref().filter(|p| !p.is_empty()) {
+            set_extra(&mut a, "perm", pm.into());
+        }
         if let Some(pid) = ev.parent_tool_use_id.as_deref().filter(|p| !p.is_empty()) {
             set_extra(&mut a, "parentToolUseId", Value::String(pid.into()));
             if let Some(sp) = s.spawns.get(pid).cloned() {
