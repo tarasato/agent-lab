@@ -3,6 +3,7 @@ import type { Strings } from './i18n.js';
 
 const kinds = ['main', 'sub', 'failed'] as const;
 type Kind = typeof kinds[number];
+const files: Record<Kind, string> = { main: 'main-success', sub: 'success', failed: 'failed' };
 const storageKey = 'agentlab.sounds';
 
 export function readSettings() {
@@ -30,7 +31,7 @@ export function soundFor(ev: LabEvent, session: Session | undefined, since: numb
   return main ? 'main' : 'sub';
 }
 
-/** Collect simultaneous finishes for a short interval. A failure wins the batch. */
+/** Collect simultaneous finishes for a short interval. A failure wins the batch, then the main agent. */
 export function soundQueue(play: (kind: Kind) => void) {
   let next: Kind | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,7 +39,7 @@ export function soundQueue(play: (kind: Kind) => void) {
   return {
     push(kind: Kind) {
       if (performance.now() < readyAt) return;
-      if (!next || kind === 'failed') next = kind;
+      if (!next || kind === 'failed' || (kind === 'main' && next === 'sub')) next = kind;
       timer ??= setTimeout(() => {
         timer = undefined;
         readyAt = performance.now() + 1500;
@@ -125,7 +126,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     if (!ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume))) return;
     stop();
     const request = generation;
-    const url = kind === 'failed' ? '/sounds/failed.mp3' : '/sounds/success.mp3';
+    const url = `/sounds/${files[kind]}.mp3`;
     try {
       if (preview && ctx.state !== 'running') await ctx.resume();
       if (!clips.has(url)) clips.set(url, fetch(url).then(r => r.arrayBuffer()).then(data => ctx.decodeAudioData(data)));

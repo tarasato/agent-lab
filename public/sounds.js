@@ -1,4 +1,5 @@
 const kinds = ['main', 'sub', 'failed'];
+const files = { main: 'main-success', sub: 'success', failed: 'failed' };
 const storageKey = 'agentlab.sounds';
 export function readSettings() {
     const prefs = { muted: false, main: true, sub: true, failed: true, volume: 65 };
@@ -32,7 +33,7 @@ export function soundFor(ev, session, since) {
         return 'failed';
     return main ? 'main' : 'sub';
 }
-/** Collect simultaneous finishes for a short interval. A failure wins the batch. */
+/** Collect simultaneous finishes for a short interval. A failure wins the batch, then the main agent. */
 export function soundQueue(play) {
     let next = null;
     let timer;
@@ -41,7 +42,7 @@ export function soundQueue(play) {
         push(kind) {
             if (performance.now() < readyAt)
                 return;
-            if (!next || kind === 'failed')
+            if (!next || kind === 'failed' || (kind === 'main' && next === 'sub'))
                 next = kind;
             timer ??= setTimeout(() => {
                 timer = undefined;
@@ -132,7 +133,7 @@ export function mountSounds(bar, labels) {
             return;
         stop();
         const request = generation;
-        const url = kind === 'failed' ? '/sounds/failed.mp3' : '/sounds/success.mp3';
+        const url = `/sounds/${files[kind]}.mp3`;
         try {
             if (preview && ctx.state !== 'running')
                 await ctx.resume();
