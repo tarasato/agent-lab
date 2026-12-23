@@ -210,7 +210,7 @@ function connect() {
     const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
     boot = d.boot || null;
     modes = d.modes || [];
-    sounds.reset(d.serverNow);
+    sounds.reset(d.serverNow, d.state.sessions);
     clockOffset = d.serverNow - Date.now();
     connected = true;
     if (d.dev && d.assets) onAssets(d.assets);

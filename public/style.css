@@ -231,7 +231,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   .guide-lang { min-height: 44px; }
 }
 
-/* Sound controls share the zoom toolbar. Keep the panel inside the stage on phones. */
+/* Sound controls share the zoom toolbar. */
 .city-bar #sound-button { display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
 #sound-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }
 #sound-button.muted { color: var(--dim); }
@@ -243,6 +243,8 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan);
 }
 #sound-panel header, #sound-panel label, .sound-row { display: flex; align-items: center; gap: 10px; }
+#sound-panel [hidden] { display: none; }
+#sound-panel select { min-width: 0; flex: 1; min-height: 36px; border-color: #4b5079; font-size: 13px; cursor: pointer; }
 #sound-panel header, .sound-row { justify-content: space-between; }
 #sound-panel h2 { margin: 0; }
 #sound-panel [role=status]:not(:empty) { color: var(--amber); font-size: 13px; padding: 6px 0; }
@@ -264,6 +266,13 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 @media (max-width: 600px), (pointer: coarse) {
   .city-bar #sound-button, #sound-panel button { min-width: 44px; min-height: 44px; }
   #sound-panel button[data-play] { min-height: 44px; }
+  #sound-panel select { min-height: 44px; }
   #sound-panel { top: 58px; max-height: calc(100% - 66px); }
   .sound-row { min-height: 50px; }
+}
+@media (max-width: 600px) {
+  /* The extra controls can exceed the stage above the phone's bottom sheet. */
+  #sound-panel:has(label:not([hidden]) > select) {
+    position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px);
+  }
 }

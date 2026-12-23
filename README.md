@@ -64,6 +64,25 @@ The page has no header bar: the world takes the whole window. The controls live 
 - **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
 - The side panel shows the crew, elapsed time, tool counts, tokens, a live event log and the thought log. Long event-log entries are cut to one line — click one to expand it, or use **Expand all / Collapse all**.
 
+### Local sound packs
+
+Put audio you have the right to use in `public/sounds/local/` and create `pack.json` beside it. Packs stay local and are ignored by Git. The lab serves this folder to its clients, so keep the server on localhost for private audio.
+
+```json
+{
+  "name": "Studio",
+  "sounds": {
+    "main": [
+      { "phrase": "Done", "files": ["done-1.wav", "done-2.wav"] },
+      { "phrase": "Ready", "files": ["ready.ogg"] }
+    ],
+    "session": [{ "phrase": "Welcome", "files": ["welcome.mp3"] }]
+  }
+}
+```
+
+Use simple filenames (letters A–Z, digits, hyphens or underscores) with a WAV, MP3 or OGG extension. Reload the page to use the pack. Each alert or preview picks a phrase, then a recording, avoiding consecutive repeats when possible. Missing `main`, `sub` or `failed` sounds use the originals. Add `quota` for a 5-hour or 7-day limit reaching 100% and `session` for new sessions. Choose **Original sounds** in the speaker menu to switch back.
+
 ### Status line data
 
 By default Agent Lab derives what it can: folder, branch and model (from the transcript), context use (≈ estimate), duration (≈) and lines changed. Values only Claude Code knows (effort, 5h / 7d limits, cost) show as `—`. For exact values, wrap your existing statusLine command with `scripts/statusline-tee.mjs`; your terminal status line stays the same and the JSON is also posted to Agent Lab on this machine:

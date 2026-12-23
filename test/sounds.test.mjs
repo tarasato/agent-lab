@@ -1,8 +1,115 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readSettings, soundFor, soundQueue } from '../public/sounds.js';
+import { loadSound, pickTake, readSettings, soundEvents, soundFor, soundQueue, validatePack } from '../public/sounds.js';
+import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
+
+const phrase = (...files) => ({ phrase: 'Test tone', files });
+const pack = (...groups) => ({ name: 'Test pack', sounds: { main: groups } });
+
+test('only nonempty packs of bounded, local audio filenames are accepted', () => {
+  const good = pack(phrase('tone-1.wav', 'tone_2.MP3'), phrase('tone.3.ogg'));
+  assert.deepEqual(validatePack(good), good);
+  for (const file of ['../tone.wav', 'x..y.wav', 'x/t.wav', 'x\\t.wav', 'x:t.wav', '//x/t.wav',
+    'https://x/t.wav', '%2e%2e%2ft.wav', 't.mp3#x.wav', 't?x.wav', 't.exe', '.wav', 'a'.repeat(125) + '.wav', 1]) {
+    assert.equal(validatePack(pack(phrase('tone.wav', file))), null, String(file));
+  }
+  for (const bad of [null, [], {}, { ...good, name: ' ' }, { ...good, sounds: {} },
+    { ...good, sounds: { typo: good.sounds.main } }, pack(), pack(null), pack(phrase()),
+    pack({ files: ['t.wav'] }), pack(phrase(...Array(33).fill('t.wav'))),
+    pack(...Array(65).fill(phrase('t.wav'))), pack(...Array(9).fill(phrase(...Array(32).fill('t.wav'))))]) {
+    assert.equal(validatePack(bad), null);
+  }
+  for (const lang of Object.values(I18N)) assert.deepEqual(Object.keys(lang.sound).sort(), Object.keys(I18N.en.sound).sort());
+});
+
+test('pick a phrase first, then a take, excluding the previous file across phrases', () => {
+  const groups = [phrase('a.wav'), phrase('b.wav', 'c.wav', 'a.wav')];
+  const draws = [0.49, 0, 0.5, 0.4];
+  assert.equal(pickTake(groups, undefined, () => draws.shift()), 'a.wav');
+  assert.equal(pickTake(groups, undefined, () => draws.shift()), 'c.wav');
+  assert.equal(pickTake(groups, 'a.wav', () => 0.999), 'c.wav');
+  let previous = 'a.wav';
+  for (let i = 0; i < 10; ++i) {
+    const next = pickTake(groups, previous, () => 0);
+    assert.notEqual(next, previous);
+    previous = next;
+  }
+  assert.equal(pickTake([phrase('a.wav'), phrase('a.wav')], 'a.wav'), 'a.wav');
+});
+
+test('a missing kind uses the original, a bad take retries only the original once', async () => {
+  const requests = [];
+  const load = async url => {
+    requests.push(url);
+    if (url.includes('broken')) throw Error('decode');
+    return url;
+  };
+  assert.equal(await loadSound('sub', undefined, load), '/sounds/success.mp3');
+  assert.equal(await loadSound('main', 'tone.wav', load), '/sounds/local/tone.wav');
+  assert.equal(await loadSound('failed', 'broken.wav', load), '/sounds/failed.mp3');
+  await assert.rejects(loadSound('session', 'broken.ogg', load), /decode/);
+  assert.equal(await loadSound('quota', undefined, load), undefined);
+  assert.deepEqual(requests, ['/sounds/success.mp3', '/sounds/local/tone.wav', '/sounds/local/broken.wav',
+    '/sounds/failed.mp3', '/sounds/local/broken.ogg']);
+  let attempts = 0;
+  await assert.rejects(loadSound('main', 'broken.wav', async () => { attempts++; throw Error('offline'); }), /offline/);
+  assert.equal(attempts, 2);
+});
+
+test('quota crosses once per limit and reset, across sessions and reconnects', () => {
+  const events = soundEvents();
+  const sample = (limit, pct, resets, fields) => events.event({
+    sid: 'b', type: 'statusline', ts: 201, sl: { [limit]: { pct, resets } }, ...fields,
+  });
+  events.reset(100, { a: { id: 'a', sl: { five: { pct: 99, resets: 10 }, seven: { pct: 95, resets: 10 } } } });
+  assert.equal(sample('five', 100, 10, { ts: 100 }), null);
+  assert.equal(sample('five', 100, 10, { silent: true }), null);
+  assert.equal(sample('five', 100, 10), 'quota');
+  assert.equal(sample('five', 95, 10, { sid: 'a' }), null);
+  assert.equal(sample('five', 100, 10), null);
+  assert.equal(sample('seven', 101, 10), 'quota');
+  events.reset(200, { a: { id: 'a', sl: { five: { pct: 95, resets: 10 } } } });
+  assert.equal(sample('five', 100, 10), null);
+  assert.equal(sample('five', 42, 20), null);
+  assert.equal(sample('five', 100, 10), null);
+  assert.equal(sample('five', 100, 20), 'quota');
+});
+
+test('already full on snapshot or first reading is silent, both simultaneous limits latch', () => {
+  const events = soundEvents();
+  events.reset(100, { a: { id: 'a', sl: { five: { pct: 100, resets: 10 } } } });
+  const send = (pct, resets) => events.event({ type: 'statusline', ts: 110, sl: { five: { pct, resets }, seven: { pct, resets } } });
+  assert.equal(send(100, 10), null);
+  assert.equal(send(99, 10), null);
+  assert.equal(send(100, 10), null);
+  assert.equal(send(99, 20), null);
+  assert.equal(send(100, 20), 'quota');
+  assert.equal(send(100, 20), null);
+});
+
+test('only a new live SessionStart sounds, including when repo metadata precedes it', () => {
+  const events = soundEvents();
+  const start = (sid, source = 'startup', now = 110, fields = {}) => {
+    const [hook] = normalizeHook({ hook_event_name: 'SessionStart', session_id: sid, source }, { now });
+    return sanitizeEvent({ ...hook, ...fields });
+  };
+  assert.equal(events.event(start('before')), null);
+  events.reset(100, { existing: { id: 'existing' } });
+  assert.equal(events.event(start('existing')), null);
+  assert.equal(events.event(start('old', 'startup', 100)), null);
+  assert.equal(events.event(start('silent', 'startup', 110, { silent: true })), null);
+  for (const source of ['resume', 'compact', 'clear']) assert.equal(events.event(start(source, source)), null);
+  const state = createState();
+  applyEvent(state, { type: 'repo', ts: 110, sid: 'new', aid: 'main', repo: { key: 'r' } });
+  assert.equal(events.event(start('new'), state.sessions.new), 'session');
+  assert.equal(events.event(start('new')), null);
+  events.reset(200);
+  assert.equal(events.event(start('late')), null);
+  assert.equal(events.event(start('new', 'startup', 210)), null);
+  assert.equal(events.event({ type: 'session', aid: 'main', sid: 'fresh', ts: 210 }), 'session');
+});
 
 function stream() {
   const state = createState();
@@ -98,6 +205,17 @@ test('the main agent is heard over a sub-agent that finishes with it', async () 
   assert.deepEqual(heard, ['main']);
 });
 
+test('batch priority is failed > quota > main > sub > session in either arrival order', async () => {
+  const heard = [];
+  const order = ['failed', 'quota', 'main', 'sub', 'session'];
+  for (let i = 0; i < order.length; ++i) {
+    const q = soundQueue(kind => heard.push(kind));
+    for (const kind of [...order.slice(i).reverse(), ...order.slice(i)]) q.push(kind);
+  }
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.deepEqual(heard, order);
+});
+
 test('settings survive unavailable storage and reject malformed preferences', (t) => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   t.after(() => {
@@ -112,4 +230,9 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), defaults);
   stored.getItem = () => JSON.stringify({ volume: 500, muted: true, main: 'no', sub: false });
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
+  stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
+  assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
+    pack: 'local', quota: true, session: true });
+  stored.getItem = () => JSON.stringify({ pack: 'original', quota: false, session: 'no' });
+  assert.deepEqual(readSettings(), { ...defaults, pack: 'original', quota: false });
 });
