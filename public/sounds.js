@@ -1,11 +1,8 @@
-const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'session'];
+import { exportSettings, imported, isAudio, kinds, maxBytes, maxFiles, readAudio, readPack, record, resolveSettings, takeName, withoutTake, writePack } from './sound-import.js';
 const originals = { main: 'main-success.mp3', sub: 'success.mp3', failed: 'failed.mp3' };
 const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
 const local = '/sounds/local/';
-function record(value) {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 // Both static servers use the URL path literally. Keep names to URL-safe basenames.
 export function validatePack(value) {
     if (!record(value) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 80
@@ -47,7 +44,7 @@ export function takesFor(kind, choice, pack) {
 export async function loadSound(kind, take, load, fellBack) {
     if (take) {
         try {
-            return await load(local + take);
+            return await load(imported(take) ? take : local + take);
         }
         catch (error) {
             if (!originals[kind])
@@ -65,7 +62,7 @@ export function readSettings() {
         for (const k of ['muted', ...kinds])
             if (typeof saved[k] === 'boolean')
                 prefs[k] = saved[k];
-        if (saved.pack === 'original' || saved.pack === 'mix')
+        if (['original', 'mix', 'custom'].includes(saved.pack))
             prefs.pack = saved.pack;
         if (Number.isFinite(saved.volume))
             prefs.volume = Math.max(0, Math.min(100, saved.volume));
@@ -182,8 +179,9 @@ export function mountSounds(bar, labels) {
     const prefs = readSettings();
     const events = soundEvents();
     let pack = null;
+    let custom = null;
     const last = {};
-    const phrases = (kind) => takesFor(kind, prefs.pack, pack);
+    const phrases = (kind) => takesFor(kind, prefs.pack, prefs.pack === 'custom' ? custom : pack);
     const available = (kind) => !!(originals[kind] || phrases(kind));
     const button = document.createElement('button');
     button.type = 'button';
@@ -202,19 +200,26 @@ export function mountSounds(bar, labels) {
     panel.innerHTML = `<header><h2 id="sound-heading">${labels.title}</h2>
     <button type="button" aria-label="${labels.close}" class="x-close">✕</button></header>
     <div role="status"></div>
-    <label hidden>${labels.pack}<select><option value="local"></option><option value="mix"></option><option value="original">${labels.original}</option></select></label>
+    <label hidden>${labels.pack}<select><option value="local"></option><option value="mix"></option><option value="original">${labels.original}</option><option value="custom"></option></select></label>
     <label class="mute"><input type="checkbox" role="switch" data-pref="muted">${labels.muted}</label>
     ${kinds.map(k => `<div class="sound-row">
+      <button type="button" data-files="${k}" aria-expanded="false" aria-controls="sound-files-${k}" aria-label="${labels.files} ${labels[k]}" title="${labels.files}">▸</button>
       <label><input type="checkbox" role="switch" data-pref="${k}">${labels[k]}</label>
       <button type="button" data-play="${k}" aria-label="${labels.play} ${labels[k]}"><span aria-hidden="true">▶</span> ${labels.play}</button>
-    </div>`).join('')}
-    <label class="volume">${labels.volume}<input type="range" min="0" max="100"><output></output></label>`;
+    </div><div class="sound-files" id="sound-files-${k}" hidden></div>`).join('')}
+    <label class="volume">${labels.volume}<input type="range" min="0" max="100"><output></output></label>
+    <div class="sound-import"><button type="button" data-do="files">${labels.importFiles}</button>
+      <button type="button" data-do="folder">${labels.importFolder}</button>
+      <button type="button" data-do="export">${labels.export}</button><p>${labels.importHint}</p></div>
+    <input type="file" multiple hidden>`;
     bar.after(panel);
     const status = panel.querySelector('[role=status]');
     const select = panel.querySelector('select');
     const previews = panel.querySelectorAll('[data-play]');
     const volume = panel.querySelector('input[type=range]');
     const output = panel.querySelector('output');
+    const expanders = panel.querySelectorAll('[data-files]');
+    const picker = panel.querySelector('input[type=file]');
     const toggles = panel.querySelectorAll('[data-pref]');
     let context;
     let gain;
@@ -223,19 +228,206 @@ export function mountSounds(bar, labels) {
     let generation = 0;
     function render() {
         const muted = prefs.muted || !prefs.volume || !kinds.some(k => available(k) && prefs[k]);
-        select.parentElement.hidden = !pack;
-        select.value = prefs.pack;
+        select.parentElement.hidden = !pack && !custom;
+        for (const option of select.options) {
+            option.hidden = option.disabled = option.value === 'custom' ? !custom : option.value !== 'original' && !pack;
+        }
+        select.value = select.querySelector(`option[value="${prefs.pack}"]`)?.disabled ? 'original' : prefs.pack;
         for (const b of previews)
-            b.parentElement.hidden = !available(b.dataset.play);
+            b.disabled = !available(b.dataset.play);
         button.classList.toggle('muted', muted);
         button.title = muted ? labels.off : labels.title;
         button.setAttribute('aria-label', button.title);
-        status.textContent = context?.state === 'running' ? '' : labels.blocked;
+        status.textContent = message || (context?.state === 'running' ? '' : labels.blocked);
         volume.value = String(prefs.volume);
         output.value = prefs.volume + '%';
         if (gain)
             gain.gain.value = prefs.volume / 100;
     }
+    /** The takes an alert can play now, as phrases. */
+    const current = (kind) => phrases(kind) ?? (originals[kind] ? [{ phrase: '', files: [''] }] : []);
+    function renderFiles() {
+        for (const b of expanders) {
+            const kind = b.dataset.files;
+            const list = b.parentElement.nextElementSibling;
+            const open = b.getAttribute('aria-expanded') === 'true';
+            list.hidden = !open;
+            b.textContent = open ? '▾' : '▸';
+            if (!open) {
+                list.replaceChildren();
+                continue;
+            }
+            const rows = current(kind).flatMap(p => p.files.map(take => {
+                const row = document.createElement('div');
+                const name = document.createElement('span');
+                name.textContent = take ? takeName(take) : originals[kind];
+                const where = document.createElement('small');
+                where.textContent = [p.phrase, !take ? labels.original : imported(take) ? labels.inBrowser : 'sounds/local'].filter(Boolean).join(' · ');
+                name.append(where);
+                const listen = document.createElement('button');
+                listen.type = 'button';
+                listen.textContent = '▶';
+                listen.setAttribute('aria-label', `${labels.play} ${name.firstChild.textContent}`);
+                listen.onclick = () => { queue.clear(); void play(kind, true, take); };
+                row.append(listen, name);
+                if (prefs.pack === 'custom' && custom?.sounds[kind]) {
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.textContent = '✕';
+                    remove.setAttribute('aria-label', `${labels.remove} ${name.firstChild.textContent}`);
+                    remove.onclick = () => void edit(async () => {
+                        const base = await readPack();
+                        if (!base)
+                            return;
+                        const next = withoutTake(base, kind, take);
+                        await useCustom(Object.keys(next.sounds).length ? next : null);
+                        b.focus();
+                    });
+                    row.append(remove);
+                }
+                return row;
+            }));
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.textContent = '+ ' + labels.add;
+            add.onclick = () => pick(kind);
+            list.replaceChildren(...rows, add);
+        }
+    }
+    async function useCustom(next, added) {
+        await writePack(next, added);
+        custom = next;
+        prefs.pack = next ? 'custom' : pack ? 'local' : 'original';
+        queue.clear();
+        stop();
+        nameCustom();
+        save();
+        renderFiles();
+    }
+    function nameCustom() {
+        const option = select.querySelector('[value=custom]');
+        option.textContent = custom?.name || labels.mine;
+    }
+    let editing = false;
+    let message = '';
+    async function edit(change) {
+        if (editing)
+            return;
+        editing = true;
+        try {
+            message = await change() ?? '';
+        }
+        catch {
+            message = labels.importFailed;
+        }
+        editing = false;
+        render();
+    }
+    let target = null;
+    function pick(kind, folder = false) {
+        target = kind;
+        picker.webkitdirectory = folder;
+        picker.accept = folder ? '' : (kind ? '' : '.json,') + '.wav,.mp3,.ogg';
+        picker.value = '';
+        picker.click();
+    }
+    /** Reject oversized or undecodable audio before it replaces anything. */
+    async function check(files) {
+        const decoder = new OfflineAudioContext(1, 1, 44100);
+        for (const file of files) {
+            if (file.size > maxBytes)
+                return `${labels.tooBig} ${file.name}`;
+            try {
+                await decoder.decodeAudioData(await file.arrayBuffer());
+            }
+            catch {
+                return `${labels.notAudio} ${file.name}`;
+            }
+        }
+    }
+    const newTake = (file) => `import:${Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('')}/${file.name}`;
+    async function addFiles(kind, chosen) {
+        const files = chosen.filter(f => isAudio(f.name));
+        if (!files.length)
+            return labels.notAudio;
+        const bad = await check(files);
+        if (bad)
+            return bad;
+        // Start from what plays now, so adding one sound does not silence the rest.
+        const base = await readPack() ?? { name: '', sounds: Object.fromEntries(kinds.flatMap(k => phrases(k) ? [[k, phrases(k)]] : [])) };
+        const added = new Map(files.map(f => [newTake(f), f]));
+        const before = base.sounds[kind] ?? (originals[kind] ? [{ phrase: '', files: [''] }] : []);
+        const groups = [...before, ...[...added.keys()].map(take => ({ phrase: '', files: [take] }))];
+        if (Object.values({ ...base.sounds, [kind]: groups }).flatMap(g => g.flatMap(p => p.files)).length > maxFiles)
+            return labels.importFailed;
+        await useCustom({ ...base, sounds: { ...base.sounds, [kind]: groups } }, added);
+        return `${labels.added} ${files.length}`;
+    }
+    async function importSettings(chosen) {
+        const jsons = chosen.filter(f => /\.json$/i.test(f.name));
+        if (jsons.length !== 1 || jsons[0].size > 128 * 1024)
+            return labels.oneSettings;
+        let value;
+        try {
+            value = JSON.parse(await jsons[0].text());
+        }
+        catch {
+            return labels.badSettings;
+        }
+        const takes = new Map();
+        const picked = chosen.filter(f => isAudio(f.name)).map(f => ({ name: f.name, path: f.webkitRelativePath || f.name, file: f }));
+        const result = await resolveSettings(value, picked, ({ file }) => {
+            if (!takes.has(file))
+                takes.set(file, newTake(file));
+            return takes.get(file);
+        }, async (path) => {
+            const r = await fetch(local + path);
+            await r.body?.cancel();
+            return r.ok;
+        }, kind => !!originals[kind]);
+        if (!result)
+            return labels.badSettings;
+        if ('missing' in result) {
+            const more = result.missing.length - 5;
+            return `${labels.missing} ${result.missing.slice(0, 5).join(', ')}${more > 0 ? ` +${more}` : ''}`;
+        }
+        const bad = await check([...takes.keys()]);
+        if (bad)
+            return bad;
+        await useCustom(result.pack, new Map([...takes].map(([file, take]) => [take, file])));
+        return labels.importedOk;
+    }
+    picker.onchange = () => {
+        const files = [...picker.files ?? []];
+        const kind = target;
+        if (files.length)
+            void edit(() => kind ? addFiles(kind, files) : importSettings(files));
+    };
+    for (const b of expanders)
+        b.onclick = () => {
+            b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true'));
+            renderFiles();
+        };
+    for (const b of panel.querySelectorAll('[data-do]'))
+        b.onclick = () => {
+            if (b.dataset.do !== 'export')
+                return pick(null, b.dataset.do === 'folder');
+            const name = prefs.pack === 'custom' ? custom?.name : prefs.pack === 'original' ? '' : pack?.name;
+            const sounds = Object.fromEntries(kinds.flatMap(k => current(k).length ? [[k, current(k)]] : []));
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([exportSettings({ name: name || labels.mine, sounds })], { type: 'application/json' }));
+            link.download = 'agent-lab-sounds.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        };
+    void readPack().then(saved => {
+        if (!saved || custom)
+            return;
+        custom = saved;
+        nameCustom();
+        render();
+        renderFiles();
+    }, () => { });
     async function discoverPack() {
         try {
             const response = await fetch(local + 'pack.json');
@@ -249,6 +441,7 @@ export function mountSounds(bar, labels) {
                 select.options[0].textContent = pack.name;
                 select.options[1].textContent = `${pack.name} + ${labels.original}`;
                 render();
+                renderFiles();
             }
         }
         catch { /* optional local pack */ }
@@ -286,11 +479,12 @@ export function mountSounds(bar, labels) {
         // Keep decoded audio bounded even for packs with many takes.
         if (clips.size >= 16)
             clips.delete(clips.keys().next().value);
-        const pending = fetch(url).then(r => {
+        const bytes = imported(url) ? readAudio(url) : fetch(url).then(r => {
             if (!r.ok)
                 throw Error();
             return r.arrayBuffer();
-        }).then(data => ctx.decodeAudioData(data)).catch(error => {
+        });
+        const pending = bytes.then(data => ctx.decodeAudioData(data)).catch(error => {
             if (clips.get(url) === pending)
                 clips.delete(url);
             throw error;
@@ -298,14 +492,16 @@ export function mountSounds(bar, labels) {
         clips.set(url, pending);
         return pending;
     }
-    async function play(kind, preview = false) {
+    async function play(kind, preview = false, only) {
         const ctx = context;
         if (!available(kind) || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume)))
             return;
+        if (preview)
+            message = '';
         stop();
         const request = generation;
         const groups = phrases(kind);
-        const take = groups && pickTake(groups, last[kind]);
+        const take = only ?? (groups && pickTake(groups, last[kind]));
         if (take !== undefined)
             last[kind] = take;
         try {
@@ -338,9 +534,11 @@ export function mountSounds(bar, labels) {
     }
     select.onchange = () => {
         prefs.pack = select.value;
+        message = '';
         queue.clear();
         stop();
         save();
+        renderFiles();
     };
     for (const toggle of toggles) {
         const k = toggle.dataset.pref;

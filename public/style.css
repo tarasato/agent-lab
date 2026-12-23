@@ -237,7 +237,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-button.muted { color: var(--dim); }
 #sound-button.muted .waves, #sound-button:not(.muted) .slash { display: none; }
 #sound-panel {
-  position: absolute; z-index: 5; top: 48px; right: 8px; width: min(290px, calc(100% - 16px));
+  position: absolute; z-index: 5; top: 48px; right: 8px; width: min(330px, calc(100% - 16px));
   max-height: calc(100% - 56px); overflow: auto; overscroll-behavior: contain;
   border: 1px solid #6657a5; background: rgba(15,22,42,.98); box-shadow: 0 8px 30px #03051199;
   padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan);
@@ -247,7 +247,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-panel select { min-width: 0; flex: 1; min-height: 36px; border-color: #4b5079; font-size: 13px; cursor: pointer; }
 #sound-panel header, .sound-row { justify-content: space-between; }
 #sound-panel h2 { margin: 0; }
-#sound-panel [role=status]:not(:empty) { color: var(--amber); font-size: 13px; padding: 6px 0; }
+#sound-panel [role=status]:not(:empty) { position: sticky; top: -6px; z-index: 1; background: #0f162a; color: var(--amber); font-size: 13px; padding: 6px 0; overflow-wrap: anywhere; }
 #sound-panel label { cursor: pointer; min-height: 46px; flex: 1; }
 #sound-panel .mute { border-block: 1px solid #303959; margin: 4px 0; font-weight: 600; }
 #sound-panel input[role=switch] {
@@ -263,6 +263,15 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-panel button[data-play] span { color: var(--cyan); }
 #sound-panel button:hover { border-color: var(--cyan); }
 #sound-panel :focus-visible, #sound-button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+#sound-panel button:disabled { opacity: .45; cursor: default; }
+#sound-panel button[data-files] { min-width: 28px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: var(--cyan); }
+.sound-files { padding: 0 0 8px 6px; border-left: 2px solid #303959; margin-left: 13px; }
+.sound-files > div { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
+.sound-files span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sound-files small { display: block; color: var(--dim); }
+.sound-files button { min-width: 28px; min-height: 28px; border-color: #4b5079; }
+.sound-import { display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid #303959; margin-top: 4px; padding-top: 8px; }
+.sound-import p { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--dim); }
 @media (max-width: 600px), (pointer: coarse) {
   .city-bar #sound-button, #sound-panel button { min-width: 44px; min-height: 44px; }
   #sound-panel button[data-play] { min-height: 44px; }
