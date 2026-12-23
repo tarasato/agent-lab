@@ -81,7 +81,7 @@ Put audio you have the right to use in `public/sounds/local/` and create `pack.j
 }
 ```
 
-Use simple filenames (letters A–Z, digits, hyphens or underscores) with a WAV, MP3 or OGG extension. Reload the page to use the pack. Each alert or preview picks a phrase, then a recording, avoiding consecutive repeats when possible. Missing `main`, `sub` or `failed` sounds use the originals. Add `quota` for a 5-hour or 7-day limit reaching 100% and `session` for new sessions. Choose **Original sounds** in the speaker menu to switch back.
+Use simple filenames (letters A–Z, digits, hyphens or underscores) with a WAV, MP3 or OGG extension. Reload the page to use the pack. Each alert or preview picks a phrase, then a recording, avoiding consecutive repeats when possible. Missing `main`, `sub` or `failed` sounds use the originals. Add `quota` for a 5-hour or 7-day limit reaching 100% and `session` for new sessions. In the speaker menu, choose the pack alone, the pack **+ Original sounds** to hear both, or **Original sounds** alone. If a pack file cannot load, the original plays and the menu says so.
 
 ### Status line data
 

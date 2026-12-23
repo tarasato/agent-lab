@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSound, pickTake, readSettings, soundEvents, soundFor, soundQueue, validatePack } from '../public/sounds.js';
+import { loadSound, pickTake, readSettings, soundEvents, soundFor, soundQueue, takesFor, validatePack } from '../public/sounds.js';
 import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
@@ -235,4 +235,30 @@ test('settings survive unavailable storage and reject malformed preferences', (t
     pack: 'local', quota: true, session: true });
   stored.getItem = () => JSON.stringify({ pack: 'original', quota: false, session: 'no' });
   assert.deepEqual(readSettings(), { ...defaults, pack: 'original', quota: false });
+});
+
+test('mix plays both sets, never repeats, and says when a pack file fails', async () => {
+  const pack = validatePack({ name: 'P', sounds: {
+    main: [{ phrase: 'x', files: ['a.wav', 'b.wav'] }], quota: [{ phrase: 'q', files: ['q.wav'] }],
+  } });
+  assert.equal(takesFor('main', 'original', pack), undefined);
+  assert.equal(takesFor('main', 'local', pack).length, 1);
+  assert.equal(takesFor('main', 'mix', null), undefined);
+  assert.deepEqual(takesFor('quota', 'mix', pack), pack.sounds.quota, 'no original for this alert');
+  assert.equal(takesFor('sub', 'mix', pack), undefined, 'not in the pack: the original plays');
+  const heard = {};
+  let previous, seed = 7;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 3000; i++) {
+    const take = pickTake(takesFor('main', 'mix', pack), previous, random);
+    assert.notEqual(take, previous);
+    heard[take] = (heard[take] ?? 0) + 1;
+    previous = take;
+  }
+  for (const take of ['', 'a.wav', 'b.wav']) assert.ok(heard[take] > 700, `${take || 'original'}: ${heard[take]}`);
+  assert.equal(await loadSound('main', '', async url => url), '/sounds/main-success.mp3');
+  let fell = 0;
+  const load = async url => { if (url.includes('/local/')) throw Error('offline'); return url; };
+  assert.equal(await loadSound('main', 'a.wav', load, () => fell++), '/sounds/main-success.mp3');
+  assert.equal(fell, 1);
 });

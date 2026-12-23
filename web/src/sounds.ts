@@ -44,10 +44,16 @@ export function pickTake(phrases: Phrase[], previous?: string, random = Math.ran
   return choose(choose(eligible).files.filter(f => f !== previous));
 }
 
-export async function loadSound(kind: Kind, take: string | undefined, load: (url: string) => Promise<AudioBuffer>) {
+/** Mix: the original sound is one more phrase beside the pack's. Its take is '' (no pack file). */
+export function takesFor(kind: Kind, choice: string, pack: Pack | null): Phrase[] | undefined {
+  const takes = choice === 'original' ? undefined : pack?.sounds[kind];
+  return takes && choice === 'mix' && originals[kind] ? [...takes, { phrase: 'original', files: [''] }] : takes;
+}
+
+export async function loadSound(kind: Kind, take: string | undefined, load: (url: string) => Promise<AudioBuffer>, fellBack?: () => void) {
   if (take) {
     try { return await load(local + take); }
-    catch (error) { if (!originals[kind]) throw error; }
+    catch (error) { if (!originals[kind]) throw error; fellBack?.(); }
   }
   if (originals[kind]) return load('/sounds/' + originals[kind]);
 }
@@ -57,7 +63,7 @@ export function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
     for (const k of ['muted', ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
-    if (saved.pack === 'original') prefs.pack = saved.pack;
+    if (saved.pack === 'original' || saved.pack === 'mix') prefs.pack = saved.pack;
     if (Number.isFinite(saved.volume)) prefs.volume = Math.max(0, Math.min(100, saved.volume));
   } catch { /* storage may be unavailable or corrupt */ }
   return prefs;
@@ -156,7 +162,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const events = soundEvents();
   let pack: Pack | null = null;
   const last: Partial<Record<Kind, string>> = {};
-  const phrases = (kind: Kind) => prefs.pack === 'local' ? pack?.sounds[kind] : undefined;
+  const phrases = (kind: Kind) => takesFor(kind, prefs.pack, pack);
   const available = (kind: Kind) => !!(originals[kind] || phrases(kind));
   const button = document.createElement('button');
   button.type = 'button';
@@ -175,7 +181,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   panel.innerHTML = `<header><h2 id="sound-heading">${labels.title}</h2>
     <button type="button" aria-label="${labels.close}" class="x-close">✕</button></header>
     <div role="status"></div>
-    <label hidden>${labels.pack}<select><option value="local"></option><option value="original">${labels.original}</option></select></label>
+    <label hidden>${labels.pack}<select><option value="local"></option><option value="mix"></option><option value="original">${labels.original}</option></select></label>
     <label class="mute"><input type="checkbox" role="switch" data-pref="muted">${labels.muted}</label>
     ${kinds.map(k => `<div class="sound-row">
       <label><input type="checkbox" role="switch" data-pref="${k}">${labels[k]}</label>
@@ -218,6 +224,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       pack = validatePack(JSON.parse(text));
       if (pack) {
         select.options[0].textContent = pack.name;
+        select.options[1].textContent = `${pack.name} + ${labels.original}`;
         render();
       }
     } catch { /* optional local pack */ }
@@ -268,16 +275,18 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     const request = generation;
     const groups = phrases(kind);
     const take = groups && pickTake(groups, last[kind]);
-    if (take) last[kind] = take;
+    if (take !== undefined) last[kind] = take;
     try {
       if (preview && ctx.state !== 'running') await ctx.resume();
-      const buffer = await loadSound(kind, take, url => clip(ctx, url));
+      let packFailed = false;
+      const buffer = await loadSound(kind, take, url => clip(ctx, url), () => { packFailed = true; });
       if (!buffer || request !== generation || ctx.state !== 'running') return;
       source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(gain);
       source.start();
       render();
+      if (packFailed) status.textContent = labels.packError;
     } catch {
       if (request === generation) status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
     }
