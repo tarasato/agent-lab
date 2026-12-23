@@ -1,6 +1,6 @@
 // The Datacenter view (key B, or tap the Datacenter island / an uplink mast): this machine as a giant
 // motherboard seen from above (CPU socket, VRM, DIMMs, M.2, NIC, PCIe GPU, PCH), connected to every
-// country by its expansion headers, drawn crisp over the world, plus btop-style lists of the
+// country by its optical ports, drawn crisp over the world, plus btop-style lists of the
 // processes the crew started and the top processes.
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
@@ -91,8 +91,8 @@ export function diskLed(bps, t, phase = 0) {
  * seen from above, blended sci-fi + magic. CPU socket (one die per core, lit by its load), VRM
  * phases glowing with total CPU, RAM DIMMs filling with memory used (+ a swap bank), the M.2 drive
  * with read / write LEDs, the NIC with port LEDs, the GPU in the PCIe slot (only when reported), the
- * PCH (tap = the agents + process lists), and one expansion header per country (session) in its
- * colour: a pin per working agent. Copper traces pulse with the real numbers. Wide screens show
+ * PCH (tap = the agents + process lists), and a country list with live agent counts.
+ * Copper traces pulse with the real numbers. Wide screens show
  * the lists beside the board; narrow ones reflow it to a tall board and open the lists on the PCH.
  * Only the numbers of the btop sample and the lab state (never command lines). The same board is
  * drawn on the Datacenter island of the world (renderBoardAt).
@@ -396,7 +396,7 @@ const CACHE_MAX_PX = 2400; // the cached static layer is at most this wide; clos
 /**
  * The landscape mainboard drawn anywhere at board unit (u, v) → canvas (x + u * s, y + v * s): the
  * Datacenter island of the world draws it crisp in display px. The static layer comes from a cached
- * bitmap (rebuilt when the layout, the countries' colours / names or the zoom step change) and only
+ * bitmap (rebuilt when the layout, title or zoom step change) and only
  * the dynamic parts are drawn every frame. Text smaller than minPx is left out (level of detail:
  * zoomed out the board is its parts and lights, zoomed in every number is there). `opts.full`
  * labels the "full view" plate (top right); `opts.hot` outlines a part (boardParts id).
@@ -412,7 +412,7 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
     if (cache && L.BW * at.s <= CACHE_MAX_PX) {
         // the zoom step: a power of two at or above the drawn scale (never blurry), capped by the width
         const sc = Math.min(CACHE_MAX_PX / L.BW, Math.pow(2, Math.ceil(Math.log2(Math.max(1 / 16, at.s)))));
-        const key = `${L.BW}x${L.BH}|${sc}|${info.title || ''}|${opts.full || ''}|${sysDisks(h.last).slice(0, MAX_DRIVES).map((k) => k.kind).join('+')}|` + countries.map((k) => k.color + (k.sleeping ? 'z' : '')).join(',');
+        const key = `${L.BW}x${L.BH}|${sc}|${sysDisks(h.last).slice(0, MAX_DRIVES).map((k) => k.kind).join('+')}`;
         if (!cache.cv || cache.key !== key) {
             const w = Math.ceil(L.BW * sc), hh = Math.ceil(L.BH * sc);
             const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, hh) : Object.assign(document.createElement('canvas'), { width: w, height: hh });
@@ -508,6 +508,13 @@ export function boardPartTip(id, d, k, drive = 0) {
     }
     return '';
 }
+export function portLight(k, t, reduced) {
+    if (k.sleeping)
+        return '#243b44';
+    if (!k.working)
+        return '#66ef91';
+    return reduced || t % 0.625 < 0.16 ? '#eaffac' : '#187d4e';
+}
 function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
     const ST = P.st, DY = P.dy, lite = P.lite;
     const d = hist.last;
@@ -554,15 +561,6 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             c.arc(hx, hy, 5, 0, Math.PI * 2);
             c.fill();
         }
-        text((info.title || 'Datacenter — this machine').toUpperCase(), L.title.x + 14, L.title.y, 18, SILK, 'left', 800);
-        if (fullLabel && L.full.w && P.show(13)) {
-            const f = L.full;
-            R(f.x, f.y, f.w, f.h, '#11141c');
-            c.strokeStyle = hexA(CYAN, 0.8);
-            c.lineWidth = 2;
-            c.strokeRect(f.x + 1, f.y + 1, f.w - 2, f.h - 2);
-            text('▣ ' + fullLabel, f.x + f.w / 2, f.y + f.h / 2, 13, CYAN, 'center', 800);
-        }
     }
     if (DY && !lite)
         for (const [hx, hy] of holes) {
@@ -573,20 +571,16 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             c.stroke();
         }
     // copper traces (under the parts) with pulses that follow the real numbers
-    const level = { cpu: cpu / 100, mem: Math.max(memK * 0.6, cpu / 200), net: Math.max(rx, tx), disk: Math.max(rd, wr), gpu: gpu && gpu.busy != null ? gpu.busy / 100 : 0, hdr: 0 };
+    const level = { cpu: cpu / 100, mem: Math.max(memK * 0.6, cpu / 200), net: Math.max(rx, tx), disk: Math.max(rd, wr), gpu: gpu && gpu.busy != null ? gpu.busy / 100 : 0 };
     for (const tr of L.traces) {
-        const country = tr.kind === 'hdr' ? countries[Number(tr.sid)] : null;
-        if (tr.kind === 'hdr' && !country)
-            continue;
-        const col = country ? country.color : COPPER;
-        const lv = country ? (country.sleeping ? 0 : Math.min(1, country.working / 3)) : level[tr.kind];
+        const lv = level[tr.kind];
         // the copper: static at its base shade (the GPU's lanes only when a GPU is reported), brighter with the load
         const base = tr.kind === 'gpu' ? DY && !!gpu : ST;
-        const extra = DY && !country && tr.kind !== 'gpu' && lv > 0.02 ? 0.3 * lv : 0;
+        const extra = DY && tr.kind !== 'gpu' && lv > 0.02 ? 0.3 * lv : 0;
         if (base || extra)
             for (let ln = 0; ln < tr.lanes; ln++) {
                 const off = (ln - (tr.lanes - 1) / 2) * 5;
-                c.strokeStyle = country ? hexA(col, country.sleeping ? 0.25 : 0.55) : hexA(COPPER, base ? 0.55 + (tr.kind === 'gpu' ? 0.3 * lv : 0) : extra);
+                c.strokeStyle = hexA(COPPER, base ? 0.55 + (tr.kind === 'gpu' ? 0.3 * lv : 0) : extra);
                 c.lineWidth = 2;
                 c.beginPath();
                 tr.pts.forEach((p, i) => { const q = { x: p.x + (tr.pts.length > 1 && Math.abs(tr.pts[Math.min(i + 1, tr.pts.length - 1)].x - p.x) < 1 ? off : 0), y: p.y + off }; if (i)
@@ -600,11 +594,25 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         // pulses: more and faster with the load; none when idle
         const n = lv <= 0.02 ? 0 : 1 + Math.round(lv * 4);
         const speed = 0.15 + 0.6 * lv;
-        const pc = country ? col : tr.kind === 'net' ? MAGIC : tr.kind === 'disk' ? '#7dff6a' : tr.kind === 'gpu' ? '#ff9f80' : tr.kind === 'mem' ? '#ffc247' : CYAN;
+        const pc = tr.kind === 'net' ? MAGIC : tr.kind === 'disk' ? '#7dff6a' : tr.kind === 'gpu' ? '#ff9f80' : tr.kind === 'mem' ? '#ffc247' : CYAN;
         for (let i = 0; i < n; i++) {
-            const p = along(tr.pts, (t * speed + i / n + (tr.sid ? Number(tr.sid) * 0.13 : 0)) % 1);
+            const p = along(tr.pts, (t * speed + i / n) % 1);
             glowAt(p.x, p.y, 10, pc, 0.55);
             R(p.x - 2.5, p.y - 2.5, 5, 5, '#ffffff');
+        }
+    }
+    if (DY) {
+        const north = L.ports.some(p => p.side === 'top');
+        if (north && P.show(18))
+            R(30, 23, 295, 25, PCB);
+        text((info.title || 'Datacenter — this machine').toUpperCase(), L.title.x + 14, north ? 36 : L.title.y, 18, SILK, 'left', 800);
+        if (fullLabel && L.full.w && P.show(13)) {
+            const f = L.full;
+            R(f.x, f.y, f.w, f.h, '#11141c');
+            c.strokeStyle = hexA(CYAN, 0.8);
+            c.lineWidth = 2;
+            c.strokeRect(f.x + 1, f.y + 1, f.w - 2, f.h - 2);
+            text('▣ ' + fullLabel, f.x + f.w / 2, f.y + f.h / 2, 13, CYAN, 'center', 800);
         }
     }
     // rear I/O + NIC: RJ45 jacks with link / activity LEDs, the PHY chip
@@ -923,49 +931,76 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         text(`${crew} CREW PROCS`, L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.64, 12, '#ff9bea', 'center');
         text('▸ ' + (info.listsLabel || 'PROCESSES'), L.pch.x + L.pch.w / 2, L.pch.y + L.pch.h * 0.84, 12, CYAN, 'center');
     }
-    // expansion headers: one per country (session), a pin per agent working, in the country colour
-    L.headers.forEach((r, i) => {
-        const k = countries[i];
-        if (!k)
-            return;
-        const col = k.sleeping ? '#5b6588' : k.color;
-        const pins = 6, pg = 13;
-        if (ST) {
-            R(r.x, r.y, r.w, r.h, '#11141c');
-            for (let p = 0; p < pins; p++) {
-                const px0 = r.x + 8 + p * pg, py0 = r.y + 8;
-                R(px0, py0, 9, 9, GOLD);
-                R(px0 + 2, py0 + 2, 5, 5, '#3a2e14');
-                R(px0, py0 + 14, 9, 9, GOLD);
-                R(px0 + 2, py0 + 16, 5, 5, '#3a2e14');
+    // The map has physical ports. The standalone view lists the live counts instead.
+    if (DY)
+        L.headers.forEach((r, i) => {
+            const k = countries[i];
+            if (!k)
+                return;
+            const col = k.sleeping ? '#8793aa' : k.color;
+            const led = portLight(k, t, !!info.reduced);
+            const port = L.ports[i];
+            if (!port) {
+                R(r.x, r.y, r.w, r.h, '#101c27');
+                R(r.x, r.y, 4, r.h, col);
+                R(r.x + 12, r.y + 10, 9, 9, led);
+                text(fitW(k.name, 14, r.w - 34), r.x + 28, r.y + r.h * 0.34, 14, col, 'left', 800);
+                const status = k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`;
+                text(fitW(status, 12, r.w - 20), r.x + 12, r.y + r.h * 0.74, 12, k.sleeping ? SILK_D : k.waiting ? '#ffc247' : SILK);
+                return;
             }
-        }
-        if (!DY)
-            return;
-        c.strokeStyle = hexA(col, k.working ? 0.9 : 0.5);
-        c.lineWidth = 2;
-        c.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-        for (let p = 0; p < pins; p++) {
-            const px0 = r.x + 8 + p * pg, py0 = r.y + 8;
-            const lit2 = !k.sleeping && p < k.working;
-            if (lit2)
-                R(px0 + 2, py0 + 2, 5, 5, '#ffffff');
-            if (!k.sleeping && p < k.idle)
-                R(px0 + 2, py0 + 16, 5, 5, hexA(col, 0.8));
-            if (lit2)
-                glowAt(px0 + 4.5, py0 + 4.5, 9, col, 0.6 + 0.3 * Math.sin(t * 5 + p));
-        }
-        const tx0 = r.x + 8 + pins * pg + 6;
-        if (P.show(12)) {
+            // Local +x points out to sea. Draw outside the bitmap cache so the boot is never clipped.
+            const { x, y, normal: n, pitch } = port;
             c.save();
-            c.beginPath();
-            c.rect(tx0, r.y, r.w - (tx0 - r.x) - 4, r.h);
-            c.clip();
-            text(k.name, tx0, r.y + r.h * 0.34, 14, col, 'left', 800);
-            text(k.sleeping ? 'asleep' : `${k.working} working · ${k.idle} idle${k.waiting ? ` · ${k.waiting} waiting` : ''}`, tx0, r.y + r.h * 0.74, 12, k.sleeping ? SILK_D : k.waiting ? '#ffc247' : SILK);
+            c.translate(x, y);
+            c.rotate(Math.atan2(n.y, n.x));
+            const ink = '#030d1c', steel = '#8297ae', shine = '#e4f4ff';
+            // Stamped steel cage, folded rails, recessed black mouth and link window.
+            R(-19, -25, 44, 50, ink);
+            R(-17, -23, 40, 46, steel);
+            R(-17, -23, 39, 4, shine);
+            R(-17, -19, 5, 38, '#b8ccdd');
+            R(-17, 19, 40, 4, '#405776');
+            for (const dy of [-16, -8, 0])
+                R(-13, dy, 7, 4, '#3e5367');
+            R(-4, -20, 28, 40, '#425773');
+            R(-1, -17, 26, 34, ink);
+            R(-16, 6, 14, 13, ink);
+            R(-14, 8, 10, 9, led);
+            if (!k.sleeping)
+                glowAt(-9, 12, 17, led, 0.6);
+            // Ceramic ferrule, keyed LC shell, spring latch and ribbed strain relief.
+            R(4, -9, 20, 18, '#9aaabd');
+            R(4, -9, 20, 6, shine);
+            R(12, -14, 34, 28, ink);
+            R(15, -12, 28, 24, k.color);
+            R(15, -12, 28, 4, '#ffffff99');
+            R(15, 7, 28, 5, '#00000066');
+            R(18, -5, 23, 10, ink);
+            R(20, -3, 23, 5, shine);
+            R(27, -6, 8, 4, steel);
+            R(43, -12, 16, 24, ink);
+            R(59, -9, 13, 18, ink);
+            for (let j = 0; j < 4; j++) {
+                const a = 46 + j * 6, b = 10 - j;
+                R(a, -b, 5, b * 2, k.color);
+                R(a, -b, 5, 3, '#ffffff80');
+                R(a, b - 3, 5, 3, '#00000066');
+            }
             c.restore();
-        }
-    });
+            if (!P.show(13))
+                return;
+            const side = !!n.x;
+            // Put the names in separate slots, including when two ports flank the centre.
+            const dense = pitch < 176;
+            const dir = !dense && x > L.BW / 2 ? -1 : 1;
+            const limit = side ? (pitch < 74 ? 63 : 90) : Math.min(120, dense ? pitch - 65 : pitch / 2 - 44);
+            const label = fitW(k.name, 15, Math.max(32, limit), 800), w = c.measureText(label).width + 10;
+            const cx = side ? x + n.x * (w / 2 + (pitch < 74 ? 29 : 3)) : x + dir * (32 + w / 2);
+            const cy = side ? y - (pitch < 74 ? 26 : 36) : y + n.y * 22;
+            R(cx - w / 2, cy - 10, w, 20, '#071525');
+            text(label, cx, cy, 15, k.sleeping ? '#b6c4d5' : col, 'center', 800);
+        });
     if (DY && !countries.length)
         text('no country connected yet', L.BW / 2, L.BH - 30, 13, SILK_D, 'center');
     if (DY && !d)

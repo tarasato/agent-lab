@@ -1,11 +1,11 @@
 // The mainboard (the Datacenter = this machine as a giant motherboard seen from above): its layout
 // in board units, and where it lies on the Datacenter island of the world. Pure ES module (browser
 // + Node tests): the browser draws it (public/btop.js, in the world and full screen), the world
-// (lib/world.mjs) ends every country's ley-line on that country's expansion header.
+// (lib/world.mjs) ends every country's fibre on that country's optical port.
 
 export type BoardRect = { x: number; y: number; w: number; h: number };
 export type BoardPt = { x: number; y: number };
-export interface Trace { pts: BoardPt[]; kind: 'cpu' | 'mem' | 'net' | 'disk' | 'gpu' | 'hdr'; sid?: string; color?: string; lanes: number }
+export interface Trace { pts: BoardPt[]; kind: 'cpu' | 'mem' | 'net' | 'disk' | 'gpu'; lanes: number }
 export interface BoardLayout {
   BW: number; BH: number; portrait: boolean;
   title: BoardPt; io: BoardRect; nic: BoardRect; pch: BoardRect; vrm: BoardRect; cpu: BoardRect; pcie: BoardRect; m2: BoardRect;
@@ -17,7 +17,7 @@ export interface BoardLayout {
   legend: BoardRect;
   /** the drive bay: one drive per physical disk, stacked top to bottom (boardDrives); m2 = its first slot */
   bay: BoardRect;
-  cmos: BoardPt & { r: number }; info: BoardRect; headers: BoardRect[]; traces: Trace[];
+  cmos: BoardPt & { r: number }; info: BoardRect; headers: BoardRect[]; ports: OpticalPort[]; traces: Trace[];
   /** the "full view" plate in the top right corner (landscape only: the in-world board shows it) */
   full: BoardRect;
 }
@@ -66,9 +66,8 @@ export function boardLayout(portrait: boolean, nHeaders: number, nDrives = 1, k:
     traces.push({ kind: 'net', lanes: 2, pts: [{ x: 1060, y: 96 }, { x: 1060, y: 38 }, { x: 164, y: 38 }, { x: 164, y: 86 }] });
     traces.push({ kind: 'net', lanes: 2, pts: [{ x: 116, y: 134 }, { x: 90, y: 134 }] });
     traces.push({ kind: 'net', lanes: 2, pts: [{ x: 164, y: 182 }, { x: 164, y: 214 }] });
-    headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 1148, y: 220 }, { x: 1186, y: 258 }, { x: 1186, y: 656 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: 656 - (i % 3) * 3 }, { x: h.x + h.w / 2 + 6, y: h.y }] }));
     const m2 = driveSlots(bay, 1, 56)[0];
-    return { BW: 1200, BH, portrait, title: { x: 24, y: 26 }, io, nic, pch, vrm, cpu, ram, net, legend, pcie, m2, bay, cmos, info, headers, traces, full: { x: 1004, y: 10, w: 156, h: 30 } };
+    return { BW: 1200, BH, portrait, title: { x: 24, y: 26 }, io, nic, pch, vrm, cpu, ram, net, legend, pcie, m2, bay, cmos, info, headers, ports: [], traces, full: { x: 1004, y: 10, w: 156, h: 30 } };
   }
   // portrait (a phone): a narrow board, 420 units wide, so its silkscreen stays readable; every
   // part a full-width card stacked top to bottom (CPU, RAM, network, GPU, drives, legend), one
@@ -94,8 +93,7 @@ export function boardLayout(portrait: boolean, nHeaders: number, nDrives = 1, k:
   traces.push({ kind: 'net', lanes: 2, pts: [{ x: 272, y: 132 }, { x: 123, y: 132 }, { x: 123, y: 120 }] });
   traces.push({ kind: 'net', lanes: 2, pts: [{ x: 88, y: 86 }, { x: 72, y: 86 }] });
   traces.push({ kind: 'net', lanes: 2, pts: [{ x: 160, y: ram.y + ram.h }, { x: 160, y: net.y }] });
-  headers.forEach((h, i) => traces.push({ kind: 'hdr', lanes: 1, sid: String(i), pts: [{ x: 406, y: 100 }, { x: 416, y: 110 }, { x: 416, y: h.y + h.h / 2 }, { x: h.x + h.w, y: h.y + h.h / 2 }] }));
-  return { BW: 420, BH, portrait, title: { x: 14, y: 20 }, io, nic, pch, vrm, cpu, ram, net, legend, pcie, m2, bay, cmos, info, headers, traces, full: { x: 0, y: 0, w: 0, h: 0 } };
+  return { BW: 420, BH, portrait, title: { x: 14, y: 20 }, io, nic, pch, vrm, cpu, ram, net, legend, pcie, m2, bay, cmos, info, headers, ports: [], traces, full: { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 function driveSlots(bay: BoardRect, n: number, maxH: number): BoardRect[] {
@@ -126,12 +124,53 @@ export function along(pts: BoardPt[], k: number): BoardPt {
 export interface BoardPlace { x: number; y: number; s: number; w: number; h: number; L: BoardLayout }
 export const BOARD_INSET = 8; // world px between the island's land edge and the board
 
-/**
- * The landscape mainboard laid on the Datacenter island: fitted into its land (keeping its shape,
- * centred), one expansion header per country in world order.
- */
-export function boardPlace(land: BoardRect, nHeaders: number): BoardPlace {
-  const L = boardLayout(false, nHeaders);
+export type Side = 'left' | 'right' | 'top' | 'bottom';
+export interface OpticalPort extends BoardPt {
+  side: Side;
+  normal: BoardPt;
+  pitch: number;
+}
+const normals = {
+  left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 },
+};
+
+/** Intersect each country bearing with the PCB, then fan out in angular order.
+ * Keep indices in world order so hit testing and live data never need a spatial sort. */
+export function opticalPorts(w: number, h: number, bearings: BoardPt[]): OpticalPort[] {
+  const groups: Record<Side, { index: number; slope: number }[]> = { left: [], right: [], top: [], bottom: [] };
+  bearings.forEach(({ x, y }, index) => {
+    const vertical = Math.abs(x) * h >= Math.abs(y) * w;
+    const side = vertical ? (x < 0 ? 'left' : 'right') : (y < 0 ? 'top' : 'bottom');
+    groups[side].push({ index, slope: vertical ? y / (Math.abs(x) || 1) : x / Math.abs(y) });
+  });
+  const ports: OpticalPort[] = [];
+  for (const side of Object.keys(groups) as Side[]) {
+    const normal = normals[side], group = groups[side];
+    if (!group.length) continue;
+    const span = normal.x ? h : w;
+    const pitch = (span - 64) / group.length;
+    group.sort((a, b) => a.slope - b.slope || a.index - b.index).forEach(({ index }, j) => {
+      const offset = Math.round(32 + pitch * (j + 0.5));
+      ports[index] = { side, normal, pitch, x: normal.x ? (normal.x < 0 ? 0 : w) : offset, y: normal.y ? (normal.y < 0 ? 0 : h) : offset };
+    });
+  }
+  return ports;
+}
+
+/** Include the strain relief outside the PCB in the clickable area. */
+export function portHit({ x, y, normal: n, pitch }: OpticalPort): BoardRect {
+  const span = Math.min(70, pitch - 2);
+  return n.x ? { x: x - (n.x < 0 ? 76 : 20), y: y - span / 2, w: 96, h: span }
+    : { x: x - span / 2, y: y - (n.y < 0 ? 76 : 20), w: span, h: 96 };
+}
+
+/** Fixed landscape PCB. The separate full-screen view has a country status list. */
+export function boardPlace(land: BoardRect, bearings: BoardPt[]): BoardPlace {
+  const L = boardLayout(false, 0);
+  L.BH = 688;
+  L.ports = opticalPorts(L.BW, L.BH, bearings);
+  L.headers = L.ports.map(portHit);
+  if (L.ports.some(p => p.side === 'top')) L.full.y = 23;
   const aw = Math.max(1, land.w - 2 * BOARD_INSET), ah = Math.max(1, land.h - 2 * BOARD_INSET);
   const s = Math.min(aw / L.BW, ah / L.BH);
   const w = L.BW * s, h = L.BH * s;
@@ -141,9 +180,8 @@ export function boardPlace(land: BoardRect, nHeaders: number): BoardPlace {
 /** Board units → world px. */
 export const boardToWorld = (p: BoardPlace, r: BoardRect): BoardRect => ({ x: p.x + r.x * p.s, y: p.y + r.y * p.s, w: r.w * p.s, h: r.h * p.s });
 
-/** Where country i's ley-line plugs in: the middle of the top edge of its expansion header (world px). */
+/** Centre of the cage on the board edge, in world px. */
 export function headerPort(p: BoardPlace, i: number): BoardPt {
-  const h = p.L.headers[i];
-  if (!h) return { x: p.x + p.w / 2, y: p.y + p.h / 2 };
-  return { x: p.x + (h.x + h.w / 2) * p.s, y: p.y + h.y * p.s };
+  const port = p.L.ports[i];
+  return { x: p.x + port.x * p.s, y: p.y + port.y * p.s };
 }

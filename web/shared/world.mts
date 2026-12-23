@@ -2,11 +2,11 @@
 // them. Pure ES module (browser + Node tests): no DOM, no Node imports.
 import { runsFor, splitRuns } from './runs.mjs';
 import { PHASE_COLORS } from './groups.mjs';
-import { cityQuarters, citySignature, buildCity } from './city.mjs';
+import { cityQuarters, citySignature, buildCity, findPath, pathClear } from './city.mjs';
 import { sessionRepos, REPOS_MAX } from './state.mjs';
 import { boardPlace, headerPort } from './board.mjs';
-import type { BoardPlace } from './board.mjs';
-import type { City, Point, Quarter, Rect } from './city.mjs';
+import type { BoardPlace, Side } from './board.mjs';
+import type { City, Grid, Point, Quarter, Rect } from './city.mjs';
 import type { LabState, RepoRow, Session } from './types.mjs';
 
 // ------------------------------------------------------------------ model types
@@ -30,11 +30,11 @@ export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id
 /**
  * The one shared Datacenter: its own island in the sea at the exact centre of the world, the
  * countries packed around it (radialPack). `land` = where its coast may reach (world px),
- * `core` = the spire every country's ley-line ends at.
+ * `core` = the centre of the board.
  */
 export interface DcSite { x: number; y: number; w: number; h: number; land: Rect; core: Point }
-/** A country's ley-line to the Datacenter (dcLinks): uplink mast → lifted arc → that country's expansion header on the mainboard. */
-export interface DcLink { sid: string; from: Point; ctrl: Point; to: Point; angle: number; header: number }
+/** One route shared by the jacket, moving signals and minimap, from island to cage. */
+export interface DcLink { sid: string; from: Point; to: Point; pts: Point[]; side: Side; header: number }
 /** A country placed on the world map (buildWorld). */
 export type WorldCountry<C = Country, K extends CityShape = City> = C & { city: K; x: number; y: number; w: number; h: number; harbour: Point };
 /** buildWorld() result. */
@@ -240,29 +240,148 @@ export function radialPack(hub: { w: number; h: number }, sizes: { w: number; h:
 /** Where the Datacenter went in the old shelf-packing order of n countries (kept for callers): the middle. */
 export const dcSlot = (n: number): number => Math.ceil(n / 2);
 
-/** The mainboard on the Datacenter island (world px), one expansion header per country; null in an empty world. */
-export function dcBoard(world: { dc: DcSite | null; countries: unknown[] }): BoardPlace | null {
-  return world.dc ? boardPlace(world.dc.land, world.countries.length) : null;
+type LinkCountry = { sid: string; x: number; y: number; harbour?: Point; city: CityShape };
+type LinkWorld = { dc: DcSite | null; countries: LinkCountry[] };
+
+/** Use parcel centres, independent of the current activity, mast or chip placement. */
+export function dcBoard(world: LinkWorld): BoardPlace | null {
+  const dc = world.dc;
+  return dc && boardPlace(dc.land, world.countries.map(c => ({
+    x: c.x + c.city.w / 2 - dc.core.x, y: c.y + c.city.h / 2 - dc.core.y,
+  })));
 }
 
-/**
- * Every country's ley-line to the Datacenter: from the top of its uplink mast (the harbour when the
- * city has no uplink) in a lifted arc down onto that country's expansion header on the mainboard
- * that lies on the island (header i = country i, world order). Pure: the browser draws it, tests check it.
- */
-export function dcLinks(world: { dc: DcSite | null; countries: { sid: string; x: number; y: number; harbour?: Point; city: CityShape }[] }): DcLink[] {
-  const dc = world.dc;
-  const board = dcBoard(world);
-  if (!dc || !board) return [];
-  return world.countries.map((c, i) => {
-    const up = c.city.landmarks && c.city.landmarks.find((m) => m.id === 'uplink');
-    const from = up ? { x: c.x + up.base.x, y: c.y + up.base.y - (up.h || 40) + 4 } : (c.harbour || { x: c.x + c.city.w / 2, y: c.y + c.city.h });
-    const angle = Math.atan2(from.y - dc.core.y, from.x - dc.core.x);
-    const to = headerPort(board, i);
-    const dist = Math.hypot(to.x - from.x, to.y - from.y);
-    const ctrl = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - Math.min(260, 40 + dist * 0.22) };
-    return { sid: c.sid, from, ctrl, to, angle, header: i };
+export interface Outlet { from: Point; exit: Point }
+function cityOutlet(c: LinkCountry, to: Point): Outlet {
+  const up = c.city.landmarks?.find(m => m.id === 'uplink');
+  const from = up ? { x: c.x + up.base.x, y: c.y + up.base.y - (up.h || 40) + 4 }
+    : c.harbour || { x: c.x + c.city.w / 2, y: c.y + c.city.h };
+  // The mast occupies the south-west corner. Leave through the nearer clear margin.
+  const exit = up && (to.y < from.y || to.x < c.x) ? { x: c.x - 54, y: from.y } : { x: from.x, y: c.y + c.city.h + 54 };
+  return { from, exit };
+}
+
+const mix = (a: Point, b: Point, u: number) => ({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** Round each bend within its free corridor. The two end legs keep a straight section. */
+function fillet(g: Grid, pts: Point[]): Point[] {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const ab = distance(a, b), bc = distance(b, c);
+    let r = Math.min(160, ab * 0.45, bc * 0.45);
+    for (; r >= 4; r /= 2) {
+      const start = mix(b, a, r / ab), end = mix(b, c, r / bc);
+      const arc = Array.from({ length: 11 }, (_, j) => bezierAt(start, b, end, j / 10));
+      if (pathClear(g, start, arc)) { out.push(...arc); break; }
+    }
+    if (r < 4) out.push(b);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Route through the sea once per geometry change. Reserve the normal lead-ins first,
+ * then run short links before long ones so the latter can go around intervening islands. */
+export function dcLinks(world: LinkWorld, board = dcBoard(world),
+  outlet?: (index: number, to: Point) => Outlet | undefined): DcLink[] {
+  if (!board) return [];
+  const lots = world.countries.map(c => ({ x: c.x, y: c.y, w: c.city.w, h: c.city.h }));
+  const runs = world.countries.map((c, header) => {
+    const to = headerPort(board, header), { normal, side } = board.L.ports[header];
+    const lead = { x: to.x + normal.x * 94, y: to.y + normal.y * 94 };
+    const { from, exit } = outlet?.(header, to) ?? cityOutlet(c, to);
+    return { sid: c.sid, header, side, from, exit, lead, to };
   });
+  const byLength = (a: typeof runs[number], b: typeof runs[number]) => distance(a.exit, a.lead) - distance(b.exit, b.lead);
+  const order = runs.slice().sort(byLength);
+  const left = Math.min(board.x, ...lots.map(b => b.x)) - SEA;
+  const top = Math.min(board.y, ...lots.map(b => b.y)) - SEA;
+  const width = Math.max(board.x + board.w, ...lots.map(b => b.x + b.w)) + SEA - left;
+  const height = Math.max(board.y + board.h, ...lots.map(b => b.y + b.h)) + SEA - top;
+  const local = (p: Point) => ({ x: p.x - left, y: p.y - top });
+
+  let best: DcLink[] = [];
+  // A crowded channel can require a finer grid and narrower separation.
+  for (const cell of [12, 9, 7, 6]) {
+    const cols = Math.ceil(width / cell), rows = Math.ceil(height / cell);
+    const walk = new Uint8Array(cols * rows), cost = new Uint8Array(walk.length);
+    const g: Grid = { cell, cols, rows, walk, cost };
+    const mark = (p: Point, q: Point, pad: number, cells: Uint8Array, value: number) => {
+      const x = Math.floor((Math.min(p.x, q.x) - pad) / cell), x1 = Math.floor((Math.max(p.x, q.x) + pad) / cell);
+      const y = Math.floor((Math.min(p.y, q.y) - pad) / cell), y1 = Math.floor((Math.max(p.y, q.y) + pad) / cell);
+      for (let j = Math.max(0, y); j <= Math.min(rows - 1, y1); j++) {
+        cells.fill(value, j * cols + Math.max(0, x), j * cols + Math.min(cols, x1 + 1));
+      }
+    };
+    // The soft margin leaves a lane for later cables between a route and the shore.
+    const block = (p: Point, q: Point, pad: number) => {
+      mark(p, q, pad + 3 * cell, cost, 3);
+      mark(p, q, pad, walk, 0);
+    };
+    const reserve = (pts: Point[], pad: number) => {
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], n = Math.ceil(distance(a, b) / cell);
+        for (let j = 0; j <= n; j++) {
+          const p = mix(a, b, j / (n || 1));
+          block(p, p, pad);
+        }
+      }
+    };
+    // When a wire closes a channel, give the stranded endpoint first choice on the next pass.
+    if (cell === 6) order.sort(byLength).reverse();
+    const obstacles = [board, ...lots].map(b => ({
+      a: local(b), b: local({ x: b.x + b.w, y: b.y + b.h }), pad: b === board ? 47 : 16,
+    }));
+    const prepare = (run: typeof runs[number], routed: Point[][], tight = false) => {
+      walk.fill(1); cost.fill(1);
+      for (const box of obstacles) block(box.a, box.b, tight ? Math.max(box.pad - 10, 8) : box.pad);
+      for (const other of runs) if (other !== run) {
+        const pad = tight ? cell : 1.7 * cell;
+        reserve([local(other.from), local(other.exit)], pad);
+        reserve([local(other.lead), local(other.to)], pad);
+      }
+      for (const prev of routed) reserve(prev, tight ? cell : 1.25 * cell);
+    };
+    const promoted = new Set<number>();
+    while (true) {
+      const links: DcLink[] = [];
+      let retry = false;
+      const routed: Point[][] = [];
+      for (const run of order) {
+        const { sid, header, side, from, exit, lead, to } = run;
+        prepare(run, routed);
+        const start = local(lead), end = local(exit);
+        let path = findPath(g, start, end);
+        if (!pathClear(g, start, path)) {
+          if (!promoted.has(header)) {
+            retry = true;
+            promoted.add(header);
+            order.splice(order.indexOf(run), 1);
+            order.unshift(run);
+            break;
+          }
+          if (cell !== 6) break;
+          // In the tightest passages reclaim the spare margin, keeping the cable
+          // centre lines and all other sockets blocked.
+          prepare(run, routed, true);
+          path = findPath(g, start, end);
+          if (!pathClear(g, start, path)) continue;
+        }
+        const curve = fillet(g, [local(to), start, ...path, local(from)]).reverse();
+        routed.push(curve);
+        const pts = curve.map(p => ({ x: p.x + left, y: p.y + top }));
+        pts[0] = from; pts[pts.length - 1] = to;
+        links[header] = { sid, header, side, from, to, pts };
+      }
+      if (routed.length === runs.length) return links;
+      // Never draw a straight fallback through occupied space for an unreachable outlet.
+      if (routed.length > best.length) best = links.filter(Boolean);
+      if (!retry) break;
+    }
+  }
+  return best;
 }
 
 /** Point at t (0..1) on a quadratic bezier a → ctrl → b. */

@@ -806,8 +806,12 @@ test('world: the Datacenter island IS the mainboard — drawn in the world, leve
   // the full-view plate asks the app for the full-screen board
   tap(at(board.L.full));
   assert.deepEqual(h.acts, ['fullboard']);
-  // a country header flies to that country
-  tap(at(board.L.headers[1]));
+  // The coloured boot outside the board has the same tooltip and action as its cage.
+  const port = board.L.ports[1];
+  const boot = at({ x: port.x + port.normal.x * 61, y: port.y + port.normal.y * 61, w: 0, h: 0 });
+  h.view.fire('pointermove', { type: 'pointermove', pointerId: 1, pointerType: 'mouse', clientX: boot.x, clientY: boot.y });
+  assert.match(h.tips.at(-1).text, /Brimstone/);
+  tap(boot);
   assert.equal(h.city.debug.flySid, h.city.debug.world.countries[1].sid, 'header → fly to its country');
   assert.equal(h.city.debug.dcFly, false);
 });
@@ -1018,4 +1022,15 @@ test('detailed Datacenter: RAM rows per category, swap devices (zram packing), r
   }
   assert.match(boardPartTip('ram', d), /Shared · tmpfs 3\.4G .*running 3600 of 5200 MT\/s/);
   assert.match(boardPartTip('net', d), /wlp11s0 ▲ 1\.6K\/s ▼ 4\.6K\/s/);
+});
+
+test('optical link LED sleeps, holds idle, blinks at work and holds under reduced motion', async () => {
+  const { portLight } = await import('../public/btop.js');
+  const sequence = (sleeping, working, reduced = false) =>
+    new Set([0, 0.1, 0.3, 0.62, 1].map(t => portLight({ sleeping, working }, t, reduced)));
+  assert.equal(sequence(true, 2).size, 1);
+  assert.equal(sequence(false, 0).size, 1);
+  assert.notDeepEqual(sequence(true, 0), sequence(false, 0));
+  assert.equal(sequence(false, 2).size, 2);
+  assert.equal(sequence(false, 2, true).size, 1);
 });

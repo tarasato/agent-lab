@@ -5,7 +5,7 @@ import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } f
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { mountSounds } from './sounds.js';
 import { I18N } from './i18n.js';
-import { createHistory, pushSample, drawBtop } from './btop.js';
+import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
 import * as A from './art.js';
 import * as CA from './city-art.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
@@ -101,7 +101,8 @@ function boardHitAt(e) {
 const boardKey = (h) => (h ? `board:${h.id}:${h.sid || ''}` : null);
 /** A tap on the mainboard: the PCH (or the lists) shows / hides the lists, a country header flies there. */
 function boardAct(key) {
-    const [, id, sid] = key.split(':');
+    const [, id, ...rest] = key.split(':');
+    const sid = rest.join(':');
     if (id === 'gpu')
         btopNvtop = !btopNvtop;
     else if (id === 'nvclose')
@@ -176,12 +177,15 @@ view.addEventListener('pointermove', (e) => {
     }
     if (!btopOn || e.pointerType !== 'mouse')
         return;
-    const act = world.compassAtEvent(e) || '';
-    view.style.cursor = act || boardHitAt(e) ? 'pointer' : '';
-    if (act !== btopHover) {
-        btopHover = act;
+    const act = world.compassAtEvent(e), hit = boardHitAt(e);
+    view.style.cursor = act || hit ? 'pointer' : '';
+    const key = act || (hit?.id === 'header' ? boardKey(hit) : '') || '';
+    if (key !== btopHover) {
+        btopHover = key;
         if (act)
             showTip(compassTip(act), e.clientX, e.clientY);
+        else if (hit?.id === 'header')
+            showTip(boardPartTip('header', sysHist.last, boardList.find(k => k.sid === hit.sid)), e.clientX, e.clientY);
         else
             hideTip();
     }
@@ -424,6 +428,7 @@ function frame(ts) {
     requestAnimationFrame(frame);
 }
 // The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let btopKey = '', btopAt = -1e9;
 let btopLists = (() => { try {
     const v = localStorage.getItem('agentlab.btopLists');
@@ -433,7 +438,7 @@ catch {
     return null;
 } })();
 let boardHits = [], boardLists = false, btopNvtop = false;
-/** Every country as the mainboard shows it (one expansion header each), in world order. */
+/** Every country as the mainboard shows it (one status entry each), in world order. */
 function boardCountries() {
     const nowMs = now();
     return worldCountries(state, nowMs).map((c) => {
@@ -468,7 +473,7 @@ function drawBtopView() {
     const title = vctx.measureText(T.city.dc.title).width <= room ? T.city.dc.title : T.city.dc.name;
     if (vctx.measureText(title).width <= room)
         vctx.fillText(title, tx, top / 2);
-    const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll, nvtop: btopNvtop, nvtopLabel: T.city.dc.nvtop });
+    const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, reduced: reducedMotion.matches, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll, nvtop: btopNvtop, nvtopLabel: T.city.dc.nvtop });
     boardHits = res.hits;
     boardLists = res.lists;
     boardMaxScroll = res.maxScroll;
@@ -545,6 +550,10 @@ function rackInfo() {
 function setBtop(on) {
     btopOn = on;
     btopKey = '';
+    if (btopHover) {
+        btopHover = '';
+        hideTip();
+    }
     const x = $('btop-close');
     x.hidden = !on;
     x.setAttribute('aria-label', T.city.dc.close);
