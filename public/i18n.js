@@ -16,7 +16,7 @@ export const I18N = {
         sound: {
             pack: 'Sound pack', original: 'Original sounds', packError: 'The pack sound could not load. Playing the original.', quota: 'Usage limit reached', session: 'New session',
             title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
-            sub: 'Sub-agent done', failed: 'Work failed', volume: 'Volume', play: 'Play',
+            sub: 'Sub-agent done', spawn: 'Sub-agent created', failed: 'Work failed', volume: 'Volume', play: 'Play',
             blocked: 'Sound is blocked. Tap Play to enable it.', error: 'Could not play this sound. Try again.',
         },
         head: 'Head agent', researcher: 'Sub-agent',
@@ -128,7 +128,7 @@ export const I18N = {
         sound: {
             pack: 'ชุดเสียง', original: 'เสียงดั้งเดิม', packError: 'โหลดเสียงในชุดไม่ได้ เล่นเสียงดั้งเดิมแทน', quota: 'ใช้โควตาครบแล้ว', session: 'เริ่มเซสชันใหม่',
             title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
-            sub: 'งานย่อยเสร็จแล้ว', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
+            sub: 'งานย่อยเสร็จแล้ว', spawn: 'สร้าง Sub-agent เพิ่ม', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
             blocked: 'เบราว์เซอร์บล็อกเสียงอยู่ แตะลองฟังเพื่อเปิดเสียง', error: 'เล่นเสียงนี้ไม่ได้ โปรดลองอีกครั้ง',
         },
         runs: {

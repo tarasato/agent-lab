@@ -153,6 +153,22 @@ test('sub-agent completion and failed delegations use separate switches', () => 
   assert.equal(send('tool_end', { tool: 'Read', ok: false }), null);
 });
 
+test('a new sub-agent sounds once, never for a duplicate, replay or silent start', () => {
+  const send = stream();
+  assert.equal(send('agent_start', { aid: 'kid' }), 'spawn');
+  assert.equal(send('agent_start', { aid: 'kid' }), null);
+  assert.equal(send('agent_start', { aid: 'other', silent: true }), null);
+  assert.equal(send('agent_start', { aid: 'old', ts: 99 }), null);
+});
+
+test('a more important alert breaks the quiet period', async () => {
+  const heard = [];
+  const queue = soundQueue(k => heard.push(k));
+  const flush = () => new Promise(resolve => setTimeout(resolve, 220));
+  for (const k of ['spawn', 'spawn', 'failed', 'spawn']) { queue.push(k); await flush(); }
+  assert.deepEqual(heard, ['spawn', 'failed']);
+});
+
 test('Codex exec and interactive turns carry success or abort through sanitization', () => {
   for (const type of ['session_end', 'stop']) for (const ok of [true, false]) {
     const send = stream();
@@ -205,9 +221,9 @@ test('the main agent is heard over a sub-agent that finishes with it', async () 
   assert.deepEqual(heard, ['main']);
 });
 
-test('batch priority is failed > quota > main > sub > session in either arrival order', async () => {
+test('batch priority is failed > quota > main > sub > session > spawn in either arrival order', async () => {
   const heard = [];
-  const order = ['failed', 'quota', 'main', 'sub', 'session'];
+  const order = ['failed', 'quota', 'main', 'sub', 'session', 'spawn'];
   for (let i = 0; i < order.length; ++i) {
     const q = soundQueue(kind => heard.push(kind));
     for (const kind of [...order.slice(i).reverse(), ...order.slice(i)]) q.push(kind);
@@ -232,7 +248,7 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    pack: 'local', quota: true, session: true });
+    pack: 'local', quota: true, session: true, spawn: true });
   stored.getItem = () => JSON.stringify({ pack: 'original', quota: false, session: 'no' });
   assert.deepEqual(readSettings(), { ...defaults, pack: 'original', quota: false });
 });
