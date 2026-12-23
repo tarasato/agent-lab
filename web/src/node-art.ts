@@ -333,24 +333,24 @@ export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.islan
 }
 
 export interface FibreMessage { u: number; inbound: boolean }
-export function fibre(g: Ctx2D, path: FibrePath, color: string, t: number, pixel: number, working: number, messages: FibreMessage[], still: boolean) {
-  const on = working > 0 || messages.length > 0;
-  const unit = Math.max(1.5, Math.min(2.4, pixel));
+export function fibre(g: Ctx2D, path: FibrePath, color: string, t: number, pixel: number, working: number, messages: FibreMessage[], still: boolean, sleeping = false) {
+  const unit = Math.max(1.25, Math.min(2, pixel));
   const { pts, length, at, connector } = path;
-  const chip = pts[0], header = pts[pts.length - 1], core = on ? color : '#526579';
+  const chip = pts[0], core = sleeping ? '#526579' : color;
   g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
   g.beginPath(); g.moveTo(chip.x, chip.y);
   for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
   for (const [w, c] of [[10, '#051025'], [7, '#587792'], [5, '#0b1b33'], [2.5, core]] as const) {
     g.strokeStyle = c; g.lineWidth = w * unit; g.stroke();
   }
-  // A metal socket straddles the chip rim, perpendicular to the last leg.
-  g.save(); g.translate(chip.x, chip.y);
-  g.rotate(Math.atan2(pts[1].y - chip.y, pts[1].x - chip.x));
-  bevel(g, -9, -17, 24, 34, ink, 4); bevel(g, -6, -14, 18, 28, '#b0c8da', 3);
-  fill(g, -3, -10, 18, 20, ink); fill(g, 0, -5, 16, 10, core);
-  g.restore();
-  fill(g, header.x - 5 * unit, header.y - 3 * unit, 10 * unit, 6 * unit, core);
+  if (connector) {
+    // A metal socket straddles the chip rim, perpendicular to the last leg.
+    g.save(); g.translate(chip.x, chip.y);
+    g.rotate(Math.atan2(pts[1].y - chip.y, pts[1].x - chip.x));
+    bevel(g, -9, -17, 24, 34, ink, 4); bevel(g, -6, -14, 18, 28, '#b0c8da', 3);
+    fill(g, -3, -10, 18, 20, ink); fill(g, 0, -5, 16, 10, core);
+    g.restore();
+  }
   if (still) {
     const arrow = (distance: number, inbound: boolean, tint: string) => {
       const p = at(distance), q = at(distance + (inbound ? -1 : 1));
@@ -360,10 +360,11 @@ export function fibre(g: Ctx2D, path: FibrePath, color: string, t: number, pixel
       line(g, tip, ink, 5); line(g, tip, tint, 2.5);
       g.restore();
     };
-    if (working) { arrow(connector * 0.45, false, white); arrow((connector + length) / 2, false, white); }
+    if (working) { if (connector) arrow(connector * 0.45, false, white); arrow((connector + length) / 2, false, white); }
     for (const inbound of [true, false]) if (messages.some(m => m.inbound === inbound)) {
       const f = inbound ? 0.75 : 0.2;
-      arrow(connector * f, inbound, gold); arrow(connector + (length - connector) * f, inbound, gold);
+      if (connector) arrow(connector * f, inbound, gold);
+      arrow(connector + (length - connector) * f, inbound, gold);
     }
   } else {
     const packet = (u: number, inbound: boolean, tint: string) => {

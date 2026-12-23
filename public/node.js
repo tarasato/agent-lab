@@ -1,7 +1,7 @@
 // Physical sockets are permanent addresses. Fill holes before extending a rack and never
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
 import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
-import { bezierAt, hash } from '/lib/world.mjs';
+import { hash } from '/lib/world.mjs';
 export function islandStyle(sid, policy, override) {
     if (policy !== 'mixed')
         return policy;
@@ -14,7 +14,7 @@ const box = (x, y, w, h) => ({ x: x - w / 2, y: y - h / 2, w, h });
 export const main = box(500, 210, 218, 162);
 export const blocks = stations.map((id, i) => ({ id, ...box(i % 2 ? 856 : 144, 94 + Math.floor(i / 2) * 70, 152, 52) }));
 export const port = box(500, 40, 64, 36);
-/** Use the edge facing the header so the fibre never crosses its own packages. */
+/** Use the edge facing the Datacenter so the fibre never crosses its own packages. */
 export function socket(wc, to) {
     if (to.x < wc.x || to.x > wc.x + wc.w)
         return box(to.x < wc.x ? 34 : 966, 234, 36, 54);
@@ -42,13 +42,19 @@ export function fibreLane(socket) {
         { x: 34, y: plug.y - 54 }, { x: 34, y: fibreY + 18 }, { x: 52, y: fibreY },
         { x: chip.x - 40, y: fibreY }, { x: chip.x, y: fibreY - 40 }, chip];
 }
-/** One distance scale from chip to header, matching the direction of outgoing
- * messages. Sample the sea arc once per layout, with the plug shared exactly. */
+/** Start the sea route clear of the parcel, perpendicular to the island socket. */
+export function nodeOutlet(wc, socket) {
+    const p = centre(socket), from = { x: wc.x + p.x, y: wc.y + p.y };
+    const exit = socket.h > socket.w
+        ? { x: p.x < 500 ? wc.x - 54 : wc.x + wc.w + 54, y: from.y }
+        : { x: from.x, y: p.y < main.y ? wc.y - 54 : wc.y + wc.h + 54 };
+    return { from, exit };
+}
+/** A common distance scale from chip or mast to optical port. */
 export function fibrePath(socket, link) {
-    const lane = fibreLane(socket), plug = lane[0];
+    const lane = socket ? fibreLane(socket) : [link.from], plug = lane[0];
     const pts = lane.reverse().map(p => ({ x: link.from.x + (p.x - plug.x), y: link.from.y + (p.y - plug.y) }));
-    for (let i = 1; i <= 24; i++)
-        pts.push(bezierAt(link.from, link.ctrl, link.to, i / 24));
+    pts.push(...link.pts.slice(1));
     const cum = [0];
     for (let i = 1; i < pts.length; i++)
         cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));

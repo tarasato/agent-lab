@@ -10,7 +10,7 @@ import type { Agent, AssetVersions, Hello, LabEvent, LabState, LinkEnd, Snapshot
 import type { LinkWho, BoardHit, BoardCountry } from './btop.js';
 import type { ThoughtUpdate } from './thoughts.js';
 import type { CityView } from '/lib/live.mjs';
-import { createHistory, pushSample, drawBtop } from './btop.js';
+import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
 import * as A from './art.js';
 import * as CA from './city-art.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
@@ -96,7 +96,8 @@ function boardHitAt(e: { clientX: number; clientY: number }): BoardHit | null {
 const boardKey = (h: BoardHit | null) => (h ? `board:${h.id}:${h.sid || ''}` : null);
 /** A tap on the mainboard: the PCH (or the lists) shows / hides the lists, a country header flies there. */
 function boardAct(key: string) {
-  const [, id, sid] = key.split(':');
+  const [, id, ...rest] = key.split(':');
+  const sid = rest.join(':');
   if (id === 'gpu') btopNvtop = !btopNvtop;
   else if (id === 'nvclose') btopNvtop = false;
   else if (id === 'nvtop') { /* taps inside the nvtop panel do nothing */ }
@@ -139,9 +140,15 @@ view.addEventListener('pointermove', (e) => {
     boardScroll = Math.max(0, Math.min(boardMaxScroll, boardDrag.s0 - (e.clientY - boardDrag.y) * k)); btopKey = '';
   }
   if (!btopOn || e.pointerType !== 'mouse') return;
-  const act = world.compassAtEvent(e) || '';
-  view.style.cursor = act || boardHitAt(e) ? 'pointer' : '';
-  if (act !== btopHover) { btopHover = act; if (act) showTip(compassTip(act), e.clientX, e.clientY); else hideTip(); }
+  const act = world.compassAtEvent(e), hit = boardHitAt(e);
+  view.style.cursor = act || hit ? 'pointer' : '';
+  const key = act || (hit?.id === 'header' ? boardKey(hit) : '') || '';
+  if (key !== btopHover) {
+    btopHover = key;
+    if (act) showTip(compassTip(act), e.clientX, e.clientY);
+    else if (hit?.id === 'header') showTip(boardPartTip('header', sysHist.last, boardList.find(k => k.sid === hit.sid)), e.clientX, e.clientY);
+    else hideTip();
+  }
 });
 view.addEventListener('pointerleave', () => { if (btopOn && btopHover) { btopHover = ''; hideTip(); } });
 
@@ -322,10 +329,11 @@ function frame(ts: number) {
 }
 
 // The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let btopKey = '', btopAt = -1e9;
 let btopLists: boolean | null = (() => { try { const v = localStorage.getItem('agentlab.btopLists'); return v === null ? null : v === '1'; } catch { return null; } })();
 let boardHits: BoardHit[] = [], boardLists = false, btopNvtop = false;
-/** Every country as the mainboard shows it (one expansion header each), in world order. */
+/** Every country as the mainboard shows it (one status entry each), in world order. */
 function boardCountries(): BoardCountry[] {
   const nowMs = now();
   return worldCountries(state, nowMs).map((c) => {
@@ -351,7 +359,7 @@ function drawBtopView() {
   const tx = world.compassRight() + 12 * dpr, room = view.width - tx - 60 * dpr;
   const title = vctx.measureText(T.city.dc.title).width <= room ? T.city.dc.title : T.city.dc.name;
   if (vctx.measureText(title).width <= room) vctx.fillText(title, tx, top / 2);
-  const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll, nvtop: btopNvtop, nvtopLabel: T.city.dc.nvtop });
+  const res = drawBtop(vctx, { x: 0, y: top, w: view.width, h: view.height - top }, sysHist, { dpr, linkOf, groups: frameGroups, title: T.city.dc.title, closeW: 52 * dpr, countries: boardList, reduced: reducedMotion.matches, lists: btopLists, listsLabel: T.city.dc.lists.toUpperCase(), listsHint: T.city.dc.listsHide, t: nowP / 1000, scroll: boardScroll, nvtop: btopNvtop, nvtopLabel: T.city.dc.nvtop });
   boardHits = res.hits; boardLists = res.lists; boardMaxScroll = res.maxScroll; boardScroll = Math.min(boardScroll, boardMaxScroll);
   world.drawCompass(); // the way back (and to the guide / panel) without a header
 }
@@ -408,6 +416,7 @@ function rackInfo() {
 }
 function setBtop(on: boolean) {
   btopOn = on; btopKey = '';
+  if (btopHover) { btopHover = ''; hideTip(); }
   const x = $('btop-close');
   x.hidden = !on; x.setAttribute('aria-label', T.city.dc.close); x.title = T.city.dc.close;
   if (on) sounds.close();

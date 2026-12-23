@@ -1088,44 +1088,6 @@ export function drawDcPlinth(b: Rect, t: number, cpu: number) {
 }
 
 /**
- * A country's ley-line to the Datacenter (world px): a faint arc in the country colour with pulses
- * running up it, one per agent working there (none while idle, the line dims while asleep), faster
- * with this machine's CPU; a white pulse runs back down while the network receives.
- */
-export function drawLeyLink(l: { from: Point; ctrl: Point; to: Point }, t: number, info: { color: Color; working: number; sleeping: boolean; cpu: number; down: number; phase: number; unit?: number }) {
-  const u0 = Math.max(1, info.unit || 1); // world px per screen px when zoomed out: the line stays visible
-  const at = (k: number) => { const u = 1 - k; return { x: u * u * l.from.x + 2 * u * k * l.ctrl.x + k * k * l.to.x, y: u * u * l.from.y + 2 * u * k * l.ctrl.y + k * k * l.to.y }; };
-  // a soft glow under a dashed core: the ley-line
-  ctx.strokeStyle = info.color;
-  ctx.globalAlpha = info.sleeping ? 0.08 : 0.18; ctx.lineWidth = 5 * u0;
-  ctx.beginPath(); ctx.moveTo(l.from.x, l.from.y); ctx.quadraticCurveTo(l.ctrl.x, l.ctrl.y, l.to.x, l.to.y); ctx.stroke();
-  ctx.globalAlpha = info.sleeping ? 0.3 : 0.75; ctx.lineWidth = 1.5 * u0;
-  ctx.setLineDash([6 * u0, 4 * u0]); ctx.lineDashOffset = info.sleeping ? 0 : -t * 12 * u0;
-  ctx.beginPath(); ctx.moveTo(l.from.x, l.from.y); ctx.quadraticCurveTo(l.ctrl.x, l.ctrl.y, l.to.x, l.to.y); ctx.stroke();
-  ctx.setLineDash([]); ctx.lineDashOffset = 0;
-  ctx.globalAlpha = 1;
-  if (info.sleeping) return;
-  const n = Math.min(6, info.working);
-  const speed = 0.12 + 0.35 * Math.max(0, Math.min(1, info.cpu / 100));
-  for (let i = 0; i < n; i++) {
-    const k = (t * speed + i / Math.max(1, n) + info.phase) % 1;
-    for (let tr = 3; tr >= 0; tr--) { // a short comet: fading tail, white head
-      const p = at(Math.max(0, k - tr * 0.012));
-      const sz = (3.5 - tr * 0.7) * u0;
-      ctx.globalAlpha = 1 - tr * 0.22;
-      r(p.x - sz / 2, p.y - sz / 2, sz, sz, tr ? info.color : '#ffffff');
-    }
-    ctx.globalAlpha = 1;
-    const p = at(k); glow(p.x, p.y, 7 * u0, info.color, 0.45);
-  }
-  if (info.down > 0.05) {
-    const k = 1 - ((t * (0.15 + 0.3 * info.down) + info.phase * 1.7) % 1);
-    const p = at(k), sz = 2.5 * u0;
-    ctx.globalAlpha = 0.5 + 0.5 * info.down; r(p.x - sz / 2, p.y - sz / 2, sz, sz, '#9fe8ff'); ctx.globalAlpha = 1;
-  }
-}
-
-/**
  * Animated parts of an amenity, from real activity only: the market's lanterns = agents working
  * in the country, the temple's candles = agents idle (resting between turns), the power plant's
  * reactor glow = this machine's CPU. info.sleeping dims them all.

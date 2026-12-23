@@ -325,11 +325,11 @@ test('datacenter: one shared island, packed with the countries (1..12), never ov
       else if (inLot) assert.ok(o === SEA_CELL, `${n}: only sea around the DC island`);
     }
     assert.ok(mine > 50, `${n}: the island has land (${mine} cells)`);
-    // the mainboard lies on the island's land, one expansion header per country
+    // the mainboard lies on the island's land, one optical port per country
     const board = dcBoard(w);
     assert.equal(board.L.headers.length, n, `${n}: a header per country`);
     assert.ok(board.x >= dc.land.x && board.y >= dc.land.y && board.x + board.w <= dc.land.x + dc.land.w + 1e-6 && board.y + board.h <= dc.land.y + dc.land.h + 1e-6, `${n}: the board stays on the land`);
-    // one ley-line per country, from its uplink mast to its own expansion header
+    // one ley-line per country, from its uplink mast to its own optical port
     const links = dcLinks(w);
     assert.equal(links.length, n);
     links.forEach((l, i) => {
@@ -337,10 +337,12 @@ test('datacenter: one shared island, packed with the countries (1..12), never ov
       assert.equal(w.countries[i].sid, l.sid, 'world order');
       const up = c.city.landmarks.find((m) => m.id === 'uplink');
       assert.equal(l.from.x, c.x + up.base.x, 'starts at the uplink mast');
-      const h = board.L.headers[i];
+      const p = board.L.ports[i];
       assert.equal(l.header, i);
-      assert.ok(Math.abs(l.to.x - (board.x + (h.x + h.w / 2) * board.s)) < 1e-6 && Math.abs(l.to.y - (board.y + h.y * board.s)) < 1e-6, 'plugs into its header');
-      assert.ok(l.ctrl.y < Math.min(l.from.y, l.to.y), 'arcs over the sea');
+      assert.equal(l.to.x, board.x + p.x * board.s);
+      assert.equal(l.to.y, board.y + p.y * board.s);
+      assert.deepEqual(l.pts.at(-1), l.to);
+      assert.deepEqual(l.pts[0], l.from);
     });
     assert.equal(new Set(links.map((l) => `${Math.round(l.to.x)},${Math.round(l.to.y)}`)).size, n, `${n}: every country has its own header`);
   }

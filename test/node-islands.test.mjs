@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { applyEvent, createState } from '../lib/state.mjs';
-import { buildWorld, countries } from '../lib/world.mjs';
+import { buildCity } from '../lib/city.mjs';
+import { boardToWorld, opticalPorts, portHit } from '../lib/board.mjs';
+import { buildWorld, countries, dcBoard, dcLinks } from '../lib/world.mjs';
 import { schedule } from '../parity/demo-schedule.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
 import { I18N } from '../public/i18n.js';
@@ -105,6 +107,71 @@ function crosses(a, b, r, pad = 0) {
   return lo <= hi;
 }
 
+test('each edge fans out in bearing order with distinct cage and connector targets', () => {
+  for (const n of [1, 2, 3, 6, 12]) for (const side of ['left', 'right', 'top', 'bottom']) {
+    const vertical = side === 'left' || side === 'right';
+    const d = side === 'left' || side === 'top' ? -1000 : 1000;
+    const offsets = Array.from({ length: n }, (_, i) => (n - 1 - 2 * i) * 40);
+    const ports = opticalPorts(1200, 688, offsets.map(t => vertical ? { x: d, y: t } : { x: t, y: d }));
+    const axis = vertical ? 'y' : 'x';
+    ports.forEach((p, i) => {
+      assert.equal(p.side, side);
+      assert.equal(vertical ? p.x : p.y, d < 0 ? 0 : vertical ? 1200 : 688);
+      if (i) assert.ok(Math.abs(ports[i - 1][axis] - p[axis] - p.pitch) < 1);
+      const hit = portHit(p);
+      for (const depth of [-15, 0, 68]) {
+        const q = { x: p.x + p.normal.x * depth, y: p.y + p.normal.y * depth };
+        assert.ok(crosses(q, q, hit));
+      }
+      assert.ok(ports.slice(0, i).every(other => !overlap(hit, portHit(other))));
+    });
+  }
+});
+
+function intersects(a, b, c, d) {
+  if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x) ||
+      Math.max(a.y, b.y) < Math.min(c.y, d.y) || Math.max(c.y, d.y) < Math.min(a.y, b.y)) return false;
+  const turn = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  return turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0;
+}
+
+test('city, node and mixed fibres clear the PCB, other ports, islands and one another', () => {
+  const seen = new Set();
+  for (const policy of ['city', 'node', 'mixed']) for (const n of [1, 2, 3, 6, 12]) {
+    const list = Array.from({ length: n }, (_, i) => ({ sid: 'country-' + i, key: 'k' + i, quarters: [], repos: [] }));
+    const node = c => N.islandStyle(c.sid, policy) === 'node';
+    const w = buildWorld(list, { build: c => node(c) ? N.parcel(N.newBoard(), c.sid) : buildCity([], { seed: c.key }) });
+    const b = dcBoard(w);
+    const links = dcLinks(w, b, (i, to) => {
+      const c = w.countries[i];
+      if (node(c)) return N.nodeOutlet(c, N.socket(c, to));
+    });
+    assert.equal(links.length, n);
+    w.countries.forEach((c, i) => Object.assign(c, { sleeping: !!(i % 2), working: 20 - i }));
+    assert.deepEqual(dcBoard(w).L.ports, b.L.ports);
+    const prev = [];
+    for (const l of links) {
+      const p = b.L.ports[l.header], a = l.pts.at(-2);
+      const dx = a.x - l.to.x, dy = a.y - l.to.y;
+      assert.ok(Math.abs(dx * p.normal.y - dy * p.normal.x) < 1e-6);
+      assert.ok(dx * p.normal.x + dy * p.normal.y > 45);
+      seen.add(p.side);
+      const other = w.countries.filter(c => c.sid !== l.sid);
+      const sockets = b.L.headers.filter((_, i) => i !== l.header).map(r => boardToWorld(b, r));
+      const segs = l.pts.slice(1).map((q, i) => [l.pts[i], q]);
+      for (const [u, v] of segs) {
+        const msg = policy + '/' + n + '/' + l.sid;
+        assert.ok(!crosses(u, v, b, -0.01), 'board ' + msg);
+        assert.ok(!other.some(r => crosses(u, v, r)), 'island ' + msg);
+        assert.ok(!sockets.some(r => crosses(u, v, r)), 'port ' + msg);
+        assert.ok(!prev.some(([a, b]) => intersects(a, b, u, v)), 'fibre ' + msg);
+      }
+      prev.push(...segs);
+    }
+  }
+  assert.equal(seen.size, 4);
+});
+
 test('all four fibre lanes reach the controller and clear labels, stations, packages and workflow boards at 0..64', () => {
   for (const workflows of [false, true]) {
     const state = createState(), b = N.newBoard();
@@ -141,7 +208,7 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
           assert.ok(!crosses(a, p, N.main, -0.01));
           assert.ok(!obstacles.some(r => crosses(a, p, r, 12)), JSON.stringify({ n, workflows, a, p }));
         }
-        const path = N.fibrePath(socket, { from, ctrl: { x: to.x, y: from.y }, to });
+        const path = N.fibrePath(socket, { from, pts: [from, to], to });
         assert.deepEqual(path.at(0), chip);
         assert.deepEqual(path.at(path.connector), from);
         assert.deepEqual(path.at(path.length), to);
@@ -159,7 +226,7 @@ test('idle boards and fibres are still, reduced motion uses fixed directional ar
   event(state, 'main', 'stop');
   N.populate(b, state.sessions.s, ts);
   const link = { from: N.centre(N.port), ctrl: { x: 500, y: -100 }, to: { x: 700, y: -100 } };
-  const path = N.fibrePath(N.port, link);
+  const path = N.fibrePath(N.port, { ...link, pts: [link.from, link.ctrl, link.to] });
   function paint(time, working, still, messages = []) {
     const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); return ctx; } });
     art.drawNode(ctx, b, ts + time, a => a.station, still, false);
