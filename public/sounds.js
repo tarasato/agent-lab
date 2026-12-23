@@ -1,13 +1,66 @@
-const kinds = ['main', 'sub', 'failed'];
-const files = { main: 'main-success', sub: 'success', failed: 'failed' };
+const kinds = ['main', 'sub', 'failed', 'quota', 'session'];
+const originals = { main: 'main-success.mp3', sub: 'success.mp3', failed: 'failed.mp3' };
+const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1 };
 const storageKey = 'agentlab.sounds';
+const local = '/sounds/local/';
+function record(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+// Both static servers use the URL path literally. Keep names to URL-safe basenames.
+export function validatePack(value) {
+    if (!record(value) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 80
+        || !record(value.sounds) || !Object.keys(value.sounds).length)
+        return null;
+    const sounds = {};
+    let count = 0;
+    for (const [kind, groups] of Object.entries(value.sounds)) {
+        if (!kinds.includes(kind) || !Array.isArray(groups) || !groups.length || groups.length > 64)
+            return null;
+        const phrases = [];
+        for (const group of groups) {
+            if (!record(group) || typeof group.phrase !== 'string' || !group.phrase.trim() || group.phrase.length > 200
+                || !Array.isArray(group.files) || !group.files.length || group.files.length > 32)
+                return null;
+            count += group.files.length;
+            if (count > 256 || !group.files.every(f => typeof f === 'string' && f.length <= 128
+                && !f.includes('..') && /^[a-z0-9_~-][a-z0-9_.~-]*\.(wav|mp3|ogg)$/i.test(f)))
+                return null;
+            phrases.push({ phrase: group.phrase, files: group.files });
+        }
+        sounds[kind] = phrases;
+    }
+    return { name: value.name.trim(), sounds };
+}
+/** Give each eligible phrase equal weight, regardless of how many takes it has. */
+export function pickTake(phrases, previous, random = Math.random) {
+    const choose = (items) => items[Math.floor(random() * items.length)];
+    const eligible = phrases.filter(p => p.files.some(f => f !== previous));
+    if (!eligible.length)
+        return phrases[0].files[0];
+    return choose(choose(eligible).files.filter(f => f !== previous));
+}
+export async function loadSound(kind, take, load) {
+    if (take) {
+        try {
+            return await load(local + take);
+        }
+        catch (error) {
+            if (!originals[kind])
+                throw error;
+        }
+    }
+    if (originals[kind])
+        return load('/sounds/' + originals[kind]);
+}
 export function readSettings() {
-    const prefs = { muted: false, main: true, sub: true, failed: true, volume: 65 };
+    const prefs = { muted: false, main: true, sub: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
     try {
         const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
         for (const k of ['muted', ...kinds])
             if (typeof saved[k] === 'boolean')
                 prefs[k] = saved[k];
+        if (saved.pack === 'original')
+            prefs.pack = saved.pack;
         if (Number.isFinite(saved.volume))
             prefs.volume = Math.max(0, Math.min(100, saved.volume));
     }
@@ -33,7 +86,64 @@ export function soundFor(ev, session, since) {
         return 'failed';
     return main ? 'main' : 'sub';
 }
-/** Collect simultaneous finishes for a short interval. A failure wins the batch, then the main agent. */
+/** Track live edges even while muted, before audio unlock or while the manifest is loading. */
+export function soundEvents() {
+    let since = Infinity;
+    const started = new Set();
+    const windows = new Map();
+    function observe(sl, now) {
+        let crossed = false;
+        for (const limit of ['five', 'seven']) {
+            const sample = sl[limit];
+            if (!sample || !Number.isFinite(sample.pct))
+                continue;
+            const resets = sample.resets ?? 0;
+            const previous = windows.get(limit);
+            if ((resets && resets * 1000 <= now) || (previous && resets < previous.resets))
+                continue;
+            const full = sample.pct >= 100;
+            // A first sample (even 100%) establishes a baseline. Never rearm on a
+            // lower reading from another session in the same window.
+            if (previous?.resets === resets) {
+                if (previous.full)
+                    continue;
+                if (full)
+                    crossed = true;
+            }
+            windows.set(limit, { resets, full });
+        }
+        return crossed;
+    }
+    return {
+        reset(serverNow, sessions = {}) {
+            since = serverNow;
+            // Keep already-reached windows across reconnects, but require a fresh baseline.
+            for (const [limit, window] of windows)
+                if (!window.full)
+                    windows.delete(limit);
+            for (const s of Object.values(sessions)) {
+                started.add(s.id);
+                if (s.sl)
+                    observe(s.sl, since);
+            }
+        },
+        event(ev, session) {
+            // SessionStart is normalized to "session". Repo metadata may have
+            // created a shell for this same start immediately before the hook.
+            if (ev.type === 'session') {
+                const known = started.has(ev.sid) || session?.hasActivity || session?.ended;
+                started.add(ev.sid);
+                return !known && !ev.silent && ev.ts > since && ev.aid === 'main'
+                    && (!ev.summary || ev.summary === 'start' || ev.summary === 'startup') ? 'session' : null;
+            }
+            if (ev.type === 'statusline') {
+                return !ev.silent && ev.ts > since && ev.sl && observe(ev.sl, ev.ts) ? 'quota' : null;
+            }
+            return soundFor(ev, session, since);
+        },
+    };
+}
+/** Collect simultaneous alerts for a short interval and play only the highest priority. */
 export function soundQueue(play) {
     let next = null;
     let timer;
@@ -42,7 +152,7 @@ export function soundQueue(play) {
         push(kind) {
             if (performance.now() < readyAt)
                 return;
-            if (!next || kind === 'failed' || (kind === 'main' && next === 'sub'))
+            if (!next || priority[kind] > priority[next])
                 next = kind;
             timer ??= setTimeout(() => {
                 timer = undefined;
@@ -57,6 +167,11 @@ export function soundQueue(play) {
 }
 export function mountSounds(bar, labels) {
     const prefs = readSettings();
+    const events = soundEvents();
+    let pack = null;
+    const last = {};
+    const phrases = (kind) => prefs.pack === 'local' ? pack?.sounds[kind] : undefined;
+    const available = (kind) => !!(originals[kind] || phrases(kind));
     const button = document.createElement('button');
     button.type = 'button';
     button.id = 'sound-button';
@@ -74,6 +189,7 @@ export function mountSounds(bar, labels) {
     panel.innerHTML = `<header><h2 id="sound-heading">${labels.title}</h2>
     <button type="button" aria-label="${labels.close}" class="x-close">✕</button></header>
     <div role="status"></div>
+    <label hidden>${labels.pack}<select><option value="local"></option><option value="original">${labels.original}</option></select></label>
     <label class="mute"><input type="checkbox" role="switch" data-pref="muted">${labels.muted}</label>
     ${kinds.map(k => `<div class="sound-row">
       <label><input type="checkbox" role="switch" data-pref="${k}">${labels[k]}</label>
@@ -82,6 +198,8 @@ export function mountSounds(bar, labels) {
     <label class="volume">${labels.volume}<input type="range" min="0" max="100"><output></output></label>`;
     bar.after(panel);
     const status = panel.querySelector('[role=status]');
+    const select = panel.querySelector('select');
+    const previews = panel.querySelectorAll('[data-play]');
     const volume = panel.querySelector('input[type=range]');
     const output = panel.querySelector('output');
     const toggles = panel.querySelectorAll('[data-pref]');
@@ -90,9 +208,12 @@ export function mountSounds(bar, labels) {
     let source;
     const clips = new Map();
     let generation = 0;
-    let since = Infinity;
     function render() {
-        const muted = prefs.muted || !prefs.volume || !kinds.some(k => prefs[k]);
+        const muted = prefs.muted || !prefs.volume || !kinds.some(k => available(k) && prefs[k]);
+        select.parentElement.hidden = !pack;
+        select.value = prefs.pack;
+        for (const b of previews)
+            b.parentElement.hidden = !available(b.dataset.play);
         button.classList.toggle('muted', muted);
         button.title = muted ? labels.off : labels.title;
         button.setAttribute('aria-label', button.title);
@@ -102,6 +223,23 @@ export function mountSounds(bar, labels) {
         if (gain)
             gain.gain.value = prefs.volume / 100;
     }
+    async function discoverPack() {
+        try {
+            const response = await fetch(local + 'pack.json');
+            if (!response.ok)
+                return;
+            const text = await response.text();
+            if (text.length > 128 * 1024)
+                return;
+            pack = validatePack(JSON.parse(text));
+            if (pack) {
+                select.options[0].textContent = pack.name;
+                render();
+            }
+        }
+        catch { /* optional local pack */ }
+    }
+    void discoverPack();
     // AudioContext construction and resume both happen inside a trusted gesture.
     function unlock() {
         if (context?.state === 'running')
@@ -127,20 +265,40 @@ export function mountSounds(bar, labels) {
         source?.stop();
         source = undefined;
     }
+    function clip(ctx, url) {
+        const cached = clips.get(url);
+        if (cached)
+            return cached;
+        // Keep decoded audio bounded even for packs with many takes.
+        if (clips.size >= 16)
+            clips.delete(clips.keys().next().value);
+        const pending = fetch(url).then(r => {
+            if (!r.ok)
+                throw Error();
+            return r.arrayBuffer();
+        }).then(data => ctx.decodeAudioData(data)).catch(error => {
+            if (clips.get(url) === pending)
+                clips.delete(url);
+            throw error;
+        });
+        clips.set(url, pending);
+        return pending;
+    }
     async function play(kind, preview = false) {
         const ctx = context;
-        if (!ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume)))
+        if (!available(kind) || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume)))
             return;
         stop();
         const request = generation;
-        const url = `/sounds/${files[kind]}.mp3`;
+        const groups = phrases(kind);
+        const take = groups && pickTake(groups, last[kind]);
+        if (take)
+            last[kind] = take;
         try {
             if (preview && ctx.state !== 'running')
                 await ctx.resume();
-            if (!clips.has(url))
-                clips.set(url, fetch(url).then(r => r.arrayBuffer()).then(data => ctx.decodeAudioData(data)));
-            const buffer = await clips.get(url);
-            if (request !== generation || ctx.state !== 'running')
+            const buffer = await loadSound(kind, take, url => clip(ctx, url));
+            if (!buffer || request !== generation || ctx.state !== 'running')
                 return;
             source = ctx.createBufferSource();
             source.buffer = buffer;
@@ -149,8 +307,8 @@ export function mountSounds(bar, labels) {
             render();
         }
         catch {
-            clips.delete(url);
-            status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
+            if (request === generation)
+                status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
         }
     }
     const queue = soundQueue(kind => void play(kind));
@@ -161,6 +319,12 @@ export function mountSounds(bar, labels) {
         catch { /* keep in memory */ }
         render();
     }
+    select.onchange = () => {
+        prefs.pack = select.value;
+        queue.clear();
+        stop();
+        save();
+    };
     for (const toggle of toggles) {
         const k = toggle.dataset.pref;
         toggle.checked = prefs[k];
@@ -172,7 +336,7 @@ export function mountSounds(bar, labels) {
         };
     }
     volume.oninput = () => { prefs.volume = volume.valueAsNumber; save(); };
-    for (const b of panel.querySelectorAll('[data-play]')) {
+    for (const b of previews) {
         b.onclick = () => { queue.clear(); void play(b.dataset.play, true); };
     }
     function close(restore = false) {
@@ -206,12 +370,12 @@ export function mountSounds(bar, labels) {
     render();
     return {
         close,
-        reset(serverNow) { since = serverNow; queue.clear(); stop(); },
+        reset(serverNow, sessions) { events.reset(serverNow, sessions); queue.clear(); stop(); },
         event(ev, session) {
+            const kind = events.event(ev, session);
             if (context?.state !== 'running' || prefs.muted || !prefs.volume)
                 return;
-            const kind = soundFor(ev, session, since);
-            if (kind && prefs[kind])
+            if (kind && available(kind) && prefs[kind])
                 queue.push(kind);
         },
     };

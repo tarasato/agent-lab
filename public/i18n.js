@@ -14,6 +14,7 @@ export const I18N = {
         },
         title: 'Agent Lab', subtitle: 'A live world of coding agents',
         sound: {
+            pack: 'Sound pack', original: 'Original sounds', quota: 'Usage limit reached', session: 'New session',
             title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
             sub: 'Sub-agent done', failed: 'Work failed', volume: 'Volume', play: 'Play',
             blocked: 'Sound is blocked. Tap Play to enable it.', error: 'Could not play this sound. Try again.',
@@ -124,6 +125,12 @@ export const I18N = {
     },
     // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
     th: {
+        sound: {
+            pack: 'ชุดเสียง', original: 'เสียงดั้งเดิม', quota: 'ใช้โควตาครบแล้ว', session: 'เริ่มเซสชันใหม่',
+            title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
+            sub: 'งานย่อยเสร็จแล้ว', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
+            blocked: 'เบราว์เซอร์บล็อกเสียงอยู่ แตะลองฟังเพื่อเปิดเสียง', error: 'เล่นเสียงนี้ไม่ได้ โปรดลองอีกครั้ง',
+        },
         runs: {
             title: 'รัน', workflow: 'เวิร์กโฟลว์', recent: 'รันล่าสุด', other: 'อื่น ๆ', agent: 'เอเจนต์', agents: 'เอเจนต์', timeline: 'ไทม์ไลน์',
             running: 'กำลังทำงาน', done: 'เสร็จ', working: 'ทำงาน', waiting: 'รอ', failed: 'ล้มเหลว', stopped: 'หยุดแล้ว',
