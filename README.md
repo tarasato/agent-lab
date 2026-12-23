@@ -83,6 +83,30 @@ Put audio you have the right to use in `public/sounds/local/` and create `pack.j
 
 Use simple filenames (letters A–Z, digits, hyphens or underscores) with a WAV, MP3 or OGG extension. Reload the page to use the pack. Each alert or preview picks a phrase, then a recording, avoiding consecutive repeats when possible. Missing `main`, `sub` or `failed` sounds use the originals. Add `quota` for a 5-hour or 7-day limit reaching 100% and `session` for new sessions. In the speaker menu, choose the pack alone, the pack **+ Original sounds** to hear both, or **Original sounds** alone. If a pack file cannot load, the original plays and the menu says so.
 
+### Import sounds and settings
+
+In the speaker menu, **▸** beside an alert lists the files it uses. Play each one, or **Add sound files** (WAV, MP3 or OGG, up to 10 MB each, 256 per set).
+
+To set everything up at once, prepare a settings file that says which file belongs to which alert:
+
+```json
+{
+  "name": "My set",
+  "sounds": {
+    "main": ["voices/done.wav", "original"],
+    "failed": [{ "phrase": "Unit lost", "files": ["lost-1.wav", "lost-2.wav"] }]
+  }
+}
+```
+
+- The alerts are `main`, `sub`, `spawn`, `failed`, `quota` and `session`. `original` is the built-in sound (`main`, `sub`, `failed`).
+- **Import files**: choose the `.json` and its sound files together. **Import folder**: choose the folder that holds them; paths may name subfolders.
+- A browser cannot open a path on your disk by itself, so choose the files too. Files already in `public/sounds/local/` need only the `.json`.
+- If a file is missing or cannot be played, nothing changes and the menu says which one.
+- Importing replaces **My sounds**. **Export settings** saves the current choice as a settings file; it lists names, not the audio. Example: [docs/sound-settings.example.json](docs/sound-settings.example.json).
+
+Imported audio stays in this browser and is never sent to the server.
+
 ### Status line data
 
 By default Agent Lab derives what it can: folder, branch and model (from the transcript), context use (≈ estimate), duration (≈) and lines changed. Values only Claude Code knows (effort, 5h / 7d limits, cost) show as `—`. For exact values, wrap your existing statusLine command with `scripts/statusline-tee.mjs`; your terminal status line stays the same and the JSON is also posted to Agent Lab on this machine:

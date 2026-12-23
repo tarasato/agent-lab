@@ -1,0 +1,63 @@
+{
+  "name": "Red Alert 2",
+  "sounds": {
+    "main": [
+      {
+        "phrase": "Construction Complete.",
+        "files": [
+          "ConstructionComplete-allied.wav",
+          "ConstructionComplete-russian.wav",
+          "ConstructionComplete-yuri.wav"
+        ]
+      }
+    ],
+    "sub": [
+      {
+        "phrase": "",
+        "files": [
+          "original"
+        ]
+      }
+    ],
+    "spawn": [
+      {
+        "phrase": "Unit Ready.",
+        "files": [
+          "UnitReady-allied.wav",
+          "UnitReady-russian.wav",
+          "UnitReady-yuri.wav"
+        ]
+      }
+    ],
+    "failed": [
+      {
+        "phrase": "Unit lost.",
+        "files": [
+          "UnitLost-allied.wav",
+          "UnitLost-russian.wav",
+          "UnitLost-yuri.wav"
+        ]
+      }
+    ],
+    "quota": [
+      {
+        "phrase": "Insufficient funds.",
+        "files": [
+          "InsufficientFunds-allied.wav",
+          "InsufficientFunds-russian.wav",
+          "InsufficientFunds-yuri.wav"
+        ]
+      }
+    ],
+    "session": [
+      {
+        "phrase": "Battlefield control online.",
+        "files": [
+          "BattlefieldControlOnline-allied.wav",
+          "BattlefieldControlOnline-russian.wav",
+          "BattlefieldControlOnline-yuri.wav"
+        ]
+      }
+    ]
+  }
+}
