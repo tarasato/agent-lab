@@ -1,10 +1,10 @@
 import type { LabEvent, Session, StatusLine } from '/lib/types.mjs';
 import type { Strings } from './i18n.js';
 
-const kinds = ['main', 'sub', 'failed', 'quota', 'session'] as const;
+const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'session'] as const;
 type Kind = typeof kinds[number];
 const originals: Partial<Record<Kind, string>> = { main: 'main-success.mp3', sub: 'success.mp3', failed: 'failed.mp3' };
-const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1 };
+const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
 const local = '/sounds/local/';
 type Phrase = { phrase: string; files: string[] };
@@ -59,7 +59,7 @@ export async function loadSound(kind: Kind, take: string | undefined, load: (url
 }
 
 export function readSettings() {
-  const prefs = { muted: false, main: true, sub: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
+  const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
     for (const k of ['muted', ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
@@ -75,6 +75,8 @@ export function soundFor(ev: LabEvent, session: Session | undefined, since: numb
   if (ev.silent || !(ev.ts > since)) return null;
   if (ev.type === 'tool_end' && ev.ok === false && (ev.tool === 'Agent' || ev.tool === 'Task')) return 'failed';
   const main = ev.aid === 'main';
+  // Hook and transcript can both report the same start: only the first is new.
+  if (ev.type === 'agent_start') return main || session?.agents[ev.aid] ? null : 'spawn';
   // An ordinary session close has no outcome. One-shot runs finish with an explicit ok.
   const turnEnd = ev.type === 'stop' || (ev.type === 'session_end' && ev.ok !== undefined);
   if (main ? !turnEnd : ev.type !== 'agent_stop') return null;
@@ -142,14 +144,16 @@ export function soundQueue(play: (kind: Kind) => void) {
   let next: Kind | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let readyAt = 0;
+  let playing = 0;
   return {
     push(kind: Kind) {
-      if (performance.now() < readyAt) return;
+      // A quiet period after each alert, which a more important one may break.
+      if (performance.now() < readyAt && priority[kind] <= playing) return;
       if (!next || priority[kind] > priority[next]) next = kind;
       timer ??= setTimeout(() => {
         timer = undefined;
         readyAt = performance.now() + 1500;
-        if (next) play(next);
+        if (next) { playing = priority[next]; play(next); }
         next = null;
       }, 160);
     },

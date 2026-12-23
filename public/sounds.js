@@ -1,6 +1,6 @@
-const kinds = ['main', 'sub', 'failed', 'quota', 'session'];
+const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'session'];
 const originals = { main: 'main-success.mp3', sub: 'success.mp3', failed: 'failed.mp3' };
-const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1 };
+const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
 const local = '/sounds/local/';
 function record(value) {
@@ -59,7 +59,7 @@ export async function loadSound(kind, take, load, fellBack) {
         return load('/sounds/' + originals[kind]);
 }
 export function readSettings() {
-    const prefs = { muted: false, main: true, sub: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
+    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
     try {
         const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
         for (const k of ['muted', ...kinds])
@@ -81,6 +81,9 @@ export function soundFor(ev, session, since) {
     if (ev.type === 'tool_end' && ev.ok === false && (ev.tool === 'Agent' || ev.tool === 'Task'))
         return 'failed';
     const main = ev.aid === 'main';
+    // Hook and transcript can both report the same start: only the first is new.
+    if (ev.type === 'agent_start')
+        return main || session?.agents[ev.aid] ? null : 'spawn';
     // An ordinary session close has no outcome. One-shot runs finish with an explicit ok.
     const turnEnd = ev.type === 'stop' || (ev.type === 'session_end' && ev.ok !== undefined);
     if (main ? !turnEnd : ev.type !== 'agent_stop')
@@ -154,17 +157,21 @@ export function soundQueue(play) {
     let next = null;
     let timer;
     let readyAt = 0;
+    let playing = 0;
     return {
         push(kind) {
-            if (performance.now() < readyAt)
+            // A quiet period after each alert, which a more important one may break.
+            if (performance.now() < readyAt && priority[kind] <= playing)
                 return;
             if (!next || priority[kind] > priority[next])
                 next = kind;
             timer ??= setTimeout(() => {
                 timer = undefined;
                 readyAt = performance.now() + 1500;
-                if (next)
+                if (next) {
+                    playing = priority[next];
                     play(next);
+                }
                 next = null;
             }, 160);
         },
