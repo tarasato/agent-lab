@@ -90,6 +90,14 @@ test('a burst coalesces, failure wins, reset cancels pending sound', async () =>
   assert.deepEqual(heard, ['failed']);
 });
 
+test('the main agent is heard over a sub-agent that finishes with it', async () => {
+  const heard = [];
+  const queue = soundQueue(k => heard.push(k));
+  for (const k of ['sub', 'main', 'sub']) queue.push(k);
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.deepEqual(heard, ['main']);
+});
+
 test('settings survive unavailable storage and reject malformed preferences', (t) => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   t.after(() => {
