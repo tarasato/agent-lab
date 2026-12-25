@@ -240,6 +240,9 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     { agent_lab: [true], ultra: 1, perm: 'ünï', wfSize: '' },
     { agent_lab: { token_rate: { tps: 88.88, at: 5000, x: 'y' } } }, { agent_lab: { token_rate: { tps: 0.05, at: 5 } }, rate: { tps: 5, at: 5 } },
     { rate: { tps: 100.25, at: 1797674400000 } }, { rate: { tps: '5', at: 5 } }, { rate: { tps: 1e6, at: 5 } }, { rate: { tps: 5, at: -5 } }, { rate: [5] },
+    // the Fable weekly limit (agent_lab.fable_week)
+    { ...SL_JSON, agent_lab: { fable_week: { used_percentage: 3, resets_at: 2000300000 } } }, { agent_lab: { fable_week: { used_percentage: 3 } } },
+    { agent_lab: { fable_week: { used_percentage: '3' } }, fable: { pct: 7, resets: 5 } }, { agent_lab: { fable_week: null }, fable: 0 }, { fable: { pct: 'x' } },
     { agent_lab: 'x', ultra: true, perm: 'acceptEdits', wfSize: 'a_b-c' },
   ];
   for (const d of sls) add('statuslineFields', [d], statuslineFields(d));

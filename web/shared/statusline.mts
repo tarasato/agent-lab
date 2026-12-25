@@ -173,6 +173,8 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | n
       if (w.resets) l4.push([` ↻ ${resetLabel(label, w.resets)} (${countdown(w.resets - nowMs / 1000)})`, CRT.dim]);
     } else l4.push([`${label} ${dash}`, CRT.dim]);
   }
+  const fable = liveWindow(known && known.fable, nowMs); // resets with the 7d window
+  if (fable) l4.push(SEP, ['Fable ', CRT.fg], [`${sl ? '' : '≈'}${Math.round(fable.pct)}%`, pctColor(fable.pct)]);
   // line 5: cost · duration · +added/-removed · token rate
   const hasCost = !!(known && Number.isFinite(known.cost));
   const cost = hasCost ? `${sl ? '' : '≈'}$${known!.cost!.toFixed(2)}` : `$${dash}`;
