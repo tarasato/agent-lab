@@ -334,7 +334,8 @@ async fn sid_root_is_capped_at_64_oldest_first() {
     o.proc_root = proc;
     let s = start(o).await;
     for i in 0..70 {
-        let body = json!({ "ppid": 1000 + i, "events": [tool(&format!("s{i:02}"), "main", T0)] });
+        // a later time each: the lab keeps the 12 newest sessions, and learns no root for a pruned one
+        let body = json!({ "ppid": 1000 + i, "events": [tool(&format!("s{i:02}"), "main", T0 + i as f64)] });
         post_json(s.addr, "/hook", &body).await;
     }
     s.flush().await;
