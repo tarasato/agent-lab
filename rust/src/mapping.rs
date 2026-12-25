@@ -775,8 +775,8 @@ fn lim(pct: Option<&Value>, resets: Option<&Value>) -> Option<Value> {
 }
 
 /// `lim(g(d, 'rate_limits', k)) || (d[short] && lim({used_percentage: d[short].pct, resets_at: d[short].resets}))`.
-fn limit(d: &Value, long: &str, short_key: &str) -> Option<Value> {
-    if let Some(w) = g(d, &["rate_limits", long]) {
+fn limit(d: &Value, long: &[&str], short_key: &str) -> Option<Value> {
+    if let Some(w) = g(d, long) {
         if let Some(v) = lim(get(w, "used_percentage"), get(w, "resets_at")) {
             return Some(v);
         }
@@ -821,7 +821,7 @@ pub fn statusline_fields(d: &Value) -> Value {
     };
     let ultra =
         g(d, &["agent_lab", "ultracode"]) == Some(&Value::Bool(true)) || get(d, "ultra") == Some(&Value::Bool(true));
-    let fields: [(&str, Option<Value>); 19] = [
+    let fields: [(&str, Option<Value>); 20] = [
         ("folder", cwd.map(|c| s(&short(&base_name(&js_string(c)), 40)))),
         ("model", str_(nullish(g(d, &["model", "display_name"]), get(d, "model")), 40)),
         ("effort", str_(nullish(g(d, &["effort", "level"]), get(d, "effort")), 20)),
@@ -835,8 +835,9 @@ pub fn statusline_fields(d: &Value) -> Value {
         ("ctxPct", fin(nullish(g(d, &["context_window", "used_percentage"]), get(d, "ctxPct")))),
         ("ctxUsed", ctx_used),
         ("ctxSize", fin(nullish(g(d, &["context_window", "context_window_size"]), get(d, "ctxSize")))),
-        ("five", limit(d, "five_hour", "five")),
-        ("seven", limit(d, "seven_day", "seven")),
+        ("five", limit(d, &["rate_limits", "five_hour"], "five")),
+        ("seven", limit(d, &["rate_limits", "seven_day"], "seven")),
+        ("fable", limit(d, &["agent_lab", "fable_week"], "fable")),
         ("cost", fin(nullish(g(d, &["cost", "total_cost_usd"]), get(d, "cost")))),
         ("durationMs", fin(nullish(g(d, &["cost", "total_duration_ms"]), get(d, "durationMs")))),
         ("added", fin(nullish(g(d, &["cost", "total_lines_added"]), get(d, "added")))),

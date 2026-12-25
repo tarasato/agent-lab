@@ -33,6 +33,8 @@ export interface StatusLine {
   ctxSize?: number;
   five?: RateLimit;
   seven?: RateLimit;
+  /** weekly limit of the Fable models (agent_lab.fable_week, from `claude -p /usage`) */
+  fable?: RateLimit;
   cost?: number;
   durationMs?: number;
   added?: number;

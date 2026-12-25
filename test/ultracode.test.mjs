@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ultracodeOn, permissionMode, workflowSize, sessionModes, claudeStartMs, ULTRA_MARK } from '../lib/sessmode.mjs';
+import { ultracodeOn, permissionMode, workflowSize, sessionModes, claudeStartMs, fableWeek, ULTRA_MARK } from '../lib/sessmode.mjs';
 import { statuslineFields } from '../lib/mapping.mjs';
 import { statusLines, sessionMode, permColor } from '../lib/statusline.mjs';
 import { ambience } from '../lib/ambience.mjs';
@@ -132,6 +132,31 @@ test('sessmode: permission mode = newest record, workflow size from .claude.json
   assert.deepEqual(sessionModes({ transcript_path: t }, { cacheFile: null, claudeJson: null }), { ultracode: true, permission_mode: 'auto' });
   assert.equal(sessionModes({ transcript_path: '/etc/passwd' }, { cacheFile: null }), null);
   assert.equal(sessionModes({}, { cacheFile: null }), null);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('Fable weekly limit: read from usage.json, kept by statuslineFields, shown after 7d', () => {
+  const d = tmp(), f = path.join(d, 'usage.json'), now = 2_000_000_000;
+  const put = (at, fable) => fs.writeFileSync(f, JSON.stringify({ at, fable }));
+  const read = (seven) => fableWeek(seven, f, now * 1000);
+  assert.equal(read(null), null, 'no file');
+  put(now - 60, { pct: 3, same_reset: true });
+  assert.deepEqual(read({ resets_at: now + 9 }), { used_percentage: 3, resets_at: now + 9 });
+  assert.deepEqual(read(undefined), { used_percentage: 3 });
+  assert.equal(read({ resets_at: now - 30 }), null, 'read before the reset');
+  put(now - 1801, { pct: 3, same_reset: true });
+  assert.equal(read(null), null, 'too old');
+  put(now - 60, null);
+  assert.equal(read(null), null, 'plan without a Fable limit');
+  const sl = statuslineFields({ agent_lab: { fable_week: { used_percentage: 3, resets_at: now + 9 } } });
+  assert.deepEqual(sl, { fable: { pct: 3, resets: now + 9 } });
+  assert.deepEqual(statuslineFields(sl), sl, 'already reduced');
+  assert.deepEqual(statuslineFields({ agent_lab: { fable_week: { used_percentage: 'x' } } }), {});
+  const ses = (fable) => ({ id: 's', label: 'app', startedAt: 0, lastAt: now * 1000, status: { model: '', branch: '', add: 0, del: 0 }, agents: {}, sl: { at: now * 1000, seven: { pct: 48, resets: now + 9 }, ...(fable ? { fable } : {}) } });
+  const l4 = (s) => statusLines(s, null, now * 1000).lines[3].map((x) => x[0]).join('');
+  assert.match(l4(ses({ pct: 3, resets: now + 9 })), /7d 48%.* · Fable 3%$/);
+  assert.doesNotMatch(l4(ses()), /Fable/);
+  assert.doesNotMatch(l4(ses({ pct: 3, resets: now - 9 })), /Fable/, 'its week is over');
   fs.rmSync(d, { recursive: true, force: true });
 });
 
