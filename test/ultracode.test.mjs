@@ -88,6 +88,35 @@ test('sessmode: a notice split across two read chunks is still found', () => {
   fs.rmSync(d, { recursive: true, force: true });
 });
 
+test('sessmode: Claude Code 2.1.352 wordings and records', () => {
+  const d = tmp();
+  const t = path.join(d, 's.jsonl'), cache = path.join(d, 'm.json');
+  const note = (x) => `{"type":"user","message":{"role":"user","content":"<local-command-stdout>${x}</local-command-stdout>"}}\n`;
+  const long = 'Set effort level to max (this session only): Maximum capability with deepest reasoning. May use excessive tokens resulting in long response times or overthinking. Use sparingly for the hardest tasks.';
+  const steps = [
+    [note(`${long} · Ultracode on`), true, 'effort and ultracode changed together'],
+    [note('Set effort level to high (saved as your default for new sessions): Comprehensive implementation'), true, 'a plain effort change leaves it on'],
+    [note('Cancelled'), true, 'cancelled menu'],
+    [note(`${long} · Ultracode off`), false, 'off together with an effort change'],
+    ['{"attachment":{"type":"ultra_effort_enter","reminderType":"full"},"type":"attachment"}\n', true, 'enter record'],
+    ['{"attachment":{"type":"ultra_effort_exit"},"type":"attachment"}\n', false, 'exit record'],
+    [note('Ultracode on (this session only): dynamic workflows on every task. Effort stays medium.'), true, 'the older wording'],
+    [note('Set model to `X 1` and saved as your default for new sessions · Ultracode off for this model'), false, 'model without ultracode'],
+    [PLAIN.replace('Ultracode on', 'Set effort level to max: x · Ultracode on'), false, 'quoted text does not count'],
+    [note('Set effort level to max: it says \\"a · Ultracode on'), false, 'quotes end a notice'],
+  ];
+  for (const [line, want, why] of steps) {
+    fs.appendFileSync(t, line);
+    assert.equal(ultracodeOn(t, cache, { since: null }), want, why);
+    assert.equal(ultracodeOn(t, null, { since: null }), want, `${why} (full scan)`);
+  }
+  // an entry cached by the version that missed the new wording is rescanned
+  fs.writeFileSync(t, steps[0][0]);
+  fs.writeFileSync(cache, JSON.stringify({ [t]: { pos: fs.statSync(t).size, ultra: false, at: null } }));
+  assert.equal(ultracodeOn(t, cache, { since: null }), true, 'older cache entry');
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
 test('sessmode: permission mode = newest record, workflow size from .claude.json, junk ignored', () => {
   const d = tmp();
   const t = path.join(d, 's.jsonl');
@@ -127,12 +156,14 @@ test('herald board + citadel: ⚡ULTRACODE after the effort, then the permission
   assert.notEqual(permColor('bypassPermissions'), permColor('auto'));
 });
 
-test('statusline-tee adds agent_lab from the transcript; the child still gets the original JSON', async () => {
+test('statusline-tee adds agent_lab from the transcript; the child still gets the original JSON', async (ctx) => {
   const d = tmp();
   const t = path.join(d, 'sess-u.jsonl');
-  fs.writeFileSync(t, ON);
+  // written now: run under Claude Code, the tee does not trust a record older than that process
+  fs.writeFileSync(t, JSON.stringify({ ...JSON.parse(ON), timestamp: new Date().toISOString() }) + '\n');
   const lab = createLabServer({ port: 0, projectsRoot: ROOT });
   const { port } = await lab.listen();
+  ctx.after(() => lab.close()); // also when an assertion fails: an open server keeps the run alive
   const input = JSON.stringify({ session_id: 'sess-u', transcript_path: t, model: { display_name: 'Opus 5.5' } });
   const out = await new Promise((resolve) => {
     const child = [process.execPath, '-e', "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(String('agent_lab' in JSON.parse(d))))"];
@@ -146,6 +177,5 @@ test('statusline-tee adds agent_lab from the transcript; the child still gets th
   const sl = lab.state.sessions['sess-u'].sl;
   assert.equal(sl.ultra, true);
   assert.equal(sl.perm, 'auto');
-  await lab.close();
   fs.rmSync(d, { recursive: true, force: true });
 });
