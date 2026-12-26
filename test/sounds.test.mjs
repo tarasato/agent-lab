@@ -111,6 +111,16 @@ test('only a new live SessionStart sounds, including when repo metadata precedes
   assert.equal(events.event({ type: 'session', aid: 'main', sid: 'fresh', ts: 210 }), 'session');
 });
 
+test('only what happens while the page is connected is live: no replays, nothing from before', () => {
+  const events = soundEvents();
+  const call = (ts, fields) => events.live({ type: 'tool_start', sid: 's', aid: 'main', ts, ...fields });
+  assert.equal(call(50), false);
+  events.reset(100);
+  assert.deepEqual([call(99), call(100), call(101), call(101, { silent: true })], [false, false, true, false]);
+  events.reset(200);
+  assert.deepEqual([call(150), call(201)], [false, true]);
+});
+
 function stream() {
   const state = createState();
   return (type, fields = {}, since = 100) => {
@@ -248,9 +258,13 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    pack: 'local', quota: true, session: true, spawn: true });
+    pack: 'local', quota: true, session: true, spawn: true, ambient: false, notes: true, ambientVolume: 50 });
   stored.getItem = () => JSON.stringify({ pack: 'original', quota: false, session: 'no' });
   assert.deepEqual(readSettings(), { ...defaults, pack: 'original', quota: false });
+  stored.getItem = () => JSON.stringify({ ambient: true, notes: false, ambientVolume: -3 });
+  assert.deepEqual(readSettings(), { ...defaults, ambient: true, notes: false, ambientVolume: 0 });
+  stored.getItem = () => JSON.stringify({ ambient: 'yes', ambientVolume: '80' });
+  assert.deepEqual(readSettings(), defaults);
 });
 
 test('mix plays both sets, never repeats, and says when a pack file fails', async () => {

@@ -3040,6 +3040,18 @@ export function createWorld(env) {
         onKey,
         flyTo,
         flyToBoard,
+        /** The view and what stands on the map, for the ambient sound (ambient.ts). `cpu` = its load, 0…1. */
+        ears(cpu) {
+            const lead = (sid) => mode === 'follow' ? followKey?.startsWith(sid + '/') : mode === 'auto' && dcFly ? !sid : mode === 'auto' && flySid ? flySid === sid : undefined;
+            const places = world.dc ? [{ sid: '', kind: 'rack', ...world.dc.land, busy: cpu, lead: lead('') }] : [];
+            for (const K of countries.values())
+                if (K.wc && K.city) {
+                    const { x, y, w, h } = K.city.land;
+                    places.push({ sid: K.sid, kind: K.node ? 'node' : 'city', x: K.wc.x + x, y: K.wc.y + y, w, h, lead: lead(K.sid),
+                        night: K.sleeping ? 1 : K.amb?.sky.night, busy: K.sleeping ? 0 : K.amb?.hum.level });
+                }
+            return [cam && { x: cam.x, y: cam.y, w: cam.w, h: cam.w / aspect() }, places];
+        },
         /** The camera is on the mainboard (close enough that its parts answer taps). */
         boardFocused() { return boardDetail(); },
         /** The holo-compass act under a pointer event (the app uses it while btop covers the canvas). */

@@ -396,7 +396,7 @@ function looks(key) {
 // ------------------------------------------------------------ frame
 let last = performance.now();
 // labelled groups of the focused session (btop tags processes with their phase)
-let frameGroups = [], groupsAt = -1e9;
+let frameGroups = [], groupsAt = -1e9, earsAt = -1e9;
 function refreshGroups() {
     const fid = focusId();
     const s = fid ? state.sessions[fid] : undefined;
@@ -421,6 +421,13 @@ function frame(ts) {
             groupsAt = ts;
         }
         world.frame(dt);
+    }
+    if (ts - earsAt > 250) {
+        earsAt = ts;
+        const busy = sysFresh() ? sysHist.last.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
+        const [view, places] = btopOn ? [all, [{ sid: '', kind: 'rack', ...all, busy }]] : world.ears(busy);
+        if (view)
+            sounds.place(view, places);
     }
     requestAnimationFrame(frame);
 }

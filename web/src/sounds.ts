@@ -1,5 +1,6 @@
 import type { LabEvent, Session, StatusLine } from '/lib/types.mjs';
 import type { Strings } from './i18n.js';
+import { createAmbience, hear, type Ambience, type Mix, type Place, type View } from './ambient.js';
 import { exportSettings, imported, isAudio, kinds, maxBytes, maxFiles, readAudio, readPack, record, resolveSettings,
   takeName, withoutTake, writePack, type Kind, type Pack, type Phrase } from './sound-import.js';
 
@@ -53,12 +54,13 @@ export async function loadSound(kind: Kind, take: string | undefined, load: (url
 }
 
 export function readSettings() {
-  const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
+  const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local',
+    ambient: false, notes: true, ambientVolume: 50 };
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
-    for (const k of ['muted', ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
+    for (const k of ['muted', 'ambient', 'notes', ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
     if (['original', 'mix', 'custom'].includes(saved.pack)) prefs.pack = saved.pack;
-    if (Number.isFinite(saved.volume)) prefs.volume = Math.max(0, Math.min(100, saved.volume));
+    for (const k of ['volume', 'ambientVolume'] as const) if (Number.isFinite(saved[k])) prefs[k] = Math.max(0, Math.min(100, saved[k]));
   } catch { /* storage may be unavailable or corrupt */ }
   return prefs;
 }
@@ -107,6 +109,8 @@ export function soundEvents() {
   }
 
   return {
+    /** Happening now: not a replay, not from before this page connected. */
+    live: (ev: LabEvent) => !ev.silent && ev.ts > since,
     reset(serverNow: number, sessions: Record<string, Session> = {}) {
       since = serverNow;
       // Keep already-reached windows across reconnects, but require a fresh baseline.
@@ -187,7 +191,10 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       <label><input type="checkbox" role="switch" data-pref="${k}">${labels[k]}</label>
       <button type="button" data-play="${k}" aria-label="${labels.play} ${labels[k]}"><span aria-hidden="true">▶</span> ${labels.play}</button>
     </div><div class="sound-files" id="sound-files-${k}" hidden></div>`).join('')}
-    <label class="volume">${labels.volume}<input type="range" min="0" max="100"><output></output></label>
+    <label class="volume">${labels.volume}<input type="range" min="0" max="100" data-volume="volume"><output></output></label>
+    <label class="ambient"><input type="checkbox" role="switch" data-pref="ambient">${labels.ambient}</label>
+    <label data-ambient><input type="checkbox" role="switch" data-pref="notes">${labels.notes}</label>
+    <label data-ambient>${labels.ambientVolume}<input type="range" min="0" max="100" data-volume="ambientVolume"><output></output></label>
     <div class="sound-import"><button type="button" data-do="files">${labels.importFiles}</button>
       <button type="button" data-do="folder">${labels.importFolder}</button>
       <button type="button" data-do="export">${labels.export}</button><p>${labels.importHint}</p></div>
@@ -196,19 +203,20 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const status = panel.querySelector<HTMLElement>('[role=status]')!;
   const select = panel.querySelector('select')!;
   const previews = panel.querySelectorAll<HTMLButtonElement>('[data-play]');
-  const volume = panel.querySelector<HTMLInputElement>('input[type=range]')!;
-  const output = panel.querySelector('output')!;
+  const volumes = panel.querySelectorAll<HTMLInputElement>('[data-volume]');
   const expanders = panel.querySelectorAll<HTMLButtonElement>('[data-files]');
   const picker = panel.querySelector<HTMLInputElement>('input[type=file]')!;
   const toggles = panel.querySelectorAll<HTMLInputElement>('[data-pref]');
   let context: AudioContext | undefined;
   let gain: GainNode | undefined;
   let source: AudioBufferSourceNode | undefined;
+  let ambience: Ambience | undefined;
+  let heard: Mix | undefined;
   const clips = new Map<string, Promise<AudioBuffer>>();
   let generation = 0;
 
   function render() {
-    const muted = prefs.muted || !prefs.volume || !kinds.some(k => available(k) && prefs[k]);
+    const muted = prefs.muted || !(prefs.ambient && prefs.ambientVolume) && (!prefs.volume || !kinds.some(k => available(k) && prefs[k]));
     select.parentElement!.hidden = !pack && !custom;
     for (const option of select.options) {
       option.hidden = option.disabled = option.value === 'custom' ? !custom : option.value !== 'original' && !pack;
@@ -219,10 +227,26 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     button.title = muted ? labels.off : labels.title;
     button.setAttribute('aria-label', button.title);
     status.textContent = message || (context?.state === 'running' ? '' : labels.blocked);
-    volume.value = String(prefs.volume);
-    output.value = prefs.volume + '%';
+    for (const range of volumes) {
+      const v = prefs[range.dataset.volume as 'volume' | 'ambientVolume'];
+      range.value = String(v);
+      (range.nextElementSibling as HTMLOutputElement).value = v + '%';
+    }
+    for (const row of panel.querySelectorAll<HTMLElement>('[data-ambient]')) row.hidden = !prefs.ambient;
     if (gain) gain.gain.value = prefs.volume / 100;
+    renderAmbience();
   }
+
+  /** Start, stop or adjust the ambient sound. It goes on in a background tab, but not on a phone that was put away. */
+  function renderAmbience() {
+    const on = prefs.ambient && !prefs.muted && prefs.ambientVolume && context?.state === 'running'
+      && !(document.hidden && matchMedia('(pointer: coarse)').matches);
+    if (!on) { ambience?.stop(); ambience = undefined; return; }
+    if (ambience) return ambience.volume(prefs.ambientVolume / 100);
+    ambience = createAmbience(context!, context!.destination, prefs.ambientVolume / 100);
+    if (heard) ambience.set(heard, 0.1);
+  }
+  document.addEventListener('visibilitychange', renderAmbience);
 
   /** The takes an alert can play now, as phrases. */
   const current = (kind: Kind): Phrase[] => phrases(kind) ?? (originals[kind] ? [{ phrase: '', files: [''] }] : []);
@@ -457,6 +481,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       source.buffer = buffer;
       source.connect(gain);
       source.start();
+      ambience?.duck(buffer.duration);
       render();
       if (packFailed) status.textContent = labels.packError;
     } catch {
@@ -477,7 +502,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     renderFiles();
   };
   for (const toggle of toggles) {
-    const k = toggle.dataset.pref as Kind | 'muted';
+    const k = toggle.dataset.pref as Kind | 'muted' | 'ambient' | 'notes';
     toggle.checked = prefs[k];
     toggle.onchange = () => {
       prefs[k] = toggle.checked;
@@ -486,7 +511,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       save();
     };
   }
-  volume.oninput = () => { prefs.volume = volume.valueAsNumber; save(); };
+  for (const range of volumes) range.oninput = () => { prefs[range.dataset.volume as 'volume' | 'ambientVolume'] = range.valueAsNumber; save(); };
   for (const b of previews) {
     b.onclick = () => { queue.clear(); void play(b.dataset.play as Kind, true); };
   }
@@ -514,7 +539,14 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   return {
     close,
     reset(serverNow: number, sessions?: Record<string, Session>) { events.reset(serverNow, sessions); queue.clear(); stop(); },
+    /** Where the camera is, for the ambient sound. */
+    place(view: View, places: Place[]) {
+      if (!prefs.ambient) return;
+      heard = hear(view, places);
+      ambience?.set(heard);
+    },
     event(ev: LabEvent, session: Session | undefined) {
+      if (ev.type === 'tool_start' && prefs.notes && events.live(ev)) ambience?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
       if (context?.state !== 'running' || prefs.muted || !prefs.volume) return;
       if (kind && available(kind) && prefs[kind]) queue.push(kind);

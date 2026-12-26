@@ -254,6 +254,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-panel [role=status]:not(:empty) { position: sticky; top: -6px; z-index: 1; background: #0f162a; color: var(--amber); font-size: 13px; padding: 6px 0; overflow-wrap: anywhere; }
 #sound-panel label { cursor: pointer; min-height: 46px; flex: 1; }
 #sound-panel .mute { border-block: 1px solid #303959; margin: 4px 0; font-weight: 600; }
+#sound-panel .ambient { border-top: 1px solid #303959; margin-top: 4px; padding-top: 4px; font-weight: 600; }
 #sound-panel input[role=switch] {
   appearance: none; margin: 0; background: #414c6d; width: 34px; height: 20px; border-radius: 20px; cursor: pointer;
 }
