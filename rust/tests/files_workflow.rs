@@ -104,8 +104,8 @@ fn journal_cache_partial_lines_and_truncation() {
     let mut f = std::fs::OpenOptions::new().append(true).open(&j).unwrap();
     std::io::Write::write_all(&mut f, &[tail, b"\n"].concat()).unwrap();
     assert_eq!(jc.read(&j).started["a1"].label, "héllo");
-    // the whole name of an agent is kept (43 letters, a real one)
-    let name = "write:leaver-file-write-fails-state-dropped";
+    // the whole name of an agent is kept (44 letters)
+    let name = "review:keeps-the-list-order-after-a-new-load";
     std::fs::write(&j, l(json!({ "type": "started", "agentId": "a1", "label": name })) + "\n").unwrap();
     assert_eq!(jc.read(&j).started["a1"].label, name);
     // truncated file: read again from 0

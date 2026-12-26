@@ -144,7 +144,7 @@ test('a run left without a run file (session killed) is stopped once its agents 
 });
 
 test('the whole name of an agent reaches the map, from its meta file and from the journal alone', (t) => {
-  const name = 'write:leaver-file-write-fails-state-dropped'; // 43 letters, a real one (40 without a break are masked as a key)
+  const name = 'review:keeps-the-list-order-after-a-new-load'; // 44 letters (40 without a break are masked as a key)
   const f = fixture({ agents: { a1: { phase: 'Build', label: name, state: 'running' }, a2: { phase: 'Build', label: name + '-2', state: 'running' } } });
   fs.writeFileSync(path.join(f.wf, 'agent-a2.meta.json'), L({ agentType: 'workflow-subagent' }));
   const lab = createLabServer({ port: 0, projectsRoot: f.root });
