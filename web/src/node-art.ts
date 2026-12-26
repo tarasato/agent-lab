@@ -341,6 +341,7 @@ export function pulse(g: Ctx2D, pts: Point[], color: string, u: number, still: b
   if (!still) light(g, along(pts, u), color);
 }
 const layers = new WeakMap<NodeBoard, { cv: HTMLCanvasElement | OffscreenCanvas; key: string }>();
+export const repaint = (b: NodeBoard) => { layers.delete(b); };
 
 /** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
  * waits or has just stopped keeps the trace of its last station. */

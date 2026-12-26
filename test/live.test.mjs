@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyChange, planBatch, createDebouncer, onChildExit, assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale, SHARED_LIB } from '../lib/live.mjs';
+import { classifyChange, planBatch, createDebouncer, onChildExit, assetAction, reloadAllowed, encodeUiState, decodeUiState, keepOpen, keepStale, SHARED_LIB } from '../lib/live.mjs';
 import { createLabServer, parseArgs, assetVersions } from '../server.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -170,6 +170,40 @@ test('keepStale: while rebuilding, a reconnect to the same (still empty) server 
   assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'b', prevSessions: 3, nextSessions: 1, stale: true }), false);
   // not rebuilding: a same-boot reconnect adopts as before
   assert.equal(keepStale({ prevBoot: 'b', nextBoot: 'b', prevSessions: 3, nextSessions: 0, stale: false }), false);
+});
+
+test('keepOpen: a broken stream is opened again soon, a dead one when somebody looks', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  let opened = 0, closed = 0;
+  const wait = (ms) => t.mock.timers.tick(ms), since = (f) => { const n = opened; f(); return opened - n; };
+  const stream = keepOpen(() => { opened++; return { close() { closed++; } }; });
+  assert.equal(since(() => stream.look()), 1, 'the first one');
+  assert.equal(since(() => stream.look()), 0, 'pageshow comes right after it');
+  assert.equal(since(() => { wait(4000); stream.check(); }), 0);
+  assert.equal(since(() => { wait(1); stream.check(); }), 1, 'no answer');
+
+  // it breaks: tries follow each other, further and further apart
+  const waits = [];
+  for (let i = 0; i < 6; i++) {
+    stream.failed(); stream.failed();
+    let ms = 0;
+    for (const n = opened; opened === n; ms += 50) wait(50);
+    waits.push(ms);
+  }
+  assert.deepEqual(waits, [250, 500, 1000, 2000, 2000, 2000]);
+  stream.failed();
+  assert.equal(since(() => stream.look()), 1, 'nobody waits for a try in front of the page');
+  assert.equal(since(() => wait(5000)), 0, 'and it does not come twice');
+
+  // a healthy one stays, for as long as its next sign of life may take
+  stream.heard(Infinity);
+  assert.equal(since(() => { wait(3_600_000); stream.check(); }), 0, 'a server without machine samples');
+  stream.heard(8000);
+  assert.equal(since(() => { for (let i = 0; i < 60; i++) { wait(1000); stream.heard(); stream.check(); stream.look(); } }), 0);
+  assert.equal(since(() => { wait(8001); stream.check(); }), 1, 'samples stopped');
+  stream.heard(8000); wait(3000);
+  assert.equal(since(() => stream.look()), 1, 'back after a while: the samples of the last seconds are missing');
+  assert.ok(closed >= opened - 1, 'never two at once');
 });
 
 test('server: --dev flag, boot id, handoff → restore keeps workflow sub-agents and phases', async () => {

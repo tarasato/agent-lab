@@ -264,6 +264,12 @@ export function createWorld(env: CityEnv) {
   let boardRoom = 0;                      // px that the boards take above the islands in the picture
   let banners: Banner[] = [];             // country name + flag banners on screen (tap = fly there)
   let mini: { cv: HTMLCanvasElement; w: number; h: number; sig: string } | null = null;
+  /** The graphics card lost the pictures that are painted only once (a phone that slept, a driver that crashed): paint them again. */
+  function repaint() {
+    for (const K of countries.values()) { K.staticLayer = null; if (K.node) NA.repaint(K.node); }
+    terrainLayer = null; mini = null; boardCache.cv = null;
+  }
+  for (const cv of [view, buf]) cv.addEventListener('contextrestored', repaint);
   // every country has its own herald board; folded / unfolded per country (by country key), remembered
   const boardFold: Record<string, 'open' | 'fold'> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boards') || '{}') || {}; } catch { return {}; } })();
   const foldKey = (K: Country) => (K.wc && K.wc.key) || K.sid;

@@ -435,6 +435,7 @@ export function pulse(g, pts, color, u, still) {
         light(g, along(pts, u), color);
 }
 const layers = new WeakMap();
+export const repaint = (b) => { layers.delete(b); };
 /** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
  * waits or has just stopped keeps the trace of its last station. */
 function power(c, now, effective) {

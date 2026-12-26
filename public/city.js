@@ -111,6 +111,19 @@ export function createWorld(env) {
     let boardRoom = 0; // px that the boards take above the islands in the picture
     let banners = []; // country name + flag banners on screen (tap = fly there)
     let mini = null;
+    /** The graphics card lost the pictures that are painted only once (a phone that slept, a driver that crashed): paint them again. */
+    function repaint() {
+        for (const K of countries.values()) {
+            K.staticLayer = null;
+            if (K.node)
+                NA.repaint(K.node);
+        }
+        terrainLayer = null;
+        mini = null;
+        boardCache.cv = null;
+    }
+    for (const cv of [view, buf])
+        cv.addEventListener('contextrestored', repaint);
     // every country has its own herald board; folded / unfolded per country (by country key), remembered
     const boardFold = (() => { try {
         return JSON.parse(localStorage.getItem('agentlab.boards') || '{}') || {};

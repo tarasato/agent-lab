@@ -621,6 +621,22 @@ test('world perf: one static canvas per country, ≤ 2048 px a side, rebuilt onl
   for (const K of countries.values()) if (K.sid !== 'c03') assert.equal(K.layerBuilds, 1, `${K.sid} untouched`);
 });
 
+test('world: pictures that the graphics card lost are painted again, once', () => {
+  for (const islands of [true, false]) {
+    const h = harness({ islands });
+    h.session = mkSession('world-brimstone', Array.from({ length: 30 }, (_, i) => agent('a' + i, i)));
+    h.tick(80, 30);
+    const K = h.city.debug.countries.get('world-brimstone'), before = K.layerBuilds, layer = K.staticLayer;
+    assert.equal(!!K.node, islands);
+    h.tick(80, 5);
+    assert.equal(K.layerBuilds, before, 'kept while nothing happens');
+    h.view.fire('contextrestored', {});
+    h.tick(80, 5);
+    assert.equal(K.layerBuilds, before + 1);
+    assert.notEqual(K.staticLayer, layer);
+  }
+});
+
 test('world perf: sleeping countries do no pathing; messengers stay capped with 12 countries', () => {
   const h = harness();
   const list = twelve();

@@ -1,7 +1,7 @@
 import { createState, applyEvent, sessionPriority, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
-import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepStale } from '/lib/live.mjs';
+import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepOpen, keepStale } from '/lib/live.mjs';
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { mountSounds } from './sounds.js';
 import { I18N } from './i18n.js';
@@ -201,9 +201,10 @@ function adopt(next: Snapshot) {
   pending = null;
   renderPanel(true);
 }
-function connect() {
+const stream = keepOpen(() => {
   const es = new EventSource('/stream');
   es.addEventListener('snapshot', (e) => {
+    stream.heard(Infinity);
     const d = JSON.parse(e.data) as Hello;
     // state = the lab on screen (the stale one while rebuilding), so a reconnect keeps it too
     const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
@@ -216,7 +217,7 @@ function connect() {
     if (stale) { if (!pending) staleSince = Date.now(); pending = d.state; renderPanel(true); } // 60 s counts from the first restart
     else adopt(d.state);
   });
-  es.addEventListener('sys', (e) => { try { pushSample(sysHist, JSON.parse(e.data) as SysSample); } catch { /* ignore a bad sample */ } });
+  es.addEventListener('sys', (e) => { stream.heard(8000); try { pushSample(sysHist, JSON.parse(e.data) as SysSample); } catch { /* ignore a bad sample */ } });
   es.addEventListener('ev', (e) => {
     const target = pending || state;
     const evs = JSON.parse(e.data) as LabEvent[];
@@ -231,9 +232,22 @@ function connect() {
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
   es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data) as AssetVersions));
-  es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); };
-  es.onopen = () => { connected = true; };
-}
+  es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); stream.failed(); };
+  es.onopen = () => { connected = true; stream.heard(20_000); };
+  return es;
+});
+let left = 0;
+const look = () => {
+  if (document.hidden) { left = Date.now(); return; }
+  stream.look();
+  // A phone may drop the pictures of a page that was put away. Where the browser does not tell, assume that it did.
+  if (left && Date.now() - left > 5000 && !('oncontextrestored' in HTMLElement.prototype)) view.dispatchEvent(new Event('contextrestored'));
+  left = 0;
+};
+view.addEventListener('contextrestored', () => { if (!$('guide').hidden) renderGuide(); });
+document.addEventListener('visibilitychange', look);
+for (const ev of ['pageshow', 'online']) window.addEventListener(ev, look);
+setInterval(() => { if (!document.hidden) stream.check(); }, 1000);
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS) adopt(pending); }, 1000);
 
 // ------------------------------------------------------------ dev mode: live reload (npm run dev)
@@ -960,6 +974,6 @@ world.setActive(true);
 restoreUi();
 try { if (localStorage.getItem('agentlab.btop') === '1') setBtop(true); } catch { /* ignore */ }
 resize();
-connect();
+stream.look();
 requestAnimationFrame(frame);
 (window as unknown as { __agentLab: object }).__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid: string, aid: string) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid: string) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll, nvtop: btopNvtop }; } };
