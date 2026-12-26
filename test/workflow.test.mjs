@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { JournalCache, runEnded, transcriptEnded, sessionAgents, agentFinished } from '../lib/workflow.mjs';
+import { JournalCache, runEnded, runName, transcriptEnded, sessionAgents, agentFinished } from '../lib/workflow.mjs';
 import { TranscriptTailer } from '../lib/transcript.mjs';
 import { createLabServer } from '../server.mjs';
 
@@ -128,6 +128,30 @@ test('resumed run: the server shows its agents again and the run card reopens', 
   lab.sync();
   assert.equal(s.agents.n1.status, 'done');
   assert.deepEqual(s.workflow.map((e) => e.runState), ['stopped', 'running', 'done']);
+});
+
+test('a run gets the name of its script while it runs, or of its run file once it ended; sent once', (t) => {
+  const f = fixture({ agents: { a1: { phase: 'Build', label: 'build', state: 'running' } } });
+  const lab = createLabServer({ port: 0, projectsRoot: f.root });
+  t.after(async () => { await lab.close(); fs.rmSync(f.root, { recursive: true, force: true }); });
+  const workflows = path.join(f.sessionDir, 'workflows');
+  const script = path.join(workflows, 'scripts', `release-notes-${f.run}.js`);
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(path.join(workflows, 'scripts', 'other-wf_run2.js'), '');
+  lab.backfill();
+  const s = lab.state.sessions[f.sid];
+  const rows = () => s.workflow.map((e) => [e.batch, e.label, e.runState]);
+  assert.equal(lab.sync(), 0, 'no name known, nothing to tell');
+  fs.writeFileSync(script, '');
+  assert.deepEqual([lab.sync(), lab.sync()], [1, 0]);
+  assert.deepEqual(rows(), [[f.run, 'release-notes', undefined]]);
+  // launched again from the script of another run: only the run file knows the name
+  fs.rmSync(script);
+  s.workflow = [];
+  fs.writeFileSync(path.join(workflows, f.run + '.json'), L({ status: 'completed', workflowName: 'notes token=abc123def456 ' + 'and more '.repeat(9) }));
+  assert.deepEqual([lab.sync(), lab.sync()], [2, 0]);
+  assert.deepEqual(rows(), [[f.run, runName(f.sessionDir, f.run), 'done']]);
+  assert.match(rows()[0][1], /^notes (?!.*abc123def456).*…$/, 'redacted and cut');
 });
 
 test('tail: new agents of a resumed run walk in', async (t) => {

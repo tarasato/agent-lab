@@ -664,13 +664,27 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
                 });
                 !failed
             };
-            vec![base()
+            let mut evs = vec![base()
                 .put("type", Some(s("tool_end")))
                 .put("tool", tool_v)
                 .put("station", Some(s(&station_for(&tool_s, input))))
                 .put("summary", Some(s(&summarize(&tool_s, input))))
                 .put("ok", Some(Value::Bool(ok)))
-                .put("toolUseId", tool_use_id)]
+                .put("toolUseId", tool_use_id)];
+            // the answer to a workflow launch names the run
+            let of = |k: &str| get(p, "tool_response").and_then(|r| get(r, k)).filter(|v| truthy(Some(v)));
+            if let (true, Some(run), Some(label)) =
+                (name == "PostToolUse" && tool_s == "Workflow", of("runId"), of("workflowName"))
+            {
+                evs.push(
+                    base()
+                        .put("aid", Some(s("main")))
+                        .put("type", Some(s("workflow")))
+                        .put("batch", Some(s(&short_value(Some(run), 24))))
+                        .put("label", Some(s(&short_value(Some(label), 48)))),
+                );
+            }
+            evs
         }
         "PermissionRequest" => {
             let summary = if tool.is_some() { summarize(&tool_s, input) } else { String::new() };

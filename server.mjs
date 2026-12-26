@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
-import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions } from './lib/workflow.mjs';
+import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions, runName } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { RateCache } from './lib/tokrate.mjs';
@@ -393,10 +393,12 @@ export function createLabServer(opts) {
           if (rec.done && (a.status !== 'done' || (rec.failed && a.outcome !== 'failed'))) {
             out.push({ ts: a.endedAt ?? now, sid: ses.id, aid: rec.aid, type: 'agent_stop', ...(rec.failed ? { ok: false } : {}) });
           }
-          if (a.batch && rec.runState && !announced.has(a.batch)) {
+          if (a.batch && rec.run && !announced.has(a.batch)) {
             announced.add(a.batch);
-            const prev = ses.workflow?.findLast(e => e.batch === a.batch && e.runState);
-            if (prev?.runState !== rec.runState) out.push({ ts: now, sid: ses.id, aid: 'main', type: 'workflow', batch: a.batch, runState: rec.runState });
+            const rows = (ses.workflow || []).filter((e) => e.batch === a.batch);
+            const label = rows.some((e) => e.label) ? '' : runName(path.join(path.dirname(tp), ses.id), rec.run);
+            const runState = rows.findLast((e) => e.runState)?.runState === rec.runState ? '' : rec.runState;
+            if (label || runState) out.push({ ts: now, sid: ses.id, aid: 'main', type: 'workflow', batch: a.batch, ...(label && { label }), ...(runState && { runState }) });
           }
         }
       }

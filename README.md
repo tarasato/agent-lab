@@ -14,6 +14,8 @@ The main chip and up to 64 sub-agent chips have their own sockets. Follow the li
 
 Open **Runs** with Tab and Enter, or tap a run or phase on the map. Each computer node plugs in a board per run. Cities keep a quarter per run and a street per phase. The timeline uses one time scale across all phases. Select a row to open the agent card. Escape closes the panel.
 
+A run carries the name of its workflow script (`meta.name`). The answer to the launch gives it; for a run that was already going, the Lab reads it from `<session>/workflows/scripts/<name>-wf_<run>.js`, or from the run file once the run has ended. Until a name is known the map shows a number and the lists show the run id.
+
 Green means done, cyan means working, and a red × marks failure. Outlines appear only for named upcoming phases. Live counts cover observed agents, with retries counted once by agent ID. Without a final run status, the Lab infers the result from the agents it has seen. Finished runs dim for ten minutes, then move to **Recent runs** (last ten per session). Reload restores the server's in-memory history.
 
 Try `npm run demo:swarm` and choose **All computer nodes**. About a minute in, **Release** has four phases, 50 agents and one failure, alongside a completed warm-up and an active audit.
@@ -202,7 +204,7 @@ Reads `~/.claude/projects/<project>/<session>.jsonl`, `<session>/subagents/agent
 Sub-agent status is also read from the files Claude Code keeps (read-only), in every mode:
 
 - **Workflow journal** `<session>/subagents/workflows/wf_<run>/journal.jsonl`: an agent with a `result` line is done; one with only `started` is still working.
-- **Whole run ended**: `<session>/workflows/wf_<run>.json` exists with a final `status` (e.g. `completed`) → every agent of that run is done. Only the `status` field is used. A stopped run can be resumed under the same id while the old file is still there: an agent that writes more than 2 seconds after the file is at work, and the run is running again.
+- **Whole run ended**: `<session>/workflows/wf_<run>.json` exists with a final `status` (e.g. `completed`) → every agent of that run is done. Only the `status` and `workflowName` fields are used. A stopped run can be resumed under the same id while the old file is still there: an agent that writes more than 2 seconds after the file is at work, and the run is running again.
 - **Transcript end**: the last record of a finished sub-agent is a tool result with `toolEndsTurn: true` (StructuredOutput / SubagentHandback); plain sub-agents may also end with an `end_turn` reply.
 - Still: a sub-agent whose transcript has not grown for 15–20 minutes is closed.
 

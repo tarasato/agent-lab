@@ -223,6 +223,25 @@ test('city view: the workflow quarter sign is drawn even when zoomed out to the 
   assert.ok(texts.some(t => /^WORKFLOW 1 .*failed 1/.test(t.s)));
 });
 
+test('city view: a workflow run shows its own name on the sign, the board and the card, also when the name comes later', () => {
+  const h = harness();
+  const id = 'wf_100797c5-2b6';
+  h.session = mkSession('s1', [agent('a1', 1, { phase: 'Build', batch: id })]);
+  h.tick(16, 10);
+  h.city.onKey({ key: '0' });
+  h.city.focusAgent('a1');
+  const drawn = () => { h.advance(5000); h.tick(16, 2); texts.length = 0; h.tick(16, 1); h.interval(); return texts.map((t) => t.s); };
+  let now = drawn();
+  assert.ok(now.some((s) => s.startsWith('WORKFLOW 1 · ')) && now.includes(id + ' '), 'without a name: a number on the map, the whole id on the board');
+  assert.match(h.card.innerHTML, /Workflow 1/);
+  h.session.workflow = [{ ts: h.clock, batch: id, label: 'records-last-mends' }];
+  now = drawn();
+  assert.ok(now.some((s) => s.startsWith('RECORDS-LAST-MENDS · ')), 'sign on the map');
+  assert.ok(now.includes('records-last-mends '), 'row on the board');
+  assert.match(h.card.innerHTML, /records-last-mends/);
+  assert.doesNotMatch(h.card.innerHTML, /Workflow 1/);
+});
+
 test('city view: the info card does not rebuild its buttons while only the running time changes', () => {
   const h = harness();
   h.session = mkSession('s1', [agent('a1', 1)]);
