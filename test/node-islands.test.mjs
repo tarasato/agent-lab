@@ -275,6 +275,33 @@ test('a run board is a tree: one line down the middle of its name plate, a branc
   }
 });
 
+test('agents side by side share the wire between them, with a branch to the left and to the right', () => {
+  for (const [crew, cols] of [[1, 1], [3, 1], [5, 1], [12, 2], [30, 3], [64, 4]]) {
+    const state = createState(), b = N.newBoard(), msg = crew + ' agents';
+    for (let i = 0; i < crew; i++) event(state, 'a' + i, 'agent_start', { ts: ts + i, batch: 'w', phase: 'P' });
+    for (let i = 0; i < 6; i++) event(state, 'z' + i, 'agent_start', { ts: ts + 99, batch: 'w', phase: 'Q' + i });
+    N.populate(b, state.sessions.s, ts + 1000);
+    const { box, chips } = b.expansions[0].blocks[0], xs = [...new Set(chips.map(c => c.box.x))].sort((p, q) => p - q);
+    assert.equal(xs.length, cols, msg);
+    const wires = xs.map(x => { // the side where each column is plugged in, and where its wire runs down
+      const own = chips.filter(c => c.box.x === x).map(({ box: r, path }) => {
+        const end = path.at(-1).x, down = path.filter((p, i) => i && p.x === path[i - 1].x).at(-1);
+        return [end === r.x ? 'left' : end === r.x + r.w ? 'right' : 'top', Math.round(down.x)];
+      });
+      for (const one of own) assert.deepEqual(one, own[0], msg + ': one wire per column');
+      return own[0];
+    });
+    if (crew === 1) { assert.deepEqual(wires, [['top', Math.round(N.centre(box).x)]]); continue; }
+    wires.forEach(([side, at], c) => {
+      const pair = (c | 1) < cols;
+      assert.equal(side, pair && !(c % 2) ? 'right' : 'left', msg);
+      if (pair) assert.equal(at, wires[c | 1][1], msg + ': the two share it');
+      assert.ok(chips.every(({ box: r }) => at < r.x - 9 || at > r.x + r.w + 9), msg + ': with room on both sides');
+    });
+    if (cols === 2) assert.equal(wires[0][1], Math.round(N.centre(box).x), 'straight down from the card');
+  }
+});
+
 test('the state of a step is a mark, a word and a colour; only a step at work has a moving light', () => {
   const state = createState(), b = N.newBoard(), t = I18N.en.runs;
   event(state, 'main', 'prompt');
