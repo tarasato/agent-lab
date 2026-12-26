@@ -54,6 +54,9 @@ test('normalizeHook: every hook event becomes the right lab event', () => {
   assert.deepEqual([post.type, post.ok, post.summary], ['tool_end', true, 'b.md']);
   assert.equal(one({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'npm test' } })[0].ok, false);
   assert.equal(one({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, tool_response: { interrupted: true } })[0].ok, false);
+  const launch = { hook_event_name: 'PostToolUse', tool_name: 'Workflow', tool_input: { script: 'x' }, tool_response: { status: 'async_launched', runId: 'wf_1', workflowName: 'release-notes' } };
+  assert.deepEqual(one(launch).map((e) => [e.type, e.aid, e.batch, e.label]), [['tool_end', 'main', undefined, undefined], ['workflow', 'main', 'wf_1', 'release-notes']]);
+  assert.equal(one({ ...launch, tool_response: 'text' }).length, 1);
   assert.equal(one({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'rm -rf x' } })[0].type, 'wait');
   assert.equal(one({ hook_event_name: 'Notification', message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' })[0].type, 'wait');
   assert.equal(one({ hook_event_name: 'Notification', message: 'Claude is waiting for your input', notification_type: 'idle_prompt' })[0].type, 'stop');

@@ -214,6 +214,8 @@ const wfFs = {
     c.wf.agent(r3, 'w5', c.wf.wmeta('Fix lint', 'Fix'), [c.wf.work('w5a', c.epoch + 2000, 'Edit', { file_path: '/src/l.ts', old_string: 'x', new_string: 'y' })]);
     c.wf.agent(r3, 'w6', c.wf.wmeta('Fix types', 'Fix'), [c.wf.work('w6a', c.epoch + 2100, 'Bash', { command: 'npx tsc --noEmit' })]);
     fs.writeFileSync(path.join(r3, 'journal.jsonl'), ['w5', 'w6'].map((a) => L({ type: 'started', agentId: a, label: a, phase: 'Fix' })).join('\n') + '\n');
+    fs.mkdirSync(path.join(c.wf.ses, 'workflows', 'scripts'));
+    fs.writeFileSync(path.join(c.wf.ses, 'workflows', 'scripts', 'fix-checks-wf_r3.js'), ''); // names the run
   },
   w5Works: (c) => fs.appendFileSync(path.join(c.wf.sub, 'workflows', 'wf_r3', 'agent-w5.jsonl'), [
     L({ type: 'user', timestamp: iso(c.epoch + 3000), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w5a-tu', content: 'ok' }] } }),

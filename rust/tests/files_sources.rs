@@ -133,6 +133,33 @@ fn resumed_run_shows_its_agents_again() {
 }
 
 #[test]
+fn run_is_named_once_by_its_script_or_by_its_run_file() {
+    let f = fixture(&[("a1", "Build", "build", Running)]);
+    let mut lab = Lab::new();
+    let workflows = f.session_dir.join("workflows");
+    let script = workflows.join("scripts").join(format!("release-notes-{}.js", f.run));
+    write(&workflows.join("scripts/other-wf_run2.js"), "");
+    lab.backfill(&f.root, None);
+    let rows = |lab: &Lab| -> Vec<[String; 3]> {
+        let rows = &lab.state.sessions.get(&f.sid).unwrap().workflow;
+        rows.iter().map(|e| [s(e, "batch"), s(e, "label"), s(e, "runState")]).collect()
+    };
+    assert!(lab.sync().is_empty(), "no name known, nothing to tell");
+    write(&script, "");
+    assert_eq!([lab.sync().len(), lab.sync().len()], [1, 0]);
+    assert_eq!(rows(&lab), [[f.run.as_str(), "release-notes", ""]]);
+    // launched again from the script of another run: only the run file knows the name
+    std::fs::remove_file(&script).unwrap();
+    lab.state.sessions.get_mut(&f.sid).unwrap().workflow.clear();
+    let name = format!("notes token=abc123def456 {}", "and more ".repeat(9));
+    write(&workflows.join(format!("{}.json", f.run)), &l(json!({ "status": "completed", "workflowName": name })));
+    assert_eq!([lab.sync().len(), lab.sync().len()], [2, 0]);
+    let label = lab.journals.run_name(&f.session_dir, &f.run);
+    assert_eq!(rows(&lab), [[f.run.as_str(), label.as_str(), "done"]]);
+    assert!(label.starts_with("notes ") && label.ends_with('…') && !label.contains("abc123def456"), "{label}");
+}
+
+#[test]
 fn backfill_window_skip_and_max_sessions() {
     let tmp = TempDir::new("agentlab-bf-");
     let root = tmp.path();

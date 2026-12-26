@@ -176,6 +176,14 @@ fn normalize_hook_every_event() {
             ["ok"],
         false
     );
+    let launch = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Workflow",
+        "tool_response": { "status": "async_launched", "runId": "wf_1", "workflowName": "release-notes" } });
+    let evs = normalize_hook_at(&launch, None, 1.0);
+    assert_eq!(evs.len(), 2);
+    assert_eq!(
+        evs[1],
+        json!({ "ts": 1, "sid": "s1", "aid": "main", "type": "workflow", "batch": "wf_1", "label": "release-notes" })
+    );
     assert_eq!(
         one(
             json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": "rm -rf x" } })

@@ -4,6 +4,7 @@
 //! (`{"type":"started","agentId",...}` ... `{"type":"result","agentId",...}`) and
 //! `<project>/<sid>/workflows/wf_<run>.json` (written when the run ends). A stopped run can be
 //! resumed under the same id: the old run file stays until the run ends again.
+//! The run's script is `<project>/<sid>/workflows/scripts/<name>-wf_<run>.js`, there from the start.
 //! Transcripts: a finished sub-agent's last real record is a tool_result with `"toolEndsTurn": true`;
 //! older plain sub-agents end with an `end_turn` reply.
 
@@ -43,12 +44,14 @@ pub struct JournalRec {
 }
 
 /// The run file `<sessionDir>/workflows/<run>.json` (default: there is none).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunFile {
     pub mtime: f64,
     pub size: u64,
     /// `""`, `running`, or how the run ended: `done` / `failed` / `stopped`
     pub state: &'static str,
+    /// `workflowName`
+    pub name: String,
 }
 
 impl RunFile {
@@ -165,6 +168,19 @@ impl JournalCache {
         r.is_final() && !r.is_resumed(mtime)
     }
 
+    /// `runName(sessionDir, run)`: the name the script of a workflow run gave itself, from the run file,
+    /// before that from the file name of the script. Empty when unknown (a script launched again under a
+    /// new run id has no file of its own).
+    pub fn run_name(&mut self, session_dir: &Path, run: &str) -> String {
+        let mut name = self.run_file(session_dir, run).name;
+        if name.is_empty() {
+            let end = format!("-{run}.js");
+            let files = safe_readdir(&session_dir.join("workflows").join("scripts"));
+            name = files.iter().find_map(|f| f.strip_suffix(end.as_str())).unwrap_or_default().to_string();
+        }
+        short(&name, 48)
+    }
+
     fn run_file(&mut self, session_dir: &Path, run: &str) -> RunFile {
         if !safe_id(run) {
             return RunFile::default();
@@ -173,11 +189,13 @@ impl JournalCache {
         let Ok(st) = std::fs::metadata(&f) else { return RunFile::default() };
         let (mtime, size) = (mtime_ms(&st), st.len());
         if let Some(r) = self.runs.get(&f).filter(|r| r.mtime == mtime && r.size == size) {
-            return *r;
+            return r.clone();
         }
-        let state = match read_json(&f) {
+        let j = read_json(&f);
+        let name = j.as_ref().and_then(|j| field(j, "workflowName")).and_then(Value::as_str).unwrap_or_default();
+        let state = match &j {
             Some(j) => {
-                let s = field(&j, "status").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
+                let s = field(j, "status").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
                 match s.as_str() {
                     "" => "",
                     "running" | "pending" | "started" | "queued" => "running",
@@ -188,8 +206,8 @@ impl JournalCache {
             }
             None => "",
         };
-        let r = RunFile { mtime, size, state };
-        self.runs.insert(f, r);
+        let r = RunFile { mtime, size, state, name: name.to_string() };
+        self.runs.insert(f, r.clone());
         if self.runs.len() > RUN_CACHE_MAX {
             self.runs.shift_remove_index(0);
         }

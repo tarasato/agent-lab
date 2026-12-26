@@ -88,11 +88,23 @@ pub fn sync(
                         }
                         out.push(e);
                     }
-                    if !a.batch.is_empty() && !rec.run_state.is_empty() && announced.insert(&a.batch) {
-                        let prev =
-                            ses.workflow.iter().rev().find(|v| v["batch"] == a.batch && v["runState"].is_string());
-                        if !prev.is_some_and(|v| v["runState"] == rec.run_state) {
-                            out.push(serde_json::json!({"ts": num_value(now), "sid": ses.id, "aid":"main", "type":"workflow", "batch":a.batch, "runState":rec.run_state}));
+                    if !a.batch.is_empty() && !rec.run.is_empty() && announced.insert(&a.batch) {
+                        let last = |k: &str| {
+                            let mut rows = ses.workflow.iter().rev().filter(|v| v["batch"] == a.batch);
+                            rows.find_map(|v| v[k].as_str().filter(|x| !x.is_empty()))
+                        };
+                        let mut e = serde_json::json!({"ts": num_value(now), "sid": ses.id, "aid": "main", "type": "workflow", "batch": a.batch});
+                        if last("label").is_none() {
+                            let name = journals.run_name(&dirname(tp).join(&ses.id), &rec.run);
+                            if !name.is_empty() {
+                                e["label"] = name.into();
+                            }
+                        }
+                        if !rec.run_state.is_empty() && last("runState") != Some(rec.run_state) {
+                            e["runState"] = rec.run_state.into();
+                        }
+                        if e.get("label").is_some() || e.get("runState").is_some() {
+                            out.push(e);
                         }
                     }
                 }

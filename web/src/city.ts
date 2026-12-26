@@ -1172,7 +1172,7 @@ export function createWorld(env: CityEnv) {
     if (hit.kind === 'repo') { const K = countries.get(hit.sid!); const b = K && K.city!.byId[hit.id] as C.RepoBlock | undefined; return b ? `${T.city.repo}: ${b.label}` : ''; }
     if (hit.kind === 'fold') { const K = countries.get(hit.sid!); return K ? (isFolded(K) ? T.city.unfold : T.city.fold) : ''; }
     if (hit.kind === 'flag') { const K = countries.get(hit.sid!); return K && K.wc ? `${K.wc.name}${K.sleeping ? ' · ' + T.city.asleep : ''}` : ''; }
-    if (hit.kind === 'quarter') { const K = countries.get(hit.sid!); const q = K && K.city!.quarters.find((x) => x.key === hit.id); return q ? q.label : ''; }
+    if (hit.kind === 'quarter') { const K = countries.get(hit.sid!); const q = K && K.city!.quarters.find((x) => x.key === hit.id); return q ? quarterName(K, q) : ''; }
     return '';
   }
   view.addEventListener('pointerup', up);
@@ -1652,20 +1652,25 @@ export function createWorld(env: CityEnv) {
     return lines.map((l) => clip(c, l, max));
   }
 
+  function runOf(K: Country, q: C.CityQuarter): Run | undefined {
+    return q.kind === 'workflow' ? K.wc?.runs?.visible.find(r => r.id === q.key.slice(3)) : undefined;
+  }
+  /** Looked up on every draw: the name of a run can arrive after its quarter was built. */
+  const quarterName = (K: Country, q: C.CityQuarter) => runOf(K, q)?.name || q.label;
+
   // quarter signs + street plaques: the quarter sign goes first; a street
   // plaque that would cover it moves onto the sign's row, right of the sign
   function quarterSigns(c: CanvasRenderingContext2D, K: LiveCountry, s: Session | null, k: number, D: number, plaques: Rect[]) {
     const ox = K.wc.x, oy = K.wc.y;
     const pfs = Math.max(Math.round(9 * D), Math.round(k * 3));
     const signs = new Map<C.CityQuarter, Rect>();
-    const runOf = (q: C.CityQuarter) => q.kind === 'workflow' ? K.wc.runs?.visible.find(r => r.id === q.key.slice(3)) : undefined;
     const at = now();
     const inV = (r: Rect) => C.inView(cam!, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
     c.textAlign = 'left';
     c.font = font(pfs, 800);
     for (const q of K.city.quarters) {
       if (!inV(q)) continue;
-      const run = runOf(q);
+      const run = runOf(K, q);
       const qt = run ? runPlaque(run, q.label, at, T.runs) : q.label.toUpperCase();
       const qp = S(ox + q.x + 6, oy + q.y + C.QUARTER_HEAD / 2, k);
       if (run) qp.y -= Math.max(0, pfs * 1.3 + 2 * D - (C.QUARTER_HEAD / 2 + 4) * k);
@@ -1683,7 +1688,7 @@ export function createWorld(env: CityEnv) {
     for (const q of K.city.quarters) {
       if (!inV(q)) continue;
       let first = true;
-      const run = runOf(q);
+      const run = runOf(K, q);
       for (const [index, st] of q.streets.entries()) {
         const phase = run?.phases[index];
         if (!st.label && !phase) continue;
@@ -2047,7 +2052,7 @@ export function createWorld(env: CityEnv) {
     const agentRow: Seg[] = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
     const lines: Seg[][] = [...(sl as Seg[][]), agentRow];
     for (const r of heraldRuns(s.id)) {
-      lines.push([[runTitle(r, T.runs).slice(0, 12) + ' ', colors[r.state]], [elapsed(r, nowMs) + ' · ' + progress(r, T.runs), r.failed ? colors.failed : '#e8ecff']]);
+      lines.push([[runTitle(r, T.runs) + ' ', colors[r.state]], [elapsed(r, nowMs) + ' · ' + progress(r, T.runs), r.failed ? colors.failed : '#e8ecff']]);
     }
     return lines;
   }
@@ -2233,7 +2238,7 @@ export function createWorld(env: CityEnv) {
       const rate = rt ? `<span class="tok${rt.live ? '' : ' old'}">${rt.text}</span>` : '';
       const pm = ag.status === 'done' ? null : agentPerm(s, ag);
       const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
-      const where = K.node && ag.phase ? `<div class="sub">${esc(T.city.phase)}: ${esc(ag.phase)}</div>` : q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(q.q.label)}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
+      const where = K.node && ag.phase ? `<div class="sub">${esc(T.city.phase)}: ${esc(ag.phase)}</div>` : q ? `<div class="sub">${esc(T.city.quarter)}: ${esc(quarterName(K, q.q))}${q.s.label ? ` · ${esc(T.city.phase)}: <i class="dot" style="background:${q.s.color}"></i> ${esc(q.s.label)}` : ''}</div>` : '';
       const rp = ag.repo && s!.repos && s!.repos[ag.repo];
       const repo = rp ? `<div class="sub">${esc(T.city.repo)}: ${esc(rp.name)}${rp.branch ? ' · ' + esc(rp.branch) : ''}</div>` : '';
       const following = mode === 'follow' && followKey === selected.id;
@@ -2273,9 +2278,9 @@ export function createWorld(env: CityEnv) {
       if (!q) { selected = null; card.hidden = true; return; }
       const rows = q.streets.map((st) => {
         const done = st.houses.filter((h) => !s || !s.agents[h.aid] || s.agents[h.aid].status === 'done').length;
-        return `<div class="sub"><i class="dot" style="background:${st.color}"></i> ${esc(st.label || q.label)} · ${done}/${st.houses.length} ${esc(T.groups.done)}</div>`;
+        return `<div class="sub"><i class="dot" style="background:${st.color}"></i> ${esc(st.label || quarterName(K, q))} · ${done}/${st.houses.length} ${esc(T.groups.done)}</div>`;
       }).join('');
-      html = `<div class="row"><b>${esc(q.label)}</b>${closeX()}</div>${rows}`;
+      html = `<div class="row"><b>${esc(quarterName(K, q))}</b>${closeX()}</div>${rows}`;
     } else if (selected.kind === 'flag' || (selected.kind === 'landmark' && selected.act === 'fly')) {
       const st = countryStatus(s, now(), idleAfter);
       const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${st.working} ${T.monitor.working} · ${st.idle} ${T.monitor.idle}${st.waiting ? ` · ${st.waiting} ${T.groups.waiting}` : ''}`;
