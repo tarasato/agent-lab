@@ -1,6 +1,6 @@
 // A snapshot projection, independent of wall clock, DOM, feed length and event delivery order.
 import type { Agent, LabEvent, Session } from './types.mjs';
-import { short } from './redact.mjs';
+import { short, NAME_MAX } from './redact.mjs';
 
 export const RUN_KEEP_MS = 600_000;
 type Result = NonNullable<LabEvent['runState']>;
@@ -52,17 +52,13 @@ export function runsFor(s: Source): Run[] {
   for (const [id, rows] of batches) {
     const events = (s.workflow || []).filter(e => e.batch === id).sort((a, b) => a.ts - b.ts);
     const byPhase = new Map<string, Worker[]>();
-    const order = new Map<string, number>();
     let name = '', result: Result | undefined, finished: number | null = null;
     for (const ev of events) {
       if (ev.label) name = short(ev.label, 32);
-      if (ev.phase) {
-        const phase = short(ev.phase, 24);
-        if (!order.has(phase)) order.set(phase, ev.ts);
-        byPhase.set(phase, []);
-      }
+      if (ev.phase) byPhase.set(short(ev.phase, 24), []);
       if (ev.runState) { result = ev.runState; finished = result === 'running' ? null : ev.ts; }
     }
+    const announced = [...byPhase.keys()];
     const ordered = [...rows.values()].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     const start = Math.min(ordered[0]?.startedAt ?? Infinity, events[0]?.ts ?? Infinity);
     let stopped = false;
@@ -70,11 +66,10 @@ export function runsFor(s: Source): Run[] {
       const phase = short(a.phase || '', 24);
       const spawn = a.parentToolUseId && s.spawns?.[a.parentToolUseId];
       const end = a.endedAt ?? (a.status === 'done' ? a.lastAt ?? a.startedAt : finished);
-      order.set(phase, Math.min(a.startedAt, order.get(phase) ?? Infinity));
       stopped ||= a.outcome === 'stopped';
       const state = end != null ? a.outcome === 'failed' ? 'failed' : 'done'
         : a.status === 'waiting' || a.status === 'idle' ? 'waiting' : 'working';
-      const worker: Worker = { id: a.id, label: short(a.label || a.id, 40), phase, state,
+      const worker: Worker = { id: a.id, label: short(a.label || a.id, NAME_MAX), phase, state,
         parent: a.parentId || (spawn ? spawn.parent || 'main' : undefined), start: a.startedAt, end };
       if (!byPhase.has(phase)) byPhase.set(phase, []);
       byPhase.get(phase)!.push(worker);
@@ -85,11 +80,20 @@ export function runsFor(s: Source): Run[] {
       : result === 'running' && !s.ended ? 'running' : workers.some(a => a.state === 'failed') ? 'failed' : 'done';
     const closed = state !== 'running';
     const end = closed ? Math.max(start, finished ?? 0, ...workers.map(a => a.end ?? 0)) : null;
+    // Announced phases keep the order of the script, also when a later one started first. One without
+    // agents is still to come, unless a later one has begun: then it was over before the lab looked, or
+    // skipped. A run that ended has nothing to come.
+    const order = new Map([...byPhase].map(([phase, agents]) => [phase, agents[0]?.start ?? Infinity]));
+    let from = -Infinity;
+    for (const phase of announced.slice(0, announced.findLastIndex(p => byPhase.get(p)!.length) + 1)) {
+      if (byPhase.get(phase)!.length) from = Math.max(from, order.get(phase)!);
+      order.set(phase, from);
+    }
     const phases: Phase[] = [];
     for (const [phase, agents] of byPhase) {
-      if (!agents.length && closed) continue;
-      const n = stats(agents, closed);
-      const ps = !n.count ? 'coming' : n.working ? 'running' : n.waiting ? 'waiting' : n.failed ? 'failed'
+      const n = stats(agents, closed), coming = order.get(phase) === Infinity;
+      if (coming && closed) continue;
+      const ps = coming ? 'coming' : n.working ? 'running' : n.waiting ? 'waiting' : n.failed ? 'failed'
         : agents.some(a => rows.get(a.id)?.outcome === 'stopped') ? 'stopped' : 'done';
       phases.push({ ...n, name: phase, agents, state: ps, start: agents[0]?.start ?? null,
         end: !n.count || n.working || n.waiting ? null : Math.max(...agents.map(a => a.end!)) });

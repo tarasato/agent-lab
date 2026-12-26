@@ -721,6 +721,8 @@ function renderPanel(force?: boolean) {
   $('tab-thoughts').textContent = T.thoughts.tab;
   $('log-toggle').textContent = T.sheet.closeLabel;
   $('log-show').textContent = T.sheet.openLabel;
+  $('panel-close').textContent = T.sheet.close;
+  $('panel-close').setAttribute('aria-label', T.sheet.closeLabel); $('panel-close').title = T.sheet.closeLabel + ' (L)';
   $('thoughts-h').textContent = T.thoughts.title;
   $('thoughts-close').textContent = '✕'; $('thoughts-close').classList.add('x-close');
   $('thoughts-close').setAttribute('aria-label', T.thoughts.close); $('thoughts-close').title = T.thoughts.close;
@@ -740,6 +742,7 @@ function setLogHidden(hidden: boolean) {
   $('log-show').hidden = !hidden;
   $('log-toggle').hidden = hidden;
   $('sheet-toggle').textContent = hidden ? T.sheet.open : T.sheet.close;
+  $('sheet-toggle').classList.toggle('x-close', !hidden);
   $('sheet-toggle').setAttribute('aria-expanded', hidden ? 'false' : 'true');
   $('sheet-toggle').setAttribute('aria-label', hidden ? T.sheet.openLabel : T.sheet.closeLabel);
   $('sheet-toggle').title = (hidden ? T.sheet.openLabel : T.sheet.closeLabel) + ' (L)';
@@ -843,7 +846,7 @@ $('agents').addEventListener('click', (e) => {
   li.classList.toggle('expanded');
 });
 $('expand-all').addEventListener('click', () => { allExpanded = !allExpanded; expanded.clear(); renderPanel(true); });
-$('log-toggle').addEventListener('click', () => setLogHidden(true));
+for (const id of ['log-toggle', 'panel-close']) $(id).addEventListener('click', () => setLogHidden(true));
 $('log-show').addEventListener('click', () => setLogHidden(false));
 window.addEventListener('keydown', (e) => {
   if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) as string)) setLogHidden(!$('main').classList.contains('log-hidden'));

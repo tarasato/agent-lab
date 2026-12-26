@@ -4,13 +4,14 @@
 //! (`{"type":"started","agentId",...}` ... `{"type":"result","agentId",...}`) and
 //! `<project>/<sid>/workflows/wf_<run>.json` (written when the run ends). A stopped run can be
 //! resumed under the same id: the old run file stays until the run ends again.
-//! The run's script is `<project>/<sid>/workflows/scripts/<name>-wf_<run>.js`, there from the start.
+//! The run's script is `<project>/<sid>/workflows/scripts/<name>-wf_<run>.js`, there from the start: its
+//! file name gives the run a name, `meta.phases` its steps before they have an agent.
 //! Transcripts: a finished sub-agent's last real record is a tool_result with `"toolEndsTurn": true`;
 //! older plain sub-agents end with an `end_turn` reply.
 
 use crate::js::{birthtime_ms, mtime_ms};
 use crate::meta::{read_agent_meta, read_json, safe_id, safe_readdir, short_if_string, workflow_dirs};
-use crate::redact::short;
+use crate::redact::{short, NAME_MAX};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
 use std::fs::File;
@@ -19,6 +20,9 @@ use std::path::{Path, PathBuf};
 
 pub const JOURNAL_MAX_FILES: usize = 200;
 const RUN_CACHE_MAX: usize = 500;
+/// `meta` is the first statement of a script.
+const SCRIPT_HEAD_BYTES: u64 = 64 * 1024;
+const PHASES_MAX: usize = 24;
 /// The last records of a stopped agent land about 0.1 s after the run file. An agent that writes
 /// later than this belongs to a resumed run.
 const RUN_LATE_WRITE_MS: f64 = 2000.0;
@@ -141,7 +145,7 @@ impl JournalCache {
             match field(&j, "type").and_then(Value::as_str) {
                 Some("started") => {
                     let s = Started {
-                        label: short_if_string(field(&j, "label"), 40),
+                        label: short_if_string(field(&j, "label"), NAME_MAX),
                         phase: short_if_string(field(&j, "phase"), 24),
                     };
                     rec.results.shift_remove(aid);
@@ -169,14 +173,12 @@ impl JournalCache {
     }
 
     /// `runName(sessionDir, run)`: the name the script of a workflow run gave itself, from the run file,
-    /// before that from the file name of the script. Empty when unknown (a script launched again under a
-    /// new run id has no file of its own).
+    /// before that from the file name of the script. Empty when unknown.
     pub fn run_name(&mut self, session_dir: &Path, run: &str) -> String {
         let mut name = self.run_file(session_dir, run).name;
         if name.is_empty() {
-            let end = format!("-{run}.js");
-            let files = safe_readdir(&session_dir.join("workflows").join("scripts"));
-            name = files.iter().find_map(|f| f.strip_suffix(end.as_str())).unwrap_or_default().to_string();
+            name = script_file(session_dir, run);
+            name.truncate(name.len().saturating_sub(run.len() + 4)); // `-<run>.js`
         }
         short(&name, 48)
     }
@@ -213,6 +215,75 @@ impl JournalCache {
         }
         r
     }
+}
+
+/// File name of the script of a run. Empty when it has none (a script launched again under a new run id).
+fn script_file(session_dir: &Path, run: &str) -> String {
+    let end = format!("-{run}.js");
+    let files = safe_readdir(&session_dir.join("workflows").join("scripts"));
+    files.into_iter().find(|f| f.ends_with(&end)).unwrap_or_default()
+}
+
+/// `runPhases(sessionDir, run)`: the steps the script of a workflow run declares, in their order. Empty
+/// when unknown.
+pub fn run_phases(session_dir: &Path, run: &str) -> Vec<String> {
+    let name = script_file(session_dir, run);
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let file = session_dir.join("workflows").join("scripts").join(name);
+    let head = read_from(&file, 0, SCRIPT_HEAD_BYTES).unwrap_or_default();
+    let titles = script_phases(&String::from_utf8_lossy(&head));
+    let unique: IndexSet<String> = titles.iter().map(|p| short(p, 24)).filter(|p| !p.is_empty()).collect();
+    unique.into_iter().take(PHASES_MAX).collect()
+}
+
+/// `scriptPhases(src)`: titles of `phases` in the `meta` of a workflow script. `meta` has to be a plain
+/// literal, so this only walks its strings, keys and brackets: the script is never run.
+pub fn script_phases(src: &str) -> Vec<String> {
+    let (mut out, mut open) = (Vec::new(), Vec::new()); // open: for each bracket, the key it is the value of
+    let (mut key, mut word) = (String::new(), String::new());
+    let meta = src.match_indices("const meta").find_map(|(i, m)| {
+        let s = src[i + m.len()..].trim_start().strip_prefix('=')?.trim_start();
+        s.starts_with('{').then_some(s)
+    });
+    let mut it = meta.unwrap_or_default().chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '/' if matches!(it.peek(), Some('/' | '*')) => {
+                let line = it.next() == Some('/');
+                let mut prev = ' ';
+                let mut ends = |c| line && c == '\n' || !line && std::mem::replace(&mut prev, c) == '*' && c == '/';
+                if !it.any(&mut ends) {
+                    break;
+                }
+            }
+            '"' | '\'' | '`' => {
+                word.clear();
+                while let Some(d) = it.next().filter(|&d| d != c) {
+                    word.extend(if d == '\\' { it.next() } else { Some(d) });
+                }
+                if key == "title" && open.len() == 3 && open[1] == "phases" {
+                    out.push(word.clone());
+                }
+            }
+            ':' => key = std::mem::take(&mut word),
+            '{' | '[' => {
+                open.push(std::mem::take(&mut key));
+                word.clear();
+            }
+            ',' | '}' | ']' => {
+                key.clear();
+                word.clear();
+                if c != ',' && open.pop().is_some() && open.is_empty() {
+                    break;
+                }
+            }
+            _ if c.is_ascii_alphanumeric() || c == '_' || c == '$' => word.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Read the last `bytes` of a file: (text, start offset).
@@ -290,7 +361,8 @@ pub struct AgentRec {
     pub done: bool,
     pub stale: bool,
     pub failed: bool,
-    /// state of the agent's workflow run; `running` again once a stopped run was resumed
+    /// state of the agent's workflow run: what its run file says, `running` before there is one and again
+    /// once a stopped run was resumed. `stopped` when it was left without a run file (all agents stale).
     pub run_state: &'static str,
     pub started: Option<Started>,
 }
@@ -345,7 +417,7 @@ pub fn session_agents(
                 birth: birth_or_mtime(&st),
                 done: false,
                 stale: now - mtime > idle_ms,
-                run_state: run_file.state,
+                run_state: "",
                 failed: journal.is_some_and(|j| j.failed.contains(aid)),
                 started: journal.and_then(|j| j.started.get(aid).cloned()),
             };
@@ -361,9 +433,16 @@ pub fn session_agents(
             }
             out.push(rec);
         }
-        if out[from..].iter().any(|r| run_file.is_resumed(r.mtime)) {
-            out[from..].iter_mut().for_each(|r| r.run_state = "running");
+        if run.is_empty() {
+            return;
         }
+        let run_state = match run_file.state {
+            _ if out[from..].iter().any(|r| run_file.is_resumed(r.mtime)) => "running",
+            "" if out[from..].iter().all(|r| r.stale) => "stopped",
+            "" => "running",
+            state => state,
+        };
+        out[from..].iter_mut().for_each(|r| r.run_state = run_state);
     };
     if plain {
         look(&mut out, &sub, "", None, RunFile::default());
@@ -420,6 +499,19 @@ pub fn start_event(sid: &str, rec: &AgentRec, ts: f64) -> Value {
         }
     }
     e
+}
+
+/// `lastWrite(projectDir, sid, aid)`: when the sub-agent last wrote to its transcript (0 when unknown).
+pub fn last_write(project_dir: &Path, sid: &str, aid: &str) -> f64 {
+    if project_dir.as_os_str().is_empty() || !safe_id(sid) || !safe_id(aid) {
+        return 0.0;
+    }
+    let sub = project_dir.join(sid).join("subagents");
+    let runs = workflow_dirs(&sub).into_iter().map(|w| w.dir);
+    std::iter::once(sub)
+        .chain(runs)
+        .find_map(|d| std::fs::metadata(d.join(format!("agent-{aid}.jsonl"))).ok())
+        .map_or(0.0, |st| mtime_ms(&st))
 }
 
 /// `agentFinished(projectDir, sid, aid, {journals})` (false when unknown).

@@ -1,24 +1,29 @@
 // Physical sockets are permanent addresses. Fill holes before extending a rack and never
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
 import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
-import { hash } from '/lib/world.mjs';
+import { hash, SLEEP_MS } from '/lib/world.mjs';
 export function islandStyle(sid, policy, override) {
     if (policy !== 'mixed')
         return policy;
     return override || (hash('node:' + sid) % 101 >= 51 ? 'node' : 'city');
 }
 export const LIMIT = 64, TRAVEL = 900;
+/** How long a trace blinks after something was sent along it. */
+export const BURST = 1060;
+/** A line that carries the calls of many agents rests in between, so that it stays lit most of the time. */
+export const REST = 2500;
 export const stations = ['microscope', 'computer', 'flask', 'centrifuge', 'antenna', 'tube', 'rocket', 'console', 'summon', 'talk'];
 export const centre = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
 const box = (x, y, w, h) => ({ x: x - w / 2, y: y - h / 2, w, h });
 export const main = box(500, 210, 218, 162);
 export const blocks = stations.map((id, i) => ({ id, ...box(i % 2 ? 856 : 144, 94 + Math.floor(i / 2) * 70, 152, 52) }));
 export const port = box(500, 40, 64, 36);
-/** Use the edge facing the Datacenter so the fibre never crosses its own packages. */
-export function socket(wc, to) {
+/** Use the edge facing the Datacenter so the fibre never crosses its own packages. `fed`: a run board
+ * hangs straight below the controller, so a fibre from below comes up on the near side of that line. */
+export function socket(wc, to, fed = false) {
     if (to.x < wc.x || to.x > wc.x + wc.w)
         return box(to.x < wc.x ? 34 : 966, 234, 36, 54);
-    return to.y < wc.y ? port : box(560, wc.h - 32, 54, 32);
+    return to.y < wc.y ? port : box(fed ? 440 : 560, wc.h - 32, 54, 32);
 }
 // Leave two separate channels below the last station, above the first row of pins.
 const workflowY = 416, fibreY = 436, firstRow = 488;
@@ -80,46 +85,92 @@ for (let i = 0; i < 63; i++)
     if (!slots.includes(i))
         slots.push(i);
 slots.push(67);
-/** One horizontal bus per run. The left trunk passes outside every daughterboard. */
-export function expansions(runs, top) {
+const STEP_H = 118, BEND = 12;
+// An agent of a run gets a chip with room for its whole name (NAME_MAX letters at most), well below its step.
+const JOB_H = 36, JOB_ROW = 46, GUTTER = 16, DROP = 60;
+/** Agents side by side under a step: one below the other up to eight, then a block about as wide as it is high. */
+const columns = (n) => Math.max(1, Math.round(Math.sqrt(n / 4)));
+/** A wire of upright and level legs, with its corners cut. */
+function bent(pts, cut) {
+    const p = pts.filter((q, i) => !i || q.x !== pts[i - 1].x || q.y !== pts[i - 1].y);
+    return p.flatMap((q, i) => {
+        const a = p[i - 1], z = p[i + 1];
+        if (!a || !z)
+            return [q];
+        if ((a.x === q.x) === (q.x === z.x))
+            return [];
+        const to = (o) => { const d = Math.hypot(o.x - q.x, o.y - q.y), u = Math.min(cut, d / 2) / d; return { x: q.x + (o.x - q.x) * u, y: q.y + (o.y - q.y) * u }; };
+        return [to(a), to(z)];
+    });
+}
+/** One board per run, laid out as a tree: the name plate, a stem down its middle, a branch per step and
+ * the agents of each step below it. `clear`: no sub-agent chips between the controller and the boards, so
+ * the first one plugs in straight from above. The others get their feed down the left side. */
+export function expansions(runs, top, clear = false) {
     const list = [];
     let width = 1000;
     for (const run of runs) {
-        const pitch = Math.max(216, Math.floor(872 / run.phases.length));
-        const w = pitch * run.phases.length + 32;
+        const even = Math.max(210, Math.floor(840 / run.phases.length));
+        const wide = run.phases.map(p => Math.max(even, columns(p.count) * 156 + 28));
+        const w = wide.reduce((a, b) => a + b) + 32, mid = 64 + w / 2;
         width = Math.max(width, w + 96);
-        const y = top + 16, bus = y + 60;
+        const y = top + 16, bus = y + 84, head = bus + 42, foot = head + STEP_H, split = foot + DROP / 2;
+        const start = { x: 500, y: main.y + main.h };
+        const feed = clear && !list.length ? [start, { x: 500, y: y + 7 }]
+            : [start, { x: 500, y: 328 }, { x: 412, y: workflowY }, { x: 76, y: workflowY }, { x: 52, y: workflowY + 24 },
+                { x: 52, y: y + 14 }, { x: 64, y: y + 26 }, { x: 74, y: y + 26 }];
+        const at = wide.map((p, i) => 80 + p / 2 + wide.slice(0, i).reduce((a, b) => a + b, 0));
+        /** Up to the bus, along it and down to a step. */
+        const over = (from, to, y0) => {
+            if (Math.abs(to - from) < 2 * BEND)
+                from = to;
+            return bent([{ x: from, y: y0 }, { x: from, y: bus }, { x: to, y: bus }, { x: to, y: head }], BEND);
+        };
         const blocks = run.phases.map((phase, i) => {
-            const x = 80 + pitch * i, cx = x + pitch / 2;
-            const r = box(cx, bus + 51, pitch - 28, 76);
-            const input = [{ x: 500, y: main.y + main.h }, { x: 500, y: 328 }, { x: 412, y: workflowY },
-                { x: 76, y: workflowY }, { x: 52, y: workflowY + 24 }, { x: 52, y: bus }, { x: cx, y: bus }, { x: cx, y: r.y }];
-            const cols = Math.floor((pitch - 12) / 66), step = (pitch - 12) / cols;
+            const cx = at[i], room = wide[i] - 28, n = phase.count;
+            const cols = Math.min(n, Math.max(columns(n), Math.floor((room + GUTTER) / (170 + GUTTER))));
+            // One row hangs below its step. More rows get a wire down the left of each column, with a branch per agent.
+            const rows = n > cols, cell = Math.min(230 + GUTTER, (rows ? room : room + GUTTER) / cols);
             const chips = phase.agents.map((worker, j) => {
-                const row = Math.floor(j / cols), n = Math.min(cols, phase.count - row * cols);
-                const px = cx + (j % cols - (n - 1) / 2) * step, py = bus + 122 + row * 44;
-                const path = [{ x: r.x, y: r.y + 54 }, { x: x + 3, y: r.y + 54 }, { x: x + 3, y: py - 21 },
-                    { x: px, y: py - 21 }, { x: px, y: py - 13 }];
-                return { worker, box: box(px, py, 54, 26), path };
+                const r = { x: cx + (j % cols - cols / 2) * cell + (rows ? GUTTER : GUTTER / 2), y: foot + DROP + Math.floor(j / cols) * JOB_ROW, w: cell - GUTTER, h: JOB_H };
+                const p = centre(r), down = rows ? r.x - 10 : p.x;
+                const path = bent([{ x: cx, y: foot }, { x: cx, y: split }, { x: down, y: split }, ...(rows ? [{ x: down, y: p.y }, { x: r.x, y: p.y }] : [{ x: down, y: r.y }])], 6);
+                return { worker, box: r, path, beat: -Infinity };
             });
-            return { phase, box: r, chips, input };
+            return { phase, box: { x: cx - room / 2, y: head, w: room, h: STEP_H }, chips, input: over(mid, cx, y + 46),
+                next: i + 1 < run.phases.length ? over(cx, at[i + 1], head) : null, beat: -Infinity, sent: -Infinity };
         });
-        const bottom = Math.max(bus + 110, ...blocks.map(b => b.chips.at(-1)?.box.y ?? 0)) + 54;
-        list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 }, blocks });
+        const bottom = Math.max(foot, ...blocks.map(b => b.chips.length ? b.chips.at(-1).box.y + JOB_H : 0)) + 28;
+        list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 }, feed, blocks, beat: -Infinity, sent: -Infinity });
         top = bottom;
     }
     // Leave room for the bottom connector and its diagonal turn below the last board.
     return { list, width, height: top + (runs.length ? 86 : 0) };
 }
 export function newBoard() {
-    return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity };
+    return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map() };
 }
+/** Changes when an agent calls a tool, moves to another station, fails, waits or stops. */
+const doing = (a) => [a.status, a.station, a.toolAt, a.result && !a.result.ok ? a.result.at : ''].join('/');
 /** Only agents seen alive get a return trip. Live agents always outrank departing ones. */
 export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
     const agents = Object.values(s.agents);
     const live = agents.filter(a => a.kind !== 'head' && !isWorkflow(a) && a.status !== 'done').sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     const occupied = new Set();
     const next = new Map();
+    const marks = new Map();
+    // Something new on a board that is already up is news. A page that just opened has missed nothing.
+    const beat = (key, mark) => {
+        const old = b.marks.get(key);
+        const at = old?.mark === mark ? old.at : old || b.signature ? now : -Infinity;
+        marks.set(key, { mark, at });
+        return at;
+    };
+    const relay = (key, calls) => {
+        const call = Math.max(-Infinity, ...calls), old = b.marks.get(key)?.at ?? -Infinity, at = call >= old + REST ? call : old;
+        marks.set(key, { mark: '', at });
+        return at;
+    };
     let spare = LIMIT - live.length;
     b.next = Infinity;
     for (const [id, chip] of b.chips) {
@@ -155,7 +206,8 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
         const spawn = a.parentToolUseId && s.spawns?.[a.parentToolUseId];
         const parent = a.parentId || (spawn && spawn.parent) || prev?.parent || 'main';
         const born = prev && !prev.end ? prev.born : b.signature || now - a.startedAt < 20000 ? now : -Infinity;
-        next.set(a.id, { agent: a, slot, address: slot < 0 ? 0 : Math.min(LIMIT, slots[slot] + 1), box: main, born, end: 0, parent });
+        next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent,
+            beat: beat(a.id, doing(a)), lane: activeStation(a, a.station) || prev?.lane || null });
     }
     b.chips = next;
     const subs = [...next.values()].filter(c => c.slot >= 0);
@@ -169,15 +221,26 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
         c.box = box(116 + col * 96, firstRow + r * 76, wide ? 164 : dense ? 70 : 82, count <= 6 ? 50 : dense ? 38 : 44);
     }
     b.baseHeight = row < 0 ? (runs.length ? firstRow : 452) : firstRow + row * 76 + 92;
-    const rack = expansions(runs, b.baseHeight);
+    const rack = expansions(runs, b.baseHeight, !count);
     b.expansions = rack.list;
     b.height = rack.height;
     b.width = rack.width;
     b.jobs.clear();
-    for (const e of rack.list)
-        for (const p of e.blocks)
-            for (const c of p.chips)
+    for (const e of rack.list) {
+        e.beat = beat('run/' + e.run.id, [e.run.state, ...e.run.phases.map(p => p.state)].join('/'));
+        for (const p of e.blocks) {
+            const { state, count: n, done, failed, waiting } = p.phase;
+            p.beat = beat(['step', e.run.id, p.phase.name].join('/'), [state, n, done, failed, waiting].join('/'));
+            for (const c of p.chips) {
+                const a = s.agents[c.worker.id];
+                c.beat = beat(c.worker.id, a ? doing(a) : c.worker.state);
                 b.jobs.set(c.worker.id, c);
+            }
+            p.sent = relay(['calls', e.run.id, p.phase.name].join('/'), p.chips.map(c => c.beat));
+        }
+        e.sent = relay('calls/' + e.run.id, e.blocks.flatMap(p => p.chips.map(c => c.beat)));
+    }
+    b.marks = marks;
     b.signature = b.height + '/' + subs.map(c => [c.slot, c.box.w, c.box.h].join('.')).sort().join(',') + (b.more.length ? '+' : '')
         + JSON.stringify(rack.list.map(e => e.blocks.map(p => p.chips.length)));
 }
@@ -195,6 +258,12 @@ export function activeStation(a, station) {
     if (a.status !== 'working' || station === 'coffee' || station === 'waiting')
         return null;
     return stations.find(id => id === station) || 'console';
+}
+/** The station whose trace is lit. A long call or a long thought sends no events, so an agent that went
+ * quiet (`shown` on its coffee break) keeps the light on while its call is open, or for ten minutes. */
+export function litStation(a, shown, now) {
+    const open = (a.toolAt ?? 0) > (a.result?.at ?? 0) || now - a.lastAt < SLEEP_MS;
+    return activeStation(a, shown === 'coffee' && open ? a.station : shown);
 }
 // The run from each package to its row bus is private, the side trunks are shared.
 // The horizontal part sits in the gutter above a row, clear of pins and labels.

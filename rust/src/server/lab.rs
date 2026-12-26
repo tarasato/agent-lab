@@ -918,6 +918,11 @@ impl Lab {
 
     /// `sync(now)`: returns the number of events published.
     pub fn sync_at(&mut self, now: f64) -> usize {
+        // country names come first (agent-name / custom-title can change)
+        let names = self.country_events(now, None);
+        if !names.is_empty() {
+            self.publish(names);
+        }
         // Tail sessions have no hook transcript entry. Include their workflow journals
         // for terminal status and late failures, leaving plain discovery to the tailer.
         let mut files = self.transcripts.clone();
@@ -943,8 +948,7 @@ impl Lab {
         if n > 0 {
             self.publish(out);
         }
-        // country names (agent-name / custom-title can change) + messages appended since the last tick
-        let mut extra = self.country_events(now, None);
+        // messages appended since the last tick
         let list: Vec<(String, PathBuf)> = self
             .state
             .sessions
@@ -952,7 +956,7 @@ impl Lab {
             .into_iter()
             .filter_map(|sid| self.transcripts.get(sid).map(|f| (sid.to_string(), f.clone())))
             .collect();
-        extra.extend(self.scanner.scan(&list));
+        let mut extra = self.scanner.scan(&list);
         extra.extend(self.rate_events(now));
         if !extra.is_empty() {
             self.publish(extra);

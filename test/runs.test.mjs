@@ -63,9 +63,36 @@ test('only declared phases come next, escaped detail has one common time scale a
   assert.equal(html.match(/class="run-track"/g).length, 2);
   assert.match(html, /Longest/);
   assert.match(html, /failed 1/);
-  assert.match(html, /up next/);
+  assert.match(html, /queued/);
   assert.ok(!html.includes('<img') && !html.includes('x'.repeat(41)));
   assert.ok(!detailHTML(r, 11000, I18N.th.runs).includes('Longest'));
+});
+
+test('steps keep the order of the script: over before the lab looked, at work, queued; between two steps the run goes on', () => {
+  const { add, s } = fixture();
+  const steps = () => runsFor(s)[0].phases.map(p => p.name + ' ' + p.state);
+  add(5, 'c', 'agent_start', { batch: 'w', phase: 'Check' });
+  for (const phase of ['Build', 'Check', 'Fix', 'Ship']) add(10, 'main', 'workflow', { batch: 'w', phase, runState: 'running' });
+  assert.deepEqual(steps(), ['Build done', 'Check running', 'Fix coming', 'Ship coming']);
+  add(20, 'x', 'agent_start', { batch: 'w', phase: 'Extra' }); // not in the script
+  add(30, 'c', 'agent_stop');
+  add(31, 'x', 'agent_stop');
+  assert.deepEqual(steps(), ['Build done', 'Check done', 'Extra done', 'Fix coming', 'Ship coming']);
+  assert.equal(runsFor(s)[0].state, 'running');
+  add(40, 's', 'agent_start', { batch: 'w', phase: 'Ship' });
+  add(50, 's', 'agent_stop', { ok: false });
+  add(60, 'main', 'workflow', { batch: 'w', runState: 'failed' });
+  assert.deepEqual(steps(), ['Build done', 'Check done', 'Fix done', 'Extra done', 'Ship failed']);
+  // stopped after the first step: what was still to come is not shown any more
+  for (const phase of ['One', 'Two']) add(70, 'main', 'workflow', { batch: 'v', phase, runState: 'running' });
+  add(71, 'o', 'agent_start', { batch: 'v', phase: 'One' });
+  add(72, 'main', 'workflow', { batch: 'v', runState: 'stopped' });
+  assert.deepEqual(runsFor(s)[1].phases.map(p => p.name), ['One']);
+  // the second step was quicker to start: the numbers still are those of the script
+  for (const phase of ['Trial', 'Read']) add(80, 'main', 'workflow', { batch: 'u', phase, runState: 'running' });
+  add(81, 'r', 'agent_start', { batch: 'u', phase: 'Read' });
+  add(82, 't', 'agent_start', { batch: 'u', phase: 'Trial' });
+  assert.deepEqual(runsFor(s)[2].phases.map(p => p.name), ['Trial', 'Read']);
 });
 
 test('run and phase plaques omit zero failures and finished work, even in an open run', () => {
@@ -96,7 +123,7 @@ test('localized agent counts on both board rows and in run details', () => {
     assert.equal(agentCount(2, t), many);
     const labels = [];
     const g = new Proxy({}, { get: (_, key) => s => { if (key === 'fillText') labels.push(s); } });
-    drawExpansions(g, board, t, 300, true, false, 1);
+    drawExpansions(g, board, t, 300, true, false);
     assert.equal(labels.filter(s => s.includes(one + ' ·') || s.includes(one + '   ·')).length, 2);
     const html = detailHTML(board.expansions[0].run, 300, t);
     assert.ok(html.includes(one + ' ·'));
@@ -150,8 +177,8 @@ test('swarm has two simultaneous runs, one finished, four phases and 50 individu
   assert.equal(board.chips.size, 1);
   assert.equal(board.jobs.size, 52);
   const draw = (time, still) => {
-    const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => calls.push([k, ...args]) });
-    drawExpansions(ctx, board, I18N.en.runs, time, still, false, 1);
+    const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { if (k !== 'measureText') calls.push([k, ...args]); } });
+    drawExpansions(ctx, board, I18N.en.runs, time, still, false);
     return calls;
   };
   assert.deepEqual(draw(62010, true), draw(62080, true));

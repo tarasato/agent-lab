@@ -5,7 +5,7 @@ export const I18N = {
     runs: {
       title: 'Runs', workflow: 'Workflow', recent: 'Recent runs', other: 'Other', agent: 'agent', agents: 'agents', timeline: 'Timeline',
       running: 'running', done: 'done', working: 'working', waiting: 'waiting', failed: 'failed', stopped: 'stopped',
-      coming: 'up next', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
+      coming: 'queued', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
     },
     island: {
       style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
@@ -45,7 +45,7 @@ export const I18N = {
       ok: 'ok', fail: 'failed', from: 'from', to: 'to', handback: 'hand-back', sources: { terminal: 'terminal', telegram: 'Telegram', channel: 'channel' },
     },
     log: { hide: 'Hide ▶', show: '◀ Log', expandAll: 'Expand all', collapseAll: 'Collapse all', more: 'Tap or click to expand', less: '▲' },
-    sheet: { open: '▲', close: '▼', openLabel: 'Show the panel', closeLabel: 'Hide the panel' },
+    sheet: { open: '▲', close: '✕', openLabel: 'Show the panel', closeLabel: 'Hide the panel' },
     monitor: { agents: 'Agents:', working: 'working', idle: 'idle', total: 'total' },
     groups: { working: 'working', waiting: 'waiting', done: 'done', queued: 'queued', more: 'more' },
     talk: { task: 'New task', taskAck: 'On it!', report: 'Report', reportAck: 'Thanks', chat: 'Message' },
@@ -69,8 +69,8 @@ export const I18N = {
       lang: 'ภาษาไทย',
       here: 'Here now', nobody: 'Nobody here right now', lives: 'Home of', phase: 'Phase', quarter: 'Quarter', streets: 'streets',
       hint: 'Drag to pan · wheel / pinch to zoom · click an agent or building · F follow · 0 overview',
-      hintTouch: 'Drag to pan · pinch to zoom · tap an agent or building · hold for a tooltip',
-      note: 'One country (city or computer node) per coding session with activity, up to 12. Tap its banner to choose a city or computer node in Mixed mode. On a node, chips are agents, lit traces lead to work stations and amber means approval is needed. Tap a chip for its thought log. Repos and phases appear on the herald board.',
+      hintTouch: 'Drag to pan · pinch to zoom · one finger: double-tap, hold and slide · tap an agent or building · hold for a tooltip',
+      note: 'One country (city or computer node) per coding session with activity, up to 12. Tap its banner to choose a city or computer node in Mixed mode. On a node, chips are agents. A lit trace leads to the station an agent works at, and blinks when it calls a tool or changes state. Amber means approval is needed. Tap a chip for its thought log. Repos and phases appear on the herald board. On a touch screen one finger zooms too: double-tap, hold, and slide down to come closer or up to go back.',
       privacy: {
         title: 'Privacy',
         items: [
@@ -95,7 +95,7 @@ export const I18N = {
         quarter: ['Guild quarter + streets', 'One quarter per workflow run (phases such as Build / Review / Fix are its streets, with status, time and failures on each plaque. Tap one or open Runs for the timeline), one per burst of same-type sub-agents, and the Commons for the rest · each sub-agent has a house: lit = working, dark + check = done · a sub-agent thinks at home'],
         portal: ['Summoning portal', 'A sub-agent starts (appears in a flash) / finishes (reports, then vanishes)'],
         beacon: ['Raised hand + yellow beacon', 'Waiting for your approval (permission)'],
-        hud: ['Herald boards', 'Every country has its own herald board over its island, edged in its colour: the same fields as that session\'s Claude Code status line (folder · branch, model (effort) · fast · ⚡ULTRACODE · permission mode, ctx bar, 5h / 7d limits, cost · time · lines · tok/s of the latest reply (dim after a minute, gone after ten), repos), its agents working / idle / total and its workflow phases · the chevron folds it to the compact banner and back (remembered per country; folded by default on a phone) · zoomed far out, or when two boards would overlap, they show as banners · tap a board to fly to its country · drag an expanded board (mouse or finger) to move it out of the way: it stays there relative to its island (remembered per country); double-click / double-tap its title to put it back'],
+        hud: ['Herald boards', 'Every country has its own herald board over its island, edged in its colour: the same fields as that session\'s Claude Code status line (folder · branch, model (effort) · fast · ⚡ULTRACODE · permission mode, ctx bar, 5h / 7d limits, cost · time · lines · tok/s of the latest reply (dim after a minute, gone after ten), repos), its agents working / idle / total and its workflow phases · the chevron folds it to the compact banner and back (remembered per country; folded by default on a phone) · zoomed far out, or where it would cover another board, an island or a fibre, a board shows as its banner · a board stands on the map: it does not follow the view · tap a board to fly to its country · drag an expanded board (mouse or finger) to another place on the map and it stays there (remembered per country); double-click / double-tap its title to put it back'],
         repo: ['Repo district', 'One workshop per repo the crew works in besides the home repo (max 6, south of the core), signed "folder · branch" · an agent working in it walks there with the station icon over its head · only the folder name, branch and a hashed key are known to the page, never the full path'],
         messenger: ['Airship courier', 'A message between agents: across the sea from harbour to harbour for another session (a hand-back or a cross-session message), a runner with a glowing scroll inside one country · at most 12 fly at once · only session ids / names travel, never the message body'],
         country: ['Country', 'One country per coding session with activity (up to 12), named after the session, with its own flag and colour · a city that grows on its own landmass, no wall and no rectangle (same session = same coastline and outline); neighbours that touch share a dashed border, the rest is sea · countries off screen keep moving, just less often'],
@@ -144,7 +144,7 @@ export const I18N = {
     runs: {
       title: 'รัน', workflow: 'เวิร์กโฟลว์', recent: 'รันล่าสุด', other: 'อื่น ๆ', agent: 'เอเจนต์', agents: 'เอเจนต์', timeline: 'ไทม์ไลน์',
       running: 'กำลังทำงาน', done: 'เสร็จ', working: 'ทำงาน', waiting: 'รอ', failed: 'ล้มเหลว', stopped: 'หยุดแล้ว',
-      coming: 'ถัดไป', longest: 'นานที่สุด', close: 'ปิดรายการรัน', parent: 'ผู้เรียก', all: 'ทุกรัน',
+      coming: 'รอคิว', longest: 'นานที่สุด', close: 'ปิดรายการรัน', parent: 'ผู้เรียก', all: 'ทุกรัน',
     },
     island: {
       style: 'รูปแบบเกาะ', global: 'ทุกเกาะ', mixed: 'ผสม', random: 'สุ่ม', city: 'เมือง', node: 'โหนดคอมพิวเตอร์',
@@ -160,7 +160,7 @@ export const I18N = {
     },
     city: {
       title: 'คู่มือโลก', env: 'เมืองสะท้อน status line',
-      note: 'หนึ่งเกาะต่อเซสชันที่มีงาน สูงสุด 12 เกาะ ในโหมดผสมแตะป้ายเกาะเพื่อเลือกเมืองหรือโหนดคอมพิวเตอร์ ชิปแทนเอเจนต์ แสงวิ่งไปยังสถานีที่ทำงาน สีเหลืองอำพันหมายถึงรออนุมัติ แตะชิปเพื่อดูบันทึกความคิด ดู repo และเฟสบนกระดานประจำเกาะ',
+      note: 'หนึ่งเกาะต่อเซสชันที่มีงาน สูงสุด 12 เกาะ ในโหมดผสมแตะป้ายเกาะเพื่อเลือกเมืองหรือโหนดคอมพิวเตอร์ ชิปแทนเอเจนต์ เส้นทองแดงที่สว่างชี้ไปยังสถานีที่ทำงาน และกระพริบเมื่อเรียกเครื่องมือหรือเปลี่ยนสถานะ สีเหลืองอำพันหมายถึงรออนุมัติ แตะชิปเพื่อดูบันทึกความคิด ดู repo และเฟสบนกระดานประจำเกาะ บนจอสัมผัสซูมด้วยนิ้วเดียวได้ แตะสองครั้งแล้วค้างไว้ เลื่อนลงเพื่อซูมเข้า เลื่อนขึ้นเพื่อซูมออก',
       hint: 'ลากเพื่อเลื่อน · ล้อเมาส์ / หยิกเพื่อซูม · คลิกเอเจนต์หรืออาคาร · F ติดตาม · 0 ภาพรวม',
       lang: 'English',
       legend: {
@@ -179,7 +179,7 @@ export const I18N = {
         quarter: ['ย่านสมาคม + ถนน', 'หนึ่งย่านต่อหนึ่งรอบ workflow (เฟสอย่าง Build / Review / Fix เป็นถนน ป้ายแสดงสถานะ เวลา และจำนวนงานที่ล้มเหลว แตะป้ายหรือเปิดรายการรันเพื่อดูไทม์ไลน์) หนึ่งย่านต่อชุด sub-agent ประเภทเดียวกัน และย่าน Commons สำหรับที่เหลือ · sub-agent แต่ละตัวมีบ้าน: ไฟเปิด = ทำงาน ไฟดับ + เครื่องหมายถูก = เสร็จ · sub-agent คิดอยู่ที่บ้าน'],
         portal: ['ประตูอัญเชิญ', 'sub-agent เริ่มงาน (ปรากฏพร้อมแสงวาบ) / จบงาน (รายงาน แล้วหายไป)'],
         beacon: ['ยกมือ + สัญญาณเหลือง', 'รอให้คุณอนุมัติ (permission)'],
-        hud: ['กระดานผู้ประกาศ (ทุกประเทศ)', 'ทุกประเทศมีกระดานผู้ประกาศของตัวเองเหนือเกาะ ขอบเป็นสีของประเทศ: ข้อมูลเดียวกับ status line ของ Claude Code ของ session นั้น (โฟลเดอร์ · branch, โมเดล (effort) · fast · ⚡ULTRACODE · โหมดสิทธิ์, แถบ ctx, โควตา 5 ชม. / 7 วัน, ค่าใช้จ่าย · เวลา · บรรทัด · tok/s ของคำตอบล่าสุด (จางเมื่อเกิน 1 นาที หายเมื่อเกิน 10 นาที), repo) เอเจนต์ทำงาน / ว่าง / ทั้งหมด และเฟสของ workflow · ปุ่มลูกศรพับเป็นป้ายย่อและกางกลับ (จำแยกต่อประเทศ บนมือถือพับไว้ก่อน) · ซูมออกไกลหรือกระดานจะทับกันจะแสดงเป็นป้ายย่อ · แตะกระดานเพื่อบินไปประเทศนั้น · ลากกระดานที่กางอยู่ (เมาส์หรือนิ้ว) เพื่อย้ายออกไปไม่ให้บัง: จะอยู่ตรงนั้นเทียบกับเกาะของมัน (จำแยกต่อประเทศ) · ดับเบิลคลิก / แตะสองครั้งที่หัวกระดานเพื่อวางกลับที่เดิม'],
+        hud: ['กระดานผู้ประกาศ (ทุกประเทศ)', 'ทุกประเทศมีกระดานผู้ประกาศของตัวเองเหนือเกาะ ขอบเป็นสีของประเทศ: ข้อมูลเดียวกับ status line ของ Claude Code ของ session นั้น (โฟลเดอร์ · branch, โมเดล (effort) · fast · ⚡ULTRACODE · โหมดสิทธิ์, แถบ ctx, โควตา 5 ชม. / 7 วัน, ค่าใช้จ่าย · เวลา · บรรทัด · tok/s ของคำตอบล่าสุด (จางเมื่อเกิน 1 นาที หายเมื่อเกิน 10 นาที), repo) เอเจนต์ทำงาน / ว่าง / ทั้งหมด และเฟสของ workflow · ปุ่มลูกศรพับเป็นป้ายย่อและกางกลับ (จำแยกต่อประเทศ บนมือถือพับไว้ก่อน) · ซูมออกไกล หรือจะบังกระดานอื่น เกาะ หรือสายไฟเบอร์ จะแสดงเป็นป้ายย่อ · กระดานตั้งอยู่กับที่บนแผนที่ ไม่เลื่อนตามจอ · แตะกระดานเพื่อบินไปประเทศนั้น · ลากกระดานที่กางอยู่ (เมาส์หรือนิ้ว) ไปวางที่ไหนบนแผนที่ก็อยู่ตรงนั้น (จำแยกต่อประเทศ) · ดับเบิลคลิก / แตะสองครั้งที่หัวกระดานเพื่อวางกลับที่เดิม'],
         repo: ['ย่าน repo', 'หนึ่งโรงงานต่อหนึ่ง repo ที่ทีมทำงานนอกจาก repo หลัก (สูงสุด 6 อยู่ใต้ใจกลางเมือง) ติดป้าย "folder · branch" · เอเจนต์ที่ทำงานใน repo นั้นเดินไปที่นั่นพร้อมไอคอนสถานีเหนือหัว · หน้าเว็บรู้แค่ชื่อโฟลเดอร์ branch และ key ที่ hash แล้ว ไม่รู้ path เต็ม'],
         messenger: ['เรือเหาะส่งสาร', 'ข้อความระหว่างเอเจนต์: ข้ามทะเลจากท่าเรือถึงท่าเรือเมื่อเป็นอีก session (hand-back หรือข้อความข้าม session) ภายในประเทศเดียวกันเป็นนักวิ่งถือม้วนคัมภีร์เรืองแสง · บินพร้อมกันได้สูงสุด 12 ลำ · ส่งแค่ id / ชื่อ session ไม่ส่งเนื้อหาข้อความ'],
         sleep: ['ประเทศหลับ', 'session จบแล้วหรือเงียบมา 10 นาที: เมืองมืดลง หน้าต่างกะพริบบ้าง ทุกคนพักที่บ้าน มี "Zzz" เหนือป้อมปราการ'],

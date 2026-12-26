@@ -4,7 +4,7 @@
 
 use crate::event::{LabEvent, Lines, RepoRef, Tokens, EVENT_TYPES};
 use crate::js::{is_finite, js_regex, js_round, js_string, num, truthy, utf16_prefix, JsNum};
-use crate::redact::{short, short_value};
+use crate::redact::{short, short_value, NAME_MAX};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -417,7 +417,7 @@ pub fn summarize(tool: &str, input: &Value) -> String {
         "BashOutput" | "Monitor" => "output".into(),
         "WebSearch" => short_or(first_truthy(i, &["query"]), "search", 32),
         "WebFetch" => host_of(&text_or_empty(get(i, "url"))),
-        "Agent" | "Task" => short_or(first_truthy(i, &["description", "subagent_type"]), "sub-agent", 40),
+        "Agent" | "Task" => short_or(first_truthy(i, &["description", "subagent_type"]), "sub-agent", NAME_MAX),
         "TodoWrite" => "todo".into(),
         "SendMessage" | "SubagentHandback" => String::new(),
         "Skill" => short_or(first_truthy(i, &["skill"]), "skill", 30),
@@ -553,7 +553,7 @@ pub fn normalize_hook_at(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -
             }
             if let Some(m) = &meta {
                 if !e.truthy("label") && !m.description.is_empty() {
-                    e.set("label", Some(s(&short(&m.description, 40))));
+                    e.set("label", Some(s(&short(&m.description, NAME_MAX))));
                 }
             }
             let meta_type = meta.as_ref().map(|m| m.agent_type.as_str()).filter(|t| !t.is_empty());
@@ -727,7 +727,7 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
             vec![base()
                 .put("aid", Some(s(&id)))
                 .put("type", Some(s("agent_start")))
-                .put("label", sh(label, 40))
+                .put("label", sh(label, NAME_MAX))
                 .put("agentType", agent_type.map(|v| s(&short_value(Some(&v), 30))))
                 .put("phase", sh(phase, 24))
                 .put("batch", sh(batch, 24))]
@@ -919,8 +919,8 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.tool = sh("tool", 80);
     out.station = f("station").and_then(Value::as_str).filter(|x| STATIONS.contains(x)).map(str::to_string);
     out.summary = f("summary").map(|v| short_value(Some(v), 60));
-    out.label = sh("label", 48);
-    out.spawn_label = sh("spawnLabel", 48);
+    out.label = sh("label", NAME_MAX);
+    out.spawn_label = sh("spawnLabel", NAME_MAX);
     out.spawn_type = sh("spawnType", 30);
     out.parent_tool_use_id = sh("parentToolUseId", 80);
     out.talk_to = f("talkTo").and_then(Value::as_str).map(|x| short(x, 64));

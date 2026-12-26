@@ -76,6 +76,8 @@ li.more:hover { border-color: var(--cyan); color: var(--text); }
 .panel-head { display: flex; align-items: center; gap: 6px; margin: 6px 0 8px; }
 .panel-head h2 { margin: 0; }
 .panel-head .spacer { flex: 1; }
+/* the panel's own ✕ stays in reach while its list scrolls (the phone sheet has one on its handle) */
+.sec-crew .panel-head { position: sticky; top: -12px; z-index: 1; margin: -6px 0 4px; padding: 6px 0 4px; background: var(--panel); }
 button.mini { padding: 1px 7px; font-size: 11px; }
 main.log-hidden { grid-template-columns: minmax(0, 1fr) 0; }
 main.log-hidden aside { display: none; }
@@ -116,6 +118,8 @@ canvas { touch-action: pan-x pan-y pinch-zoom; -webkit-user-select: none; user-s
   .tab { border-radius: 99px; color: var(--dim); }
   .tab.on { color: var(--cyan); border-color: rgba(62,240,255,.6); background: #13223f; }
   .sheet-toggle { min-width: 44px; font-size: 16px; }
+  .sec-crew .panel-head { position: static; }
+  #panel-close { display: none; }
   .sheet-body { flex: 1; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 4px 12px 12px; touch-action: pan-y pinch-zoom; }
   main.tab-log .sec-crew, main:not(.tab-log) .sec-log, main.tab-th .sec-crew { display: none; }
   main:not(.tab-th) .sec-thoughts { display: none; }

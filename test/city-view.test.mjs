@@ -87,6 +87,10 @@ function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
     tick(ms = 16, n = 1) { for (let i = 0; i < n; i++) { clock += ms; city.frame(ms / 1000); } },
     advance(ms) { clock += ms; },
     interval() { for (const fn of intervals) fn(); },
+    touch(type, x, y, id = 1) { view.fire(type, { type, pointerId: id, pointerType: 'touch', clientX: x, clientY: y }); },
+    /** A finger's tap, and the moment it waits for a second one. */
+    tap(x, y) { this.touch('pointerdown', x, y); this.touch('pointerup', x, y); this.tick(16, 18); },
+    board(sid) { return city.debug.banners.find((b) => b.sid === sid); },
     screenOf(key, dy = -10) { const p = city.debug.toScreen(key); return { x: p.x, y: p.y + dy * (view.width / city.debug.cam.w) }; },
   };
 }
@@ -110,10 +114,7 @@ test('workflow phase opens a timeline, finished rows open cards, then the board 
   assert.equal(K.layerBuilds, 1);
   const dialog = h.view.parentElement.children.find(el => el.tag === 'dialog');
   const r = K.node.expansions[0].blocks[0].box, cam = h.city.debug.cam, k = h.view.width / cam.w;
-  for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, {
-    type, pointerId: 1, pointerType: 'touch', clientX: (K.wc.x + r.x + r.w / 2 - cam.x) * k,
-    clientY: (K.wc.y + r.y + r.h / 2 - cam.y) * k,
-  });
+  h.tap((K.wc.x + r.x + r.w / 2 - cam.x) * k, (K.wc.y + r.y + r.h / 2 - cam.y) * k);
   assert.ok(dialog.open);
   assert.match(dialog.innerHTML, /failed 1/);
   dialog.fire('click', { target: { closest: () => ({ dataset: { agent: 'a' } }) } });
@@ -138,9 +139,7 @@ test('node: no actors, paths or walkers, stable cached packages, chip, board and
   assert.equal(K.node.more.length, 3);
   assert.equal(K.actors.size + K.spawnQueue.length + K.spots.size + K.city.grid.walk.length + K.city.roads.length, 0);
   assert.equal(K.layerBuilds, 1);
-  const tap = ({ x, y }) => {
-    for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: x, clientY: y });
-  };
+  const tap = ({ x, y }) => h.tap(x, y);
   const local = (x, y) => {
     const cam = h.city.debug.cam, k = h.view.width / cam.w;
     return { x: (K.wc.x + x - cam.x) * k, y: (K.wc.y + y - cam.y) * k };
@@ -228,8 +227,8 @@ test('city view: a workflow run shows its own name on the sign, the board and th
   const id = 'wf_100797c5-2b6';
   h.session = mkSession('s1', [agent('a1', 1, { phase: 'Build', batch: id })]);
   h.tick(16, 10);
-  h.city.onKey({ key: '0' });
   h.city.focusAgent('a1');
+  h.city.onKey({ key: '0' }); // the board stands on the map: in view with its whole island
   const drawn = () => { h.advance(5000); h.tick(16, 2); texts.length = 0; h.tick(16, 1); h.interval(); return texts.map((t) => t.s); };
   let now = drawn();
   assert.ok(now.some((s) => s.startsWith('WORKFLOW 1 · ')) && now.includes(id + ' '), 'without a name: a number on the map, the whole id on the board');
@@ -279,12 +278,12 @@ test('city view: the auto camera keeps a small team out from under the herald bo
     // one agent at the Observatory (top-left district), one in the Library, the head at work
     h.session = mkSession('s1', [agent('r1', 1, { station: 'antenna' }), agent('r2', 2, { station: 'microscope' })]);
     h.tick(16, 600); // walks there, the camera settles
-    const { cam, actors, hudBox } = h.city.debug;
-    assert.ok(hudBox, 'the herald board was drawn');
-    const k = w / cam.w;
+    const { actors } = h.city.debug, b = h.board('s1');
+    assert.ok(b && b.open, 'the herald board was drawn');
+    assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= hh, `all of it in the picture (${b.x},${b.y} ${b.w}×${b.h}) at ${w}×${hh}`);
     for (const a of actors.values()) {
       const top = h.screenOf(a.key, -31 - (a.head ? 6 : 0)).y; // name tag
-      assert.ok(top - 8 >= hudBox.y + hudBox.h, `${a.key} name tag (y ${top.toFixed(0)}) is below the board (bottom ${(hudBox.y + hudBox.h).toFixed(0)}) at ${w}×${hh}`);
+      assert.ok(top - 8 >= b.y + b.h, `${a.key} name tag (y ${top.toFixed(0)}) is below the board (bottom ${(b.y + b.h).toFixed(0)}) at ${w}×${hh}`);
     }
   }
 });
@@ -322,7 +321,7 @@ test('city view: a touch long-press shows the tooltip and does not select; a pin
     ev('pointerup', sx, sy);
     assert.equal(h.city.debug.selected, null, 'the finger lifting after a long-press is not a tap');
     // a plain tap still selects
-    ev('pointerdown', sx, sy); ev('pointerup', sx, sy);
+    h.tap(sx, sy);
     assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
     // pinch out: two fingers spreading apart zoom in
     const w0 = h.city.debug.cam.w;
@@ -360,8 +359,7 @@ test('city view: a portrait phone stage (taller than wide) is filled, not letter
   const { x: sx, y: sy } = h.screenOf('s1/a1');
   assert.ok(sy > 0 && sy < h.view.height, `followed agent is on screen (y ${sy.toFixed(0)} of ${h.view.height})`);
   h.city.onKey({ key: 'Escape' });
-  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: sx, clientY: sy });
-  ev('pointerdown'); ev('pointerup');
+  h.tap(sx, sy);
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
 });
 
@@ -516,8 +514,8 @@ test('world: the holo-compass (top left, 44 px buttons) fires the same acts from
   // the corners of the 44 px targets still count, just outside does not
   tap(9, 51); tap(8 + 44 + 2, 30);
   assert.deepEqual(h.acts, ['btop', 'guide', 'panel', 'btop'], 'the 4 px gap between buttons is not a button');
-  // the herald board moved below the compass
-  assert.ok(h.city.debug.hudBox.y >= 8 + 44, `herald board under the compass (y ${h.city.debug.hudBox.y})`);
+  // the herald board stands on the map: it left the view with the corner of its island
+  assert.deepEqual(h.city.debug.banners, []);
   // mouse hover: pointer cursor + tooltip; leaving hides it. Long-press (touch) = the same tooltip
   h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 30, clientY: 30 });
   assert.equal(h.view.style.cursor, 'pointer');
@@ -542,8 +540,7 @@ test('world: tapping an agent opens its card and calls env.openThoughts(sid, aid
   h.session = mkSession('s7', [agent('a1', 1)]);
   h.tick(16, 120);
   const { x: sx, y: sy } = h.screenOf('s7/a1');
-  const ev = (type) => h.view.fire(type, { type, pointerId: 1, pointerType: 'touch', clientX: sx, clientY: sy });
-  ev('pointerdown'); ev('pointerup');
+  h.tap(sx, sy);
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's7/a1' });
   assert.deepEqual(h.thoughts, [['s7', 'a1']]);
   assert.ok(h.card.innerHTML.includes('data-act="thoughts"'));
@@ -572,10 +569,9 @@ test('world: touch hit slop keeps a small agent tappable when zoomed out (max(0,
   // 16 px right of the feet: outside the 14-px-wide sprite box (7 world px half-width) at this scale
   const x = p.x + Math.max(7 * k + 4, 16), y = p.y - 10 * k;
   assert.ok(x - p.x > 7 * k + 2, 'the point is off the sprite');
-  const tap = (type) => { const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: x, clientY: y }); ev('pointerdown'); ev('pointerup'); };
-  tap('mouse');
+  for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
   assert.ok(!h.city.debug.selected || h.city.debug.selected.kind !== 'agent', 'a mouse needs the sprite');
-  tap('touch');
+  h.tap(x, y);
   assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' }, 'a finger gets the slop');
 });
 
@@ -655,10 +651,9 @@ test('world: touch hit slop keeps agents tappable at the 12-country overview (ph
   assert.ok(p, 'the agent is on the map');
   // a finger 15 px off the (sub-pixel) sprite still picks an agent; a mouse does not
   const x = p.x + 15, y = p.y - 2;
-  const tap = (type) => { const ev = (t) => h.view.fire(t, { type: t, pointerId: 1, pointerType: type, clientX: x, clientY: y }); ev('pointerdown'); ev('pointerup'); };
-  tap('mouse');
+  for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
   assert.ok(!h.city.debug.selected || h.city.debug.selected.kind !== 'agent', 'a mouse needs the sprite');
-  tap('touch');
+  h.tap(x, y);
   assert.equal(h.city.debug.selected && h.city.debug.selected.kind, 'agent', 'a finger gets the slop');
   assert.ok(h.city.debug.selected.id.startsWith('c04/'), 'an agent of the tapped country');
   // tapped in the overview: the camera frames that country (the thought sheet shrinks the stage)
@@ -835,75 +830,210 @@ test('world: the Datacenter island IS the mainboard — drawn in the world, leve
   assert.equal(h.city.debug.dcFly, false);
 });
 
-test('world: an expanded herald board drags (mouse + touch) without panning the camera, remembers its offset per country, double-click resets', () => {
+const twoCountries = () => [
+  mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
+  mkSession('s2', [agent('b1', 1)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
+];
+/** Where on the map (world px) the lower left corner of a country's board stands. */
+const footOf = (h, sid) => {
+  const { cam } = h.city.debug, k = h.view.width / cam.w, b = h.board(sid);
+  return { x: cam.x + b.x / k, y: cam.y + (b.y + b.h) / k, px: 1 / k };
+};
+const sameFoot = (a, b, why) => assert.ok(Math.abs(a.x - b.x) <= a.px + b.px && Math.abs(a.y - b.y) <= a.px + b.px, `${why} (${a.x.toFixed(1)},${a.y.toFixed(1)} → ${b.x.toFixed(1)},${b.y.toFixed(1)})`);
+const wheel = (h, x, y, deltaY) => h.view.fire('wheel', { preventDefault() {}, deltaY, deltaMode: 0, clientX: x, clientY: y });
+
+test('world: a herald board stands on the map: the same place at every zoom and pan, out of view with its island', () => {
+  const h = harness();
+  h.sessions = twoCountries();
+  h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
+  const K = h.city.debug.countries.get('s1'), L = K.city.land;
+  const foot = footOf(h, 's1');
+  assert.ok(Math.abs(foot.y - (K.wc.y + L.y - 8)) <= foot.px, 'its foot is on the north coast');
+  assert.ok(foot.x >= K.wc.x + L.x - foot.px && foot.x < K.wc.x + L.x + L.w, 'over its own land');
+  const b = h.board('s1');
+  for (let i = 0; i < 3; i++) {
+    wheel(h, b.x + 5, b.y + b.h + 40, -160); h.tick(16, 40);
+    sameFoot(foot, footOf(h, 's1'), `zoom step ${i + 1}`);
+  }
+  assert.ok(h.board('s1').open, 'close up the full board has room');
+  const drag = (dx, dy) => { for (const [type, x, y] of [['pointerdown', 640, 600], ['pointermove', 640 + dx, 600 + dy], ['pointerup', 640 + dx, 600 + dy]]) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y }); h.tick(16, 2); };
+  const x0 = h.board('s1').x;
+  drag(-30, 0);
+  assert.ok(h.board('s1').x < x0 - 20, 'a pan takes it along');
+  sameFoot(foot, footOf(h, 's1'), 'pan');
+  const near = { ...h.city.debug.cam, mode: 'manual' }, b1 = h.board('s1');
+  for (const [side, x, y] of [['south', b1.x + 20, 700], ['east', 1260, b1.y + 60]]) {
+    h.city.view = near; h.tick(16, 2);
+    assert.ok(h.board('s1'));
+    for (let i = 0; i < 4; i++) wheel(h, x, y, -160);
+    h.tick(16, 40);
+    assert.equal(h.board('s1'), undefined, `close up further ${side} it is out of the picture, not held at the edge`);
+  }
+});
+
+test('world: an expanded herald board drags (mouse + touch) to any place on the map and stays there, remembered per country, double-click resets', () => {
   const saved = {};
   const ls = globalThis.localStorage;
   globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; } };
   try {
     const h = harness();
-    h.sessions = [
-      mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } }),
-      mkSession('s2', [agent('b1', 1)], { startedAt: 2, country: { name: 'Brimstone', key: 'k2' } }),
-    ];
+    h.sessions = twoCountries();
     h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
     // zoom in around Aurora (manual camera: it must stay put while a board is dragged)
-    const bz = h.city.debug.banners.find((b) => b.sid === 's1');
-    h.view.fire('wheel', { preventDefault() {}, deltaY: -200, deltaMode: 0, clientX: bz.x + 40, clientY: bz.y + bz.h + 60 });
+    const bz = h.board('s1');
+    wheel(h, bz.x + 40, bz.y + bz.h + 60, -200);
     h.tick(16, 2);
-    // pan right a little so Aurora's island edge is on screen (its board is not held at the view edge)
-    h.view.fire('pointerdown', { type: 'pointerdown', pointerId: 9, pointerType: 'mouse', clientX: 300, clientY: h.view.height - 5 });
-    h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: 330, clientY: h.view.height - 5 });
-    h.view.fire('pointerup', { type: 'pointerup', pointerId: 9, pointerType: 'mouse', clientX: 330, clientY: h.view.height - 5 });
-    h.tick(16, 2);
-    const b0 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const b0 = h.board('s1');
     assert.ok(b0.open, 'Aurora shows its full board');
     const cam0 = { ...h.city.debug.cam };
     const fire = (type, x, y, pointerType = 'mouse', id = 1) => h.view.fire(type, { type, pointerId: id, pointerType, clientX: x, clientY: y });
+    const put = () => JSON.parse(saved['agentlab.boardAt']).k1;
+    /** What is remembered is the board's place on the map, from the north-west corner of its island. */
+    const isHere = (why) => {
+      const { wc, city: { land } } = h.city.debug.countries.get('s1'), f = footOf(h, 's1'), [x, y] = put();
+      assert.ok(Math.abs(wc.x + land.x + x - f.x) <= f.px && Math.abs(wc.y + land.y - 8 + y - f.y) <= f.px, `${why}: ${[x, y]} vs ${f.x},${f.y}`);
+    };
     const gx = b0.x + 20, gy = b0.y + b0.h - 6; // on the board body, not the chevron
     fire('pointerdown', gx, gy); fire('pointermove', gx + 2, gy + 1); // under the threshold: still a tap candidate
     fire('pointermove', gx + 80, gy + 40); fire('pointerup', gx + 80, gy + 40);
     assert.deepEqual(h.city.debug.cam, cam0, 'dragging a board does not pan the camera');
     assert.equal(h.city.debug.flySid, null, 'a drag is not a tap');
-    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']), { k1: [80, 40] }, 'offset remembered by country key (CSS px)');
     h.tick(16, 1);
-    const b1 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const b1 = h.board('s1');
     assert.ok(Math.abs(b1.x - (b0.x + 80)) <= 1 && Math.abs(b1.y - (b0.y + 40)) <= 1, `the board moved (${b0.x},${b0.y} → ${b1.x},${b1.y})`);
-    // it stays relative to its island: pan the camera, the board follows the island
-    const pan0 = { ...h.city.debug.cam };
+    isHere('remembered by country key');
+    // it stays at that place on the map, whatever the camera does
+    const place = footOf(h, 's1');
     fire('pointerdown', 5, h.view.height - 5); fire('pointermove', 60, h.view.height - 5); fire('pointerup', 60, h.view.height - 5);
-    assert.notDeepEqual(h.city.debug.cam, pan0, 'a drag on the map still pans');
+    assert.notDeepEqual(h.city.debug.cam, cam0, 'a drag on the map still pans');
     h.tick(16, 1);
-    const b2 = h.city.debug.banners.find((b) => b.sid === 's1');
-    const shift = (pan0.x - h.city.debug.cam.x) * (h.view.width / pan0.w);
-    assert.ok(shift > 5 && Math.abs((b2.x - b1.x) - shift) <= 1.5, `moved with the island (${b2.x - b1.x} vs ${shift})`);
+    assert.ok(h.board('s1').x > b1.x + 40, 'the board went with the map');
+    sameFoot(place, footOf(h, 's1'), 'pan');
+    wheel(h, 640, 360, 60); h.tick(16, 40);
+    sameFoot(place, footOf(h, 's1'), 'zoom');
     // touch drag too
+    const b2 = h.board('s1');
     fire('pointerdown', b2.x + 20, b2.y + b2.h - 6, 'touch', 2); fire('pointermove', b2.x + 20, b2.y + b2.h - 26, 'touch', 2); fire('pointerup', b2.x + 20, b2.y + b2.h - 26, 'touch', 2);
-    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']).k1, [80, 20], 'a finger drags it as well');
-    // a plain tap on the board still flies there; the chevron still folds
     h.tick(16, 1);
-    const b3 = h.city.debug.banners.find((b) => b.sid === 's1');
+    assert.ok(Math.abs(h.board('s1').y - (b2.y - 20)) <= 1, 'a finger drags it as well');
+    isHere('and that is remembered');
+    // a plain tap on the board still flies there; the chevron still folds
+    const b3 = h.board('s1'), kept = put();
     fire('pointerdown', b3.x + 20, b3.y + b3.h - 6); fire('pointerup', b3.x + 20, b3.y + b3.h - 6);
     assert.equal(h.city.debug.flySid, 's1', 'tap = fly there');
-    // a new page keeps the offset
+    // a new page keeps the place
     const h2 = harness();
     h2.sessions = Object.values(h.state.sessions);
     h2.tick(16, 30);
-    assert.deepEqual(h2.city.debug.boardPos.k1, [80, 20], 'a new page loads the remembered offset');
+    assert.deepEqual(h2.city.debug.boardPos.k1, kept, 'a new page loads the remembered place');
     // double-click on its title puts it back
     h.tick(16, 1);
-    const b4 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const b4 = h.board('s1');
     h.view.fire('dblclick', { clientX: b4.x + 30, clientY: b4.y + 5 });
-    assert.deepEqual(JSON.parse(saved['agentlab.boardPos']), {}, 'double-click on the title resets the position');
+    assert.equal(put(), undefined, 'double-click on the title resets the position');
     // double-tap (touch) resets too
     h.tick(16, 1);
-    const b5 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const b5 = h.board('s1');
     fire('pointerdown', b5.x + 20, b5.y + b5.h - 6); fire('pointermove', b5.x + 60, b5.y + b5.h - 6); fire('pointerup', b5.x + 60, b5.y + b5.h - 6);
-    assert.ok(JSON.parse(saved['agentlab.boardPos']).k1);
+    assert.ok(put());
     h.tick(16, 1);
-    const b6 = h.city.debug.banners.find((b) => b.sid === 's1');
+    const b6 = h.board('s1');
     for (let i = 0; i < 2; i++) { fire('pointerdown', b6.x + 30, b6.y + 5, 'touch', 3); fire('pointerup', b6.x + 30, b6.y + 5, 'touch', 3); }
-    assert.equal(JSON.parse(saved['agentlab.boardPos']).k1, undefined, 'double-tap on the title resets it');
+    assert.equal(put(), undefined, 'double-tap on the title resets it');
   } finally { globalThis.localStorage = ls; }
+});
+
+test('world: one finger zooms: tap, touch again and slide; a lone tap still counts a moment later', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.tick(16, 120);
+  const cam = () => ({ ...h.city.debug.cam });
+  const { x, y } = h.screenOf('s1/a1');
+  const tap = () => { h.touch('pointerdown', x, y); h.touch('pointerup', x, y); };
+  /** The map point under the finger that slides. */
+  const under = () => { const c = cam(), k = h.view.width / c.w; return [c.x + (x + 6) / k, c.y + (y - 4) / k]; };
+  const still = (a, why) => under().forEach((v, i) => assert.ok(Math.abs(v - a[i]) < 1, `${why}: the touched point stays under the finger`));
+  const slide = (dy) => {
+    tap(); h.tick(16, 4);
+    h.touch('pointerdown', x + 6, y - 4); h.touch('pointermove', x + 6, y - 4 + dy / 2); h.touch('pointermove', x + 6, y - 4 + dy);
+  };
+  let from = cam(), point = under();
+  slide(100);
+  assert.ok(Math.abs(cam().w - from.w / 2) < 1, `100 px down = twice as close (${from.w} → ${cam().w})`);
+  still(point, 'closer');
+  h.touch('pointermove', x + 6, y - 4 + 50);
+  assert.ok(cam().w > from.w / 2 + 1, 'and back while the finger is still down');
+  h.touch('pointerup', x + 6, y - 4 + 50);
+  h.tick(16, 30);
+  assert.equal(h.city.debug.selected, null, 'neither touch was a tap on the agent');
+  assert.equal(h.city.debug.mode, 'manual', 'the camera stays where it was put');
+  h.city.view = { ...from, mode: 'manual' };
+  slide(-40);
+  h.touch('pointerup', x + 6, y - 44);
+  assert.ok(cam().w > from.w + 1, 'up = further away');
+  // twice and let go: a step closer
+  h.city.view = { ...from, mode: 'manual' };
+  tap(); h.tick(16, 4); tap();
+  assert.ok(Math.abs(cam().w - from.w / 1.8) < 1, 'a double tap comes closer');
+  h.tick(16, 30);
+  assert.equal(h.city.debug.selected, null);
+  // one tap: nothing at first, then the agent that was there when it was tapped
+  h.city.view = { ...from, mode: 'manual' };
+  tap(); h.tick(16, 10);
+  assert.equal(h.city.debug.selected, null, 'it waits for a second one');
+  h.city.view = { ...from, x: from.x + 40, mode: 'manual' };
+  h.tick(16, 8);
+  assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' });
+  // too late or too far away for a second one: a tap (or a pan) of its own
+  h.city.onKey({ key: 'Escape' });
+  h.city.view = { ...from, mode: 'manual' };
+  h.tap(x, y);
+  h.touch('pointerdown', x, y); h.touch('pointermove', x, y + 60);
+  assert.equal(cam().w, from.w, 'after the wait a drag pans');
+  h.touch('pointerup', x, y + 60);
+  h.city.onKey({ key: 'Escape' });
+  h.city.view = { ...from, mode: 'manual' };
+  tap(); h.tick(16, 2);
+  h.touch('pointerdown', x + 90, y);
+  assert.deepEqual(h.city.debug.selected, { kind: 'agent', id: 's1/a1' }, 'a touch elsewhere: the first tap counts at once');
+  h.touch('pointermove', x + 90, y + 60);
+  assert.equal(cam().w, from.w, 'and the second one pans');
+  h.touch('pointerup', x + 90, y + 60);
+  // a second finger makes it a pinch
+  h.city.view = { ...from, mode: 'manual' };
+  tap(); h.tick(16, 2);
+  h.touch('pointerdown', x, y, 1); h.touch('pointerdown', x + 100, y, 2);
+  h.touch('pointermove', x + 200, y, 2);
+  assert.ok(Math.abs(cam().w - from.w / 2) < 1, 'two fingers twice as far apart');
+  h.touch('pointerup', x + 200, y, 2); h.touch('pointerup', x, y, 1);
+  // the world was covered (Datacenter view) before the wait was over: forgotten
+  h.city.onKey({ key: 'Escape' });
+  h.city.view = { ...from, mode: 'manual' };
+  tap(); h.city.setActive(false); h.city.setActive(true); h.tick(16, 30);
+  assert.equal(h.city.debug.selected, null);
+});
+
+test('world: a tap on a button or a herald board does not wait; sliding keeps following an agent', () => {
+  const h = harness();
+  h.session = mkSession('s1', [agent('a1', 1)]);
+  h.tick(16, 120); h.city.onKey({ key: '0' }); h.tick(16, 60);
+  h.touch('pointerdown', 30, 30); h.touch('pointerup', 30, 30);
+  assert.deepEqual(h.acts, ['btop'], 'the compass');
+  const b = h.board('s1');
+  h.touch('pointerdown', b.fold.x + 5, b.fold.y + 5); h.touch('pointerup', b.fold.x + 5, b.fold.y + 5);
+  h.tick(16, 1);
+  const now = h.board('s1');
+  assert.equal(now.open, !b.open, 'the chevron');
+  h.touch('pointerdown', now.x + 40, now.y + 6); h.touch('pointerup', now.x + 40, now.y + 6);
+  assert.equal(h.city.debug.flySid, 's1', 'the board');
+  h.city.focusAgent('a1'); h.tick(16, 200);
+  assert.equal(h.city.debug.mode, 'follow');
+  const w = h.city.debug.cam.w, y = h.view.height - 60;
+  h.touch('pointerdown', 640, y); h.touch('pointerup', 640, y);
+  h.touch('pointerdown', 640, y); h.touch('pointermove', 640, y - 50);
+  assert.equal(h.city.debug.mode, 'follow');
+  assert.ok(h.city.debug.cam.w > w, 'further away, still on the agent');
+  h.touch('pointerup', 640, y - 50);
 });
 
 test('mainboard (Datacenter view): one header per country, the PCH toggles the lists, a tall board scrolls on a phone', async () => {

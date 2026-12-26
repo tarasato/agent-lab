@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { longPress, sheetSnap, phoneLayout, btopPlan, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '../lib/touch.mjs';
+import { longPress, sheetSnap, slideZoom, phoneLayout, btopPlan, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '../lib/touch.mjs';
 import { SHARED_LIB } from '../lib/live.mjs';
 
 test('longPress: pending, fire after the hold, cancel once the finger wanders', () => {
@@ -12,6 +12,10 @@ test('longPress: pending, fire after the hold, cancel once the finger wanders', 
   assert.equal(longPress(s, { x: 100, y: 130, t: 2000 }), 'cancel');
   assert.equal(longPress(null, { x: 0, y: 0, t: 0 }), 'cancel');
   assert.equal(longPress(s, { x: 100, y: 100, t: 300 }, { ms: 300 }), 'fire');
+});
+
+test('slideZoom: down comes closer, up goes back, the same way for the same distance', () => {
+  assert.deepEqual([0, 100, -100, 200].map(slideZoom), [1, 2, 0.5, 4]);
 });
 
 test('sheetSnap: tap toggles, flicks follow their direction, slow drags need a third', () => {
@@ -100,7 +104,7 @@ test('every keyboard shortcut has an on-screen control', () => {
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   // L → hide / show the panel (desktop buttons + the phone sheet handle), B → Btop button,
   // Escape → guide close. There is one blended world: no theme switch (no T key, no theme button).
-  for (const id of ['log-toggle', 'log-show', 'sheet-toggle', 'tab-crew', 'tab-log', 'tab-thoughts', 'sec-thoughts', 'btop-btn', 'guide-btn', 'guide-close', 'tip', 'conn-banner']) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ['log-toggle', 'log-show', 'panel-close', 'sheet-toggle', 'tab-crew', 'tab-log', 'tab-thoughts', 'sec-thoughts', 'btop-btn', 'guide-btn', 'guide-close', 'tip', 'conn-banner']) assert.ok(html.includes(`id="${id}"`), id);
   for (const id of ['theme-btn', 'theme-pick', 'session']) assert.ok(!html.includes(`id="${id}"`), `${id} is gone`);
   assert.match(app, /e\.key === 'l' \|\| e\.key === 'L'/);
   assert.match(app, /e\.key === 'b' \|\| e\.key === 'B'/);
@@ -142,6 +146,10 @@ test('no page header: every remaining shortcut has a control (sr-only button + a
   const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.sr-only\s*\{[^}]*clip/, 'sr-only hides visually');
   assert.match(css, /\.sr-only:focus-visible/, 'and shows the button again when focused');
+  // the panel has its own ✕ in sight; on a phone the one on the handle of the sheet does it
+  assert.match(html, /<aside[\s\S]*<button id="panel-close" type="button" class="x-close">/);
+  assert.match(app, /'panel-close'\]\)\s*\$\(id\)\.addEventListener\('click', \(\) => setLogHidden\(true\)\)/);
+  assert.match(css, /#panel-close \{ display: none; \}/);
   // touch / mouse: each shortcut act is a canvas control in the world (landmark + holo-compass)
   const shortcut = { b: 'btop', l: 'panel' };
   for (const act of ['btop', 'guide', 'panel']) {

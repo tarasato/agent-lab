@@ -71,6 +71,9 @@ pub fn redact_value(input: Option<&Value>) -> String {
     redact(&js_text(input))
 }
 
+/// Room for the whole name of an agent (the longest real ones have about 50 letters).
+pub const NAME_MAX: usize = 64;
+
 /// `short(input, max = 40)`: redact, collapse whitespace, trim, cut by UTF-16 length with '…'.
 /// Accepted divergence: the cut never splits a surrogate pair (it stops before it).
 pub fn short(input: &str, max: usize) -> String {
