@@ -1,7 +1,7 @@
 // Physical sockets are permanent addresses. Fill holes before extending a rack and never
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
 import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
-import { hash, SLEEP_MS } from '/lib/world.mjs';
+import { hash } from '/lib/world.mjs';
 export function islandStyle(sid, policy, override) {
     if (policy !== 'mixed')
         return policy;
@@ -264,12 +264,6 @@ export function activeStation(a, station) {
     if (a.status !== 'working' || station === 'coffee' || station === 'waiting')
         return null;
     return stations.find(id => id === station) || 'console';
-}
-/** The station whose trace is lit. A long call or a long thought sends no events, so an agent that went
- * quiet (`shown` on its coffee break) keeps the light on while its call is open, or for ten minutes. */
-export function litStation(a, shown, now) {
-    const open = (a.toolAt ?? 0) > (a.result?.at ?? 0) || now - a.lastAt < SLEEP_MS;
-    return activeStation(a, shown === 'coffee' && open ? a.station : shown);
 }
 // The run from each package to its row bus is private, the side trunks are shared.
 // The horizontal part sits in the gutter above a row, clear of pins and labels.

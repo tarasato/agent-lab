@@ -7,7 +7,7 @@ import { sessionRepos, REPOS_MAX } from './state.mjs';
 import { boardPlace, headerPort } from './board.mjs';
 import type { BoardPlace, Side } from './board.mjs';
 import type { City, Grid, Point, Quarter, Rect } from './city.mjs';
-import type { LabState, RepoRow, Session } from './types.mjs';
+import type { Agent, LabState, RepoRow, Session } from './types.mjs';
 
 // ------------------------------------------------------------------ model types
 export type FlagPattern = 'h' | 'v' | 'd';
@@ -64,6 +64,14 @@ export function hash(str: unknown): number {
   let h = 2166136261;
   for (const ch of String(str)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
   return h >>> 0;
+}
+
+/**
+ * At work, even if it says nothing: its call is still open (a long test run), or it is thinking
+ * (the last sign of it is less than ten minutes old).
+ */
+export function atWork(a: Pick<Agent, 'status' | 'toolAt' | 'result' | 'lastAt'>, now: number): boolean {
+  return a.status === 'working' && ((a.toolAt ?? 0) > (a.result?.at ?? 0) || now - a.lastAt < SLEEP_MS);
 }
 
 /** Asleep: ended or quiet for SLEEP_MS, and no agent is working. */

@@ -56,9 +56,9 @@ export function nightFor(hours: number): number {
  * Ambience parameters for one session.
  * @param {object|null} s  session from lib/state.mjs (with .sl from the status line, if any)
  * @param {number} nowMs
- * @param {{ idleAfterMs?: number, groups?: Array }} [opts]  groups = groupAgents(s) if already computed
+ * @param {{ groups?: Array }} [opts]  groups = groupAgents(s) if already computed
  */
-export function ambience(s: Session | null | undefined, nowMs: number, { idleAfterMs = 75 * 1000, groups }: { idleAfterMs?: number; groups?: AgentGroup[] } = {}) {
+export function ambience(s: Session | null | undefined, nowMs: number, { groups }: { groups?: AgentGroup[] } = {}) {
   // A stale status line (no conversation update for > SL_FRESH_MS) still holds the current
   // limits / cost / effort: keep showing them; only `exact` / `stale` say they may be outdated.
   const fresh = freshSl(s, nowMs);
@@ -104,7 +104,7 @@ export function ambience(s: Session | null | undefined, nowMs: number, { idleAft
   const cleaning = { active: compacting > 0, crew: Math.min(CREW_MAX, compacting), compacting };
 
   // busy crew → hum along the wall pipe, coloured by the active workflow phases
-  const n = s ? agentCounts(s, nowMs, idleAfterMs) : { working: 0, idle: 0, total: 0 };
+  const n = s ? agentCounts(s, nowMs) : { working: 0, idle: 0, total: 0 };
   const level = clamp01(n.working / HUM_FULL);
   const colors: string[] = [];
   const phases: string[] = [];
