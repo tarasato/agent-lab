@@ -1,3 +1,4 @@
+import { createAmbience, hear } from './ambient.js';
 import { exportSettings, imported, isAudio, kinds, maxBytes, maxFiles, readAudio, readPack, record, resolveSettings, takeName, withoutTake, writePack } from './sound-import.js';
 const originals = { main: 'main-success.mp3', sub: 'success.mp3', failed: 'failed.mp3' };
 const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
@@ -56,16 +57,18 @@ export async function loadSound(kind, take, load, fellBack) {
         return load('/sounds/' + originals[kind]);
 }
 export function readSettings() {
-    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local' };
+    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65, pack: 'local',
+        ambient: false, notes: true, ambientVolume: 50 };
     try {
         const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
-        for (const k of ['muted', ...kinds])
+        for (const k of ['muted', 'ambient', 'notes', ...kinds])
             if (typeof saved[k] === 'boolean')
                 prefs[k] = saved[k];
         if (['original', 'mix', 'custom'].includes(saved.pack))
             prefs.pack = saved.pack;
-        if (Number.isFinite(saved.volume))
-            prefs.volume = Math.max(0, Math.min(100, saved.volume));
+        for (const k of ['volume', 'ambientVolume'])
+            if (Number.isFinite(saved[k]))
+                prefs[k] = Math.max(0, Math.min(100, saved[k]));
     }
     catch { /* storage may be unavailable or corrupt */ }
     return prefs;
@@ -121,6 +124,8 @@ export function soundEvents() {
         return crossed;
     }
     return {
+        /** Happening now: not a replay, not from before this page connected. */
+        live: (ev) => !ev.silent && ev.ts > since,
         reset(serverNow, sessions = {}) {
             since = serverNow;
             // Keep already-reached windows across reconnects, but require a fresh baseline.
@@ -207,7 +212,10 @@ export function mountSounds(bar, labels) {
       <label><input type="checkbox" role="switch" data-pref="${k}">${labels[k]}</label>
       <button type="button" data-play="${k}" aria-label="${labels.play} ${labels[k]}"><span aria-hidden="true">▶</span> ${labels.play}</button>
     </div><div class="sound-files" id="sound-files-${k}" hidden></div>`).join('')}
-    <label class="volume">${labels.volume}<input type="range" min="0" max="100"><output></output></label>
+    <label class="volume">${labels.volume}<input type="range" min="0" max="100" data-volume="volume"><output></output></label>
+    <label class="ambient"><input type="checkbox" role="switch" data-pref="ambient">${labels.ambient}</label>
+    <label data-ambient><input type="checkbox" role="switch" data-pref="notes">${labels.notes}</label>
+    <label data-ambient>${labels.ambientVolume}<input type="range" min="0" max="100" data-volume="ambientVolume"><output></output></label>
     <div class="sound-import"><button type="button" data-do="files">${labels.importFiles}</button>
       <button type="button" data-do="folder">${labels.importFolder}</button>
       <button type="button" data-do="export">${labels.export}</button><p>${labels.importHint}</p></div>
@@ -216,18 +224,19 @@ export function mountSounds(bar, labels) {
     const status = panel.querySelector('[role=status]');
     const select = panel.querySelector('select');
     const previews = panel.querySelectorAll('[data-play]');
-    const volume = panel.querySelector('input[type=range]');
-    const output = panel.querySelector('output');
+    const volumes = panel.querySelectorAll('[data-volume]');
     const expanders = panel.querySelectorAll('[data-files]');
     const picker = panel.querySelector('input[type=file]');
     const toggles = panel.querySelectorAll('[data-pref]');
     let context;
     let gain;
     let source;
+    let ambience;
+    let heard;
     const clips = new Map();
     let generation = 0;
     function render() {
-        const muted = prefs.muted || !prefs.volume || !kinds.some(k => available(k) && prefs[k]);
+        const muted = prefs.muted || !(prefs.ambient && prefs.ambientVolume) && (!prefs.volume || !kinds.some(k => available(k) && prefs[k]));
         select.parentElement.hidden = !pack && !custom;
         for (const option of select.options) {
             option.hidden = option.disabled = option.value === 'custom' ? !custom : option.value !== 'original' && !pack;
@@ -239,11 +248,33 @@ export function mountSounds(bar, labels) {
         button.title = muted ? labels.off : labels.title;
         button.setAttribute('aria-label', button.title);
         status.textContent = message || (context?.state === 'running' ? '' : labels.blocked);
-        volume.value = String(prefs.volume);
-        output.value = prefs.volume + '%';
+        for (const range of volumes) {
+            const v = prefs[range.dataset.volume];
+            range.value = String(v);
+            range.nextElementSibling.value = v + '%';
+        }
+        for (const row of panel.querySelectorAll('[data-ambient]'))
+            row.hidden = !prefs.ambient;
         if (gain)
             gain.gain.value = prefs.volume / 100;
+        renderAmbience();
     }
+    /** Start, stop or adjust the ambient sound. It goes on in a background tab, but not on a phone that was put away. */
+    function renderAmbience() {
+        const on = prefs.ambient && !prefs.muted && prefs.ambientVolume && context?.state === 'running'
+            && !(document.hidden && matchMedia('(pointer: coarse)').matches);
+        if (!on) {
+            ambience?.stop();
+            ambience = undefined;
+            return;
+        }
+        if (ambience)
+            return ambience.volume(prefs.ambientVolume / 100);
+        ambience = createAmbience(context, context.destination, prefs.ambientVolume / 100);
+        if (heard)
+            ambience.set(heard, 0.1);
+    }
+    document.addEventListener('visibilitychange', renderAmbience);
     /** The takes an alert can play now, as phrases. */
     const current = (kind) => phrases(kind) ?? (originals[kind] ? [{ phrase: '', files: [''] }] : []);
     function renderFiles() {
@@ -515,6 +546,7 @@ export function mountSounds(bar, labels) {
             source.buffer = buffer;
             source.connect(gain);
             source.start();
+            ambience?.duck(buffer.duration);
             render();
             if (packFailed)
                 status.textContent = labels.packError;
@@ -550,7 +582,8 @@ export function mountSounds(bar, labels) {
             save();
         };
     }
-    volume.oninput = () => { prefs.volume = volume.valueAsNumber; save(); };
+    for (const range of volumes)
+        range.oninput = () => { prefs[range.dataset.volume] = range.valueAsNumber; save(); };
     for (const b of previews) {
         b.onclick = () => { queue.clear(); void play(b.dataset.play, true); };
     }
@@ -586,7 +619,16 @@ export function mountSounds(bar, labels) {
     return {
         close,
         reset(serverNow, sessions) { events.reset(serverNow, sessions); queue.clear(); stop(); },
+        /** Where the camera is, for the ambient sound. */
+        place(view, places) {
+            if (!prefs.ambient)
+                return;
+            heard = hear(view, places);
+            ambience?.set(heard);
+        },
         event(ev, session) {
+            if (ev.type === 'tool_start' && prefs.notes && events.live(ev))
+                ambience?.note(ev.station, ev.sid);
             const kind = events.event(ev, session);
             if (context?.state !== 'running' || prefs.muted || !prefs.volume)
                 return;

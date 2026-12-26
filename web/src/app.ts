@@ -311,7 +311,7 @@ function looks(key: string) {
 // ------------------------------------------------------------ frame
 let last = performance.now();
 // labelled groups of the focused session (btop tags processes with their phase)
-let frameGroups: ReturnType<typeof groupAgents> = [], groupsAt = -1e9;
+let frameGroups: ReturnType<typeof groupAgents> = [], groupsAt = -1e9, earsAt = -1e9;
 function refreshGroups() {
   const fid = focusId();
   const s = fid ? state.sessions[fid] : undefined;
@@ -323,6 +323,12 @@ function frame(ts: number) {
   if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) { world.flyTo(restoreFocus); restoreFocus = null; }
   // btop covers the canvas; the world keeps walking underneath (no hidden render)
   if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else { if (ts - groupsAt > 250) { refreshGroups(); groupsAt = ts; } world.frame(dt); }
+  if (ts - earsAt > 250) {
+    earsAt = ts;
+    const busy = sysFresh() ? sysHist.last!.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
+    const [view, places] = btopOn ? [all, [{ sid: '', kind: 'rack' as const, ...all, busy }]] : world.ears(busy);
+    if (view) sounds.place(view, places);
+  }
   requestAnimationFrame(frame);
 }
 
