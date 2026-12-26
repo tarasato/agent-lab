@@ -17,7 +17,7 @@ function fakeCtx() {
     get(t, k) {
       if (k in t) return t[k];
       if (k === 'measureText') return (s) => ({ width: String(s).length * 6 });
-      if (k === 'fillText') return (s, x, y) => texts.push({ s: String(s), x, y });
+      if (k === 'fillText') return (s, x, y) => texts.push({ s: String(s), x, y, ink: t.fillStyle });
       if (k === 'getImageData' || k === 'createImageData') return (x, y, w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h });
       return () => p;
     },
@@ -54,6 +54,8 @@ globalThis.matchMedia = () => ({ matches: false });
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 
 const { createWorld, MSG_MAX } = await import('../public/city.js');
+const { lightOf, riverFlow } = await import('../public/city-art.js');
+const { buildCity } = await import('../lib/city.mjs');
 
 function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   let clock = 1_000_000;
@@ -239,6 +241,45 @@ test('city view: a workflow run shows its own name on the sign, the board and th
   assert.ok(now.includes('records-last-mends '), 'row on the board');
   assert.match(h.card.innerHTML, /records-last-mends/);
   assert.doesNotMatch(h.card.innerHTML, /Workflow 1/);
+});
+
+test('village: every house has a sign in the words of a computer node; it is lit while somebody works there, and at once when a call comes in', () => {
+  const h = harness();
+  const words = { ...I18N.en.island.stations, ...I18N.en.island.places };
+  const people = [agent('a', 0, { station: 'microscope' }), agent('b', 1, { station: 'microscope' }), agent('c', 2)];
+  h.session = mkSession('s1', people);
+  h.tick(50, 600); // both readers have walked to the library
+  const signs = () => { texts.length = 0; h.tick(); return Object.fromEntries(Object.entries(words).map(([id, w]) => [id, texts.find((t) => t.s === w || t.s.startsWith(w + ' ×'))]).filter(([, t]) => t)); };
+  let on = signs();
+  assert.deepEqual(Object.keys(on).sort(), ['antenna', 'centrifuge', 'computer', 'console', 'flask', 'gate', 'microscope', 'rocket', 'summon', 'tavern', 'tube'], 'no house without its sign');
+  assert.match(on.microscope.s, /×2$/, 'two agents read');
+  const lit = on.microscope.ink;
+  assert.notEqual(on.rocket.ink, lit, 'nobody ships: a plain sign');
+  assert.notEqual(on.flask.ink, lit);
+  Object.assign(h.session.agents.c, { station: 'flask', toolAt: h.clock });
+  on = signs();
+  assert.equal(on.flask.ink, lit, 'lit before the agent has walked there');
+  assert.equal(on.microscope.ink, lit);
+  assert.notEqual(on.rocket.ink, lit);
+});
+
+test('village: the river is drawn without kinks and still runs under every bridge', () => {
+  const bend = (pts) => Math.max(...pts.slice(1, -1).map((p, i) => { const a = pts[i], b = pts[i + 2]; return Math.abs(Math.atan2(Math.sin(Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x)), Math.cos(Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x)))); }));
+  for (let i = 0; i < 40; i++) {
+    const city = buildCity([], { seed: 'river' + i }), flow = riverFlow(city), pts = city.river.pts;
+    assert.deepEqual([flow[0], flow.at(-1)], [pts[0], pts.at(-1)], 'it starts and ends where it did');
+    assert.ok(bend(flow) <= bend(pts) + 1e-9, `river ${i} is no more crooked than its plan`);
+    for (const b of city.bridges) assert.ok(Math.min(...flow.map((p) => Math.hypot(p.x - b.x, p.y - b.y))) < 10, `river ${i} runs under its bridge`);
+    assert.equal(riverFlow(city), flow, 'worked out once');
+  }
+});
+
+test('village: noon is the plain picture, sunset is warm, night is blue but readable, asleep is darker still', () => {
+  assert.deepEqual(lightOf(0), [1, 1, 1]);
+  const [r, g, b] = lightOf(0.5), night = lightOf(1), asleep = lightOf(0.2, true);
+  assert.ok(r > g && g > b, 'sunset: red before blue');
+  assert.ok(night[2] > night[0] && Math.min(...night) > 0.35);
+  night.forEach((v, i) => { assert.ok(asleep[i] < v); assert.ok(lightOf(0.75)[i] <= [r, g, b][i] && lightOf(0.75)[i] >= v, 'no jump on the way'); });
 });
 
 test('city view: the info card does not rebuild its buttons while only the running time changes', () => {

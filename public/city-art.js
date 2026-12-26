@@ -1,16 +1,19 @@
 // Original pixel art for the world: a map of countries (one per session) in an animated sea, each
-// a walled, blended sci-fi + magic city on its own landmass. Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
+// a village on its own landmass: painted in daylight, then seen in the light of its hour (evening, night with
+// lamps, asleep). Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
 import { valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
 export const CPAL = {
-    void: '#04050d', rock: '#1a1430', rockD: '#110d22', rockL: '#2a2148', rim: '#3ef0ff',
-    road: '#39416a', roadD: '#1b2036', roadL: '#4a5486', lot: '#171c33', lotEdge: '#10142a', yard: '#262d4c', yardL: '#2f375a',
-    ground: '#171d2e', groundD: '#131827', groundL: '#1e2539', moss: '#1a302c', mossL: '#213b35',
-    cyan: '#3ef0ff', magenta: '#ff4fd8', lime: '#7dff6a', amber: '#ffc247', red: '#ff5468', violet: '#9b7bff', white: '#eef2ff',
-    stone: '#3a4270', stoneD: '#2b3158', stoneL: '#4d5893', glass: '#0b1430', warm: '#ffb347', dark: '#0b0f1c', wood: '#6b4630', woodD: '#4a2f1f',
+    void: '#04050d', stone: '#3a4270', stoneL: '#4d5893', glass: '#0b1430', wood: '#6b4630', woodD: '#4a2f1f',
+    cyan: '#3ef0ff', magenta: '#ff4fd8', lime: '#7dff6a', amber: '#ffc247', red: '#ff5468', violet: '#9b7bff', white: '#eef2ff', warm: '#ffb347',
+};
+/** The village in daylight. Evening and night are this, seen in another light (see lightOf). */
+export const DAY = {
+    grass: '#86bd5c', grassD: '#74a94f', grassL: '#9acb6d', road: '#dcc492', roadD: '#a98c5c', roadL: '#ecd9ae', yard: '#d8cdb4', yardD: '#c4b898', yardL: '#e5dcc7', edge: '#9d9072',
+    trim: '#fbf7ec', pane: '#6fb4dc', stone: '#cdd2da', stoneD: '#a9b0bd', stoneL: '#e6e9ee', wood: '#a8744a', woodD: '#7a5236', dark: '#33283a', water: '#3f9fd8', waterL: '#6cc0ee', bank: '#c9ae78',
 };
 let ctx = null; // set by setCtx() before any drawing
 export function setCtx(c) { ctx = c; }
@@ -32,26 +35,126 @@ function shade(hex, f = 0.7) {
     const c = (v) => Math.max(0, Math.min(255, Math.round(v * f)));
     return '#' + [c((n >> 16) & 255), c((n >> 8) & 255), c(n & 255)].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
+const HOURS = [[1, 1, 1], [1, 0.8, 0.7], [0.42, 0.48, 0.7]], ASLEEP = [0.24, 0.31, 0.52];
+export function lightOf(night, asleep = false) {
+    if (asleep)
+        return ASLEEP;
+    const k = Math.max(0, Math.min(1.999, night * 2)), i = Math.floor(k);
+    return HOURS[i].map((v, n) => v + (HOURS[i + 1][n] - v) * (k - i));
+}
+const seen = new Map();
+let sunlit, sun = HOURS[0];
+/** The light for what is drawn from now on (houses, landmarks, the pier). The layers have theirs baked in. */
+export function setLight(l = HOURS[0]) {
+    const key = l.join();
+    sun = l;
+    if (!seen.has(key)) {
+        if (seen.size > 60)
+            seen.clear();
+        seen.set(key, new Map());
+    }
+    sunlit = seen.get(key);
+}
+function lit(c) {
+    let v = sunlit?.get(c);
+    if (!v) {
+        const n = parseInt(c.slice(1), 16);
+        v = '#' + [16, 8, 0].map((b, i) => Math.min(255, Math.round(((n >> b) & 255) * sun[i])).toString(16).padStart(2, '0')).join('');
+        sunlit?.set(c, v);
+    }
+    return v;
+}
 function rnd(a, b = 0) {
     let h = Math.imul(a * 374761393 + b * 668265263, 1274126177) >>> 0;
     h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0;
     return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 }
 function ellipse(cx, cy, rx, ry, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
-function windows(x, y, cols, rows, dx, dy, c, w = 3, h = 4) { for (let j = 0; j < rows; j++)
-    for (let i = 0; i < cols; i++)
-        r(x + i * dx, y + j * dy, w, h, c); }
-/** Gable roof in 3/4 view: eave band + slope with shingle rows. */
-function roof(x, y, w, h, c) {
-    const d = shade(c, 0.75), l = shade(c, 1.2);
-    for (let i = 0; i < h; i++) {
-        const inset = Math.max(0, Math.round((h - i) * 0.6));
-        r(x + inset, y + i, w - 2 * inset, 1, i % 3 === 0 ? d : c);
-    }
-    r(x - 2, y + h, w + 4, 2, d);
-    r(x + Math.round(h * 0.6), y, w - 2 * Math.round(h * 0.6), 1, l);
+let lights = { panes: [], lamps: [], bulbs: [] };
+const lightsOf = new WeakMap();
+const lamp = (x, y, rad, c = CPAL.warm) => { lights.lamps.push({ x, y, r: rad, c }); };
+/** A lamp post: its bulb and the pool of light around it come on after dark. */
+function post(x, y) {
+    x = Math.round(x);
+    y = Math.round(y);
+    r(x - 1, y, 4, 1, 'rgba(40,40,60,0.3)');
+    r(x, y - 11, 1, 11, '#54474c');
+    r(x - 1, y - 15, 3, 1, '#54474c');
+    r(x - 1, y - 14, 3, 3, '#fff2c9');
+    lamp(x + 0.5, y - 1, 30);
+    lights.bulbs.push({ x: x - 1, y: y - 14, w: 3, h: 3 });
 }
-function wall(x, y, w, h, c) { r(x, y, w, h, c); r(x, y, 2, h, shade(c, 0.8)); r(x + w - 2, y, 2, h, shade(c, 0.8)); r(x, y + h - 1, w, 1, shade(c, 0.6)); }
+/** Lamp posts along the roads, on open ground beside them. */
+function drawStreetLamps(city) {
+    const lots = [...city.buildings, ...(city.amenities || []), ...(city.repoBlocks || []), city.plaza].filter(Boolean);
+    const roads = city.roads || [], water = city.river ? riverFlow(city) : [], track = [], posts = [];
+    for (const rd of roads)
+        for (let d = 0; d < rd.len; d += 6)
+            track.push({ ...roadPoint(rd, d), w: rd.w });
+    const near = (pts, x, y, m) => pts.some((p) => Math.abs(p.x - x) < m && Math.abs(p.y - y) < m && Math.hypot(p.x - x, p.y - y) < m);
+    for (const p of track) {
+        const off = (p.w / 2 + 5) * (rnd(Math.round(p.x), Math.round(p.y)) < 0.5 ? -1 : 1), x = p.x - Math.sin(p.ang) * off, y = p.y + Math.cos(p.ang) * off;
+        if (near(posts, x, y, 72) || near(track, x, y, p.w / 2 + 3) || near(water, x, y, 16))
+            continue;
+        if (lots.some((b) => x > b.x - 6 && x < b.x + b.w + 6 && y > b.y - 6 && y - 15 < b.y + b.h + 2))
+            continue;
+        posts.push({ x, y });
+    }
+    for (const p of posts.sort((a, b) => a.y - b.y))
+        post(p.x, p.y);
+}
+/** A front wall in daylight: shadow under the eave and on the right, a footing of stone. */
+function front(x, y, w, h, c) {
+    r(x, y, w, h, c);
+    r(x, y, w, 2, shade(c, 0.76));
+    r(x + w - 2, y, 2, h, shade(c, 0.86));
+    r(x, y, 1, h, shade(c, 1.08));
+    r(x, y + h - 3, w, 3, DAY.stoneD);
+    r(x, y + h - 3, w, 1, DAY.stone);
+}
+/** A window: pale frame, blue glass with a glint. */
+function pane(x, y, w = 6, h = 8) {
+    r(x - 1, y - 1, w + 2, h + 2, DAY.trim);
+    r(x - 1, y + h + 1, w + 2, 1, 'rgba(60,50,60,0.35)');
+    r(x, y, w, h, DAY.pane);
+    r(x, y, w, 1, '#4a86ad');
+    r(x + 1, y + 2, 1, Math.max(1, h - 5), '#c9ecff');
+    lights.panes.push({ x, y, w, h });
+}
+/** A door with its step. After dark it lights the yard. */
+function door(x, y, w, h, c = DAY.wood) {
+    r(x - 1, y - 1, w + 2, h + 1, shade(c, 0.6));
+    r(x, y, w, h, c);
+    r(x + (w >> 1), y, 1, h, shade(c, 0.7));
+    px(x + (w >> 1) - 2, y + (h >> 1), CPAL.amber);
+    r(x - 2, y + h, w + 4, 1, DAY.stoneL);
+    lamp(x + w / 2, y + h - 2, 34);
+}
+/** A hipped roof of tiles: a light ridge, staggered joints, the shadow of the eave below. */
+function tiles(x, y, w, h, c, slope = 0.8) {
+    const d = shade(c, 0.84), l = shade(c, 1.16), top = Math.round((h - 1) * slope);
+    for (let i = 0; i < h; i++) {
+        const inset = Math.round((h - 1 - i) * slope), x0 = x + inset, w0 = w - 2 * inset;
+        r(x0, y + i, w0, 1, i % 4 === 3 ? d : c);
+        if (i % 4 !== 3)
+            for (let k = x0 + ((i >> 2) % 2 ? 2 : 5); k < x0 + w0 - 1; k += 6)
+                px(k, y + i, d);
+        r(x0 + w0 - 2, y + i, 2, 1, d);
+        px(x0, y + i, l);
+    }
+    r(x + top, y, w - 2 * top, 1, l);
+    r(x - 1, y + h, w + 2, 2, shade(c, 0.62));
+}
+/** Straight-sided roof of a tower, up to a point. */
+function spire(cx, y, w, h, c) {
+    for (let i = 0; i < h; i++) {
+        const w0 = Math.max(1, Math.round((w * (i + 1)) / h));
+        r(cx - w0 / 2, y + i, w0, 1, i % 4 === 3 ? shade(c, 0.84) : c);
+        r(cx + w0 / 2 - Math.max(1, w0 >> 2), y + i, Math.max(1, w0 >> 2), 1, shade(c, 0.8));
+    }
+    r(cx - 1, y - 3, 1, 4, CPAL.amber);
+    px(cx - 1, y - 4, '#fff3c8');
+}
 // ------------------------------------------------------------ static city layer
 const newCanvas = (w, h) => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
 /**
@@ -68,16 +171,14 @@ export function buildCityStatic(city, max = STATIC_MAX) {
     ctx = cv.getContext('2d');
     if (sz.s < 1)
         ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
-    const L = city.land;
+    lights = { panes: [], lamps: [], bulbs: [] };
     const S = city.seed || 0;
     // fields outside the walls (the margin band is always land) and the landing pad north of the wall
     for (const f of city.fields || [])
         drawField(f, S);
     if (city.pad)
         drawPadBase(city.pad);
-    // the built-up area: dark flagstones with moss patches, only where the city is (cityFootprint:
-    // around lots, districts, the plaza and along the roads, with a ragged organic edge); no wall and
-    // no rectangle: the country's own land shows through everywhere else
+    // the built-up area: a trimmed lawn that frays into the country's own meadow (cityFootprint)
     const fp = cityFootprint(city);
     const fc = fp.cell;
     for (let j = 0; j < fp.rows; j++)
@@ -86,19 +187,23 @@ export function buildCityStatic(city, max = STATIC_MAX) {
             if (!m)
                 continue;
             const x = i * fc, y = j * fc, k = rnd(x, y);
-            if (m === 2) { // the edge frays into the meadow: a scatter of stones and moss
-                if (k < 0.45)
-                    r(x, y, fc, fc, k < 0.2 ? CPAL.groundD : CPAL.ground);
-                else if (k < 0.6)
-                    r(x + 1, y + 1, 2, 2, CPAL.groundL);
+            if (m === 2) {
+                if (k < 0.55)
+                    r(x, y, fc, fc, k < 0.25 ? DAY.grassD : DAY.grass);
                 continue;
             }
             const n = valueNoise(S ^ 0x6a55, x / 60, y / 60);
-            r(x, y, fc, fc, n > 0.62 && k < 0.7 ? (k < 0.35 ? CPAL.moss : CPAL.mossL) : k < 0.15 ? CPAL.groundD : k < 0.3 ? CPAL.groundL : CPAL.ground);
+            r(x, y, fc, fc, n > 0.6 ? DAY.grassL : n < 0.3 ? DAY.grassD : DAY.grass);
+            if (k < 0.06) {
+                r(x + 1, y, 1, 3, DAY.grassD);
+                r(x + 3, y + 1, 1, 2, DAY.grassD);
+            } // tufts
+            else if (k > 0.985) {
+                px(x + 1, y + 1, ['#fff6d8', '#ffd0e4', '#ffe27a'][Math.floor(k * 1000) % 3]);
+                px(x + 3, y + 2, '#fff6d8');
+            }
         }
-    const gate = city.harbour ? city.harbour.x : -1e9;
     const rv = city.river;
-    void gate;
     // lots: each with its own outline (front yard clipped to it)
     const lotOf = new Map((city.lots || []).map((l) => [l.id, l.pts]));
     const lotFill = (id, b, yardTop) => {
@@ -106,21 +211,25 @@ export function buildCityStatic(city, max = STATIC_MAX) {
         ctx.save();
         if (pts) {
             polyPath(pts);
-            ctx.fillStyle = CPAL.lotEdge;
+            ctx.fillStyle = DAY.edge;
             ctx.fill();
             ctx.clip();
         }
-        r(b.x - 8, b.y - 8, b.w + 16, yardTop - b.y + 8, CPAL.lot);
-        r(b.x - 8, yardTop, b.w + 16, b.y + b.h - yardTop + 8, CPAL.yard);
-        for (let x = b.x; x < b.x + b.w; x += 8)
-            r(x, yardTop, 1, b.y + b.h - yardTop, CPAL.yardL);
-        for (let y = yardTop; y < b.y + b.h; y += 8)
-            r(b.x - 8, y, b.w + 16, 1, CPAL.yardL);
+        r(b.x - 8, b.y - 8, b.w + 16, yardTop - b.y + 8, DAY.grassD); // a hedge-green back garden
+        for (let x = b.x - 8; x < b.x + b.w + 8; x += 5)
+            r(x + rnd(x, b.y) * 3, b.y + 6 + rnd(b.y, x) * (yardTop - b.y - 10), 2, 2, DAY.grass);
+        for (let y = yardTop, j = 0; y < b.y + b.h + 8; y += 8, j++)
+            for (let x = b.x - 8 - (j % 2) * 6; x < b.x + b.w + 8; x += 12) {
+                const k = rnd(x, y);
+                r(x, y, 12, 8, DAY.yardD);
+                r(x, y, 11, 7, k < 0.2 ? DAY.yardL : k < 0.3 ? DAY.yardD : DAY.yard);
+            }
+        r(b.x - 8, yardTop, b.w + 16, 2, 'rgba(60,50,60,0.22)'); // the shadow of the house
         ctx.restore();
         if (pts) {
             polyPath(pts);
-            ctx.strokeStyle = hexA(CPAL.violet, 0.35);
-            ctx.lineWidth = 1;
+            ctx.strokeStyle = DAY.edge;
+            ctx.lineWidth = 1.5;
             ctx.stroke();
         }
     };
@@ -136,34 +245,33 @@ export function buildCityStatic(city, max = STATIC_MAX) {
         drawPark(pk);
     // the river: banks, water, a few ripples
     if (rv)
-        drawRiverStatic(rv.pts, rv.w);
-    // roads: kerb, paving, cobbles, a dim rune line down the middle (the pulses are dynamic)
+        drawRiverStatic(riverFlow(city), rv.w);
+    // roads: kerb, sand, pebbles
     for (const rd of city.roads || [])
-        strokePoly(rd.pts, rd.w + 2, CPAL.roadD);
+        strokePoly(rd.pts, rd.w + 3, DAY.roadD);
     for (const rd of city.roads || [])
-        strokePoly(rd.pts, rd.w, CPAL.road);
+        strokePoly(rd.pts, rd.w, DAY.road);
     for (const rd of city.roads || []) {
-        for (let d = 0; d < rd.len; d += 5) {
+        for (let d = 0; d < rd.len; d += 4) {
             const p = roadPoint(rd, d), k = rnd(Math.round(p.x), Math.round(p.y));
             const off = (k - 0.5) * (rd.w - 4), nx = -Math.sin(p.ang), ny = Math.cos(p.ang);
-            r(p.x + nx * off - 1, p.y + ny * off, 3, 1, k < 0.5 ? CPAL.roadL : CPAL.roadD);
+            r(p.x + nx * off - 1, p.y + ny * off, k < 0.3 ? 2 : 3, 1, k < 0.6 ? DAY.roadL : '#c3a873');
         }
-        ctx.setLineDash([4, 4]);
-        strokePoly(rd.pts, 1, hexA(CPAL.cyan, 0.2));
-        ctx.setLineDash([]);
     }
     // bridges over the river (stone deck + crystal-lit parapets)
     for (const br of city.bridges || [])
         drawBridge(br.x, br.y, br.ang, rv ? rv.w : 10);
     // roundabouts: a paved ring around a crystal fountain
     for (const rb of city.roundabouts || []) {
-        ellipse(rb.x, rb.y, rb.r + 2, rb.r + 2, CPAL.roadD);
-        ellipse(rb.x, rb.y, rb.r, rb.r, CPAL.road);
-        ellipse(rb.x, rb.y, 6, 6, '#3a4270');
-        ellipse(rb.x, rb.y, 4, 4, '#1d5f8a');
-        r(rb.x - 1, rb.y - 7, 2, 6, '#9fe8ff');
-        px(rb.x, rb.y - 8, CPAL.white);
+        ellipse(rb.x, rb.y, rb.r + 2, rb.r + 2, DAY.roadD);
+        ellipse(rb.x, rb.y, rb.r, rb.r, DAY.road);
+        ellipse(rb.x, rb.y, 7, 6, DAY.stoneD);
+        ellipse(rb.x, rb.y - 1, 6, 5, DAY.stoneL);
+        ellipse(rb.x, rb.y - 1, 4, 3, DAY.water);
+        r(rb.x - 1, rb.y - 8, 2, 7, '#d8f3ff');
+        px(rb.x, rb.y - 9, CPAL.white);
     }
+    drawStreetLamps(city);
     // district buildings
     for (const b of city.buildings) {
         const fn = BUILDINGS[b.id];
@@ -188,14 +296,21 @@ export function buildCityStatic(city, max = STATIC_MAX) {
         for (const s of q.streets) {
             s.lanes.forEach((ly, ri) => {
                 const lw = laneLength(q, s, ri); // a lane runs as far as its row of houses, with a round end
-                r(q.x, ly, lw - 8, 16, CPAL.road);
-                ellipse(q.x + lw - 8, ly + 8, 8, 8, CPAL.road);
-                r(q.x, ly + 7, lw - 4, 1, hexA(s.color, 0.28));
+                r(q.x, ly - 1, lw - 8, 18, DAY.roadD);
+                ellipse(q.x + lw - 8, ly + 8, 9, 9, DAY.roadD);
+                r(q.x, ly, lw - 8, 16, DAY.road);
+                ellipse(q.x + lw - 8, ly + 8, 8, 8, DAY.road);
+                for (let x = q.x + 4; x < q.x + lw - 8; x += 7)
+                    r(x + rnd(x, ly) * 4, ly + 2 + rnd(ly, x) * 11, 3, 1, DAY.roadL);
+                r(q.x, ly + 7, lw - 4, 1, hexA(s.color, 0.5));
+                post(q.x + lw + 4, ly + 12);
             });
             r(q.x, s.y, 3, s.rows * 48, hexA(s.color, 0.7)); // phase colour along the street start
         }
     }
     ctx = prev;
+    lightsOf.set(cv, lights);
+    lightsOf.set(city, lights);
     return cv;
 }
 function polyPath(pts) {
@@ -203,74 +318,97 @@ function polyPath(pts) {
     pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
     ctx.closePath();
 }
-function strokePoly(pts, w, c) {
+function strokePoly(pts, w, c, cap = 'round') {
     if (pts.length < 2)
         return;
     ctx.beginPath();
     pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
     ctx.strokeStyle = c;
     ctx.lineWidth = w;
-    ctx.lineCap = 'round';
+    ctx.lineCap = cap;
     ctx.lineJoin = 'round';
     ctx.stroke();
 }
-/** A park: dark lawn, glowing trees and crystal lamps. */
+/** A grove on spare land: trees in clumps with clearings, bushes and flowers between them. */
 function drawPark(pk) {
-    // a grove on the country's own meadow: darker grass in noisy patches (no slab, no straight edge)
-    const cx = pk.x + pk.w / 2, cy = pk.y + pk.h / 2;
-    for (let y = pk.y + 2; y < pk.y + pk.h - 2; y += 4)
-        for (let x = pk.x + 2; x < pk.x + pk.w - 2; x += 4) {
-            const ex = Math.abs(x - cx) / (pk.w / 2), ey = Math.abs(y - cy) / (pk.h / 2);
-            const n = valueNoise(911 + pk.x, x / 24, y / 24) - Math.max(ex, ey) * 0.55;
-            if (n > 0.12)
-                r(x, y, 4, 4, n > 0.3 ? 'rgba(10,40,30,0.55)' : 'rgba(10,40,30,0.3)');
+    const plants = [];
+    for (let gy = pk.y + 20; gy < pk.y + pk.h; gy += 13)
+        for (let gx = pk.x + 10; gx < pk.x + pk.w - 8; gx += 17) {
+            const x = gx + Math.floor(rnd(gx, gy) * 13) - 6, y = gy + Math.floor(rnd(gy, gx) * 9) - 4, n = valueNoise(911 + pk.x, x / 46, y / 38);
+            if (n > 0.5)
+                plants.push({ x, y, k: rnd(x, y) });
+            else if (n > 0.4 && rnd(y, x) < 0.5)
+                bush(x, y, rnd(x, y + 1));
+            else if (rnd(x + 5, y) < 0.35)
+                flowers(x, y);
         }
-    for (let ty = pk.y + 26; ty < pk.y + pk.h - 4; ty += 30)
-        for (let tx = pk.x + 14; tx < pk.x + pk.w - 10; tx += 30) {
-            const jx = tx + Math.floor(rnd(tx, ty) * 10) - 5, jy = ty + Math.floor(rnd(ty, tx) * 8) - 4;
-            if (rnd(jx, jy) < 0.25) {
-                r(jx - 1, jy - 10, 3, 10, '#55608a');
-                r(jx - 2, jy - 14, 5, 4, rnd(jx, 1) < 0.5 ? CPAL.cyan : CPAL.violet);
-                continue;
-            }
-            tree(jx, jy, ['#2f7a6a', '#5a3e8a', '#2a5a8a'][Math.floor(rnd(jx, jy + 3) * 3)]);
+    for (const { x, y, k } of plants.sort((a, b) => a.y - b.y))
+        k < 0.22 ? pine(x, y) : tree(x, y, LEAVES[k > 0.93 ? 6 : k > 0.84 ? 5 : Math.floor(k * 97) % 5], 0.85 + rnd(y, x) * 0.35);
+}
+const LEAVES = ['#5fa348', '#57984a', '#74b353', '#4c9152', '#8dbb4a', '#e39bb8', '#e0a24a'];
+function tree(x, y, c, s = 1) {
+    const d = shade(c, 0.76), l = shade(c, 1.18);
+    ellipse(x + 1, y, 8 * s, 2.5, 'rgba(30,50,40,0.28)');
+    r(x - 1, y - 8 * s, 3, 8 * s, DAY.wood);
+    r(x + 1, y - 8 * s, 1, 8 * s, DAY.woodD);
+    ellipse(x, y - 13 * s, 9 * s, 7.5 * s, d);
+    ellipse(x - 1, y - 14.5 * s, 8 * s, 6.5 * s, c);
+    ellipse(x - 3 * s, y - 17 * s, 4 * s, 2.6 * s, l);
+    for (let i = 0; i < 5; i++)
+        px(x - 6 * s + rnd(x + i, y) * 12 * s, y - 18 * s + rnd(y, x + i) * 9 * s, i % 2 ? d : l);
+}
+function pine(x, y) {
+    ellipse(x + 1, y, 6, 2, 'rgba(30,50,40,0.28)');
+    r(x - 1, y - 4, 2, 4, DAY.woodD);
+    for (let k = 0; k < 3; k++)
+        for (let i = 0; i < 8; i++) {
+            const w = 3 + i + (2 - k) * 2;
+            r(x - w / 2, y - 26 + k * 6 + i + 1, w, 1, i === 7 ? '#2f6b4a' : '#3f8557');
+            r(x - w / 2, y - 26 + k * 6 + i + 1, 1, 1, '#69a878');
         }
 }
-function tree(x, y, c) {
-    r(x - 1, y - 6, 2, 6, CPAL.woodD);
-    ellipse(x, y - 11, 7, 6, c);
-    ellipse(x - 2, y - 13, 3, 2, shade(c, 1.4));
-    r(x - 4, y, 9, 1, 'rgba(0,0,0,0.35)');
+function bush(x, y, k) {
+    ellipse(x + 1, y, 6, 2, 'rgba(30,50,40,0.22)');
+    ellipse(x, y - 3, 6, 4, '#4f9447');
+    ellipse(x - 1, y - 4, 4.5, 2.6, '#6bb158');
+    if (k < 0.4)
+        for (let i = 0; i < 4; i++)
+            px(x - 4 + i * 2.4, y - 5 + (i % 2) * 2, k < 0.2 ? '#ff9bc4' : '#fff6d8');
 }
-/** A field outside the walls: crop rows (wheat, mana-moss or glowing rune-lettuce) in a fence. */
+function flowers(x, y) {
+    const c = ['#ff9bc4', '#ffe27a', '#fff6d8', '#b9a2ff'][Math.floor(rnd(x, y) * 4)];
+    for (let i = 0; i < 5; i++) {
+        const fx = x + Math.floor(rnd(x + i, y) * 11) - 5, fy = y + Math.floor(rnd(y + i, x) * 7) - 3;
+        r(fx, fy + 1, 1, 2, DAY.grassD);
+        r(fx - 1, fy - 1, 2, 2, c);
+    }
+}
+/** A field outside the town: wheat, cabbages or lavender in leafy rows along its longer side. */
 function drawField(f, seed, kindOf = null) {
     const kind = kindOf ?? Math.floor(rnd(Math.round(f.x) ^ seed, Math.round(f.y)) * 3);
-    const base = ['#3d4a22', '#24404a', '#3a2c4c'][kind], row = ['#a89a4a', '#3fa58a', '#9b7bff'][kind];
-    r(f.x, f.y, f.w, f.h, base);
-    const vertical = f.h > f.w;
-    if (vertical)
-        for (let x = f.x + 2; x < f.x + f.w - 1; x += 3)
-            r(x, f.y + 1, 1, f.h - 2, row);
-    else
-        for (let y = f.y + 2; y < f.y + f.h - 1; y += 3)
-            r(f.x + 1, y, f.w - 2, 1, row);
-    if (kind === 2)
-        for (let i = 0; i < 3; i++)
-            px(f.x + 2 + Math.floor(rnd(i, f.x) * (f.w - 4)), f.y + 2 + Math.floor(rnd(f.y, i) * (f.h - 4)), CPAL.cyan);
-    ctx.strokeStyle = 'rgba(107,70,48,0.9)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(Math.round(f.x) + 0.5, Math.round(f.y) + 0.5, Math.round(f.w) - 1, Math.round(f.h) - 1);
+    const soil = ['#b98f4e', '#8a6844', '#8b7060'][kind], crop = ['#efcb62', '#79bd55', '#a98be0'][kind], top = ['#fff0a8', '#b5e58a', '#d9c6ff'][kind];
+    const down = f.h > f.w, len = down ? f.h : f.w, rows = down ? f.w : f.h;
+    r(f.x - 1, f.y - 1, f.w + 2, f.h + 2, shade(soil, 0.8));
+    r(f.x, f.y, f.w, f.h, soil);
+    for (let i = 1; i + 3 <= rows; i += 4)
+        for (let j = 1; j < len - 1; j++) {
+            const k = rnd(f.x + i, f.y + j), up = k > 0.45 ? 1 : 0, c = k < 0.16 ? top : k > 0.84 ? shade(crop, 0.84) : crop;
+            if (down)
+                r(f.x + i, f.y + j, 2 + up, 1, c);
+            else
+                r(f.x + j, f.y + i + 1 - up, 1, 2 + up, c);
+        }
 }
-/** A field (guide icon): kind 0 wheat, 1 mana-moss, 2 rune-lettuce. */
+/** A field (guide icon): kind 0 wheat, 1 cabbages, 2 lavender. */
 export const drawFieldIcon = (f, kind) => drawField(f, 0, kind);
 /** The landing pad (guide icon). */
 export const drawPadIcon = (p) => drawPadBase(p);
 /** The landing pad north of the wall (static part; its lights are drawPadFx). */
 function drawPadBase(p) {
     const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
-    ellipse(cx, cy, p.w / 2, p.h / 2, '#2a3050');
-    ellipse(cx, cy, p.w / 2 - 3, p.h / 2 - 2, '#3a4270');
-    ctx.strokeStyle = hexA(CPAL.amber, 0.7);
+    ellipse(cx, cy, p.w / 2, p.h / 2, DAY.stoneD);
+    ellipse(cx, cy, p.w / 2 - 2, p.h / 2 - 1.5, DAY.stone);
+    ctx.strokeStyle = '#e59a3c';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.ellipse(cx, cy, p.w / 2 - 7, p.h / 2 - 4, 0, 0, Math.PI * 2);
@@ -278,15 +416,33 @@ function drawPadBase(p) {
     r(cx - 6, cy - 1, 12, 2, CPAL.white);
     r(cx - 1, cy - 4, 2, 8, CPAL.white); // the landing mark
 }
+const flows = new WeakMap();
+/** The river as it is drawn: its planned course without the kinks, still running under every bridge. */
+export function riverFlow(city) {
+    const pts = city.river.pts;
+    let q = flows.get(pts);
+    if (!q) {
+        const flow = q = pts.map((p) => ({ ...p })), last = pts.length - 1;
+        const fixed = pts.map((p, i) => !i || i === last || (city.bridges || []).some((b) => Math.hypot(b.x - p.x, b.y - p.y) < 10));
+        for (let n = 0; n < 12; n++)
+            flow.forEach((p, i) => { if (!fixed[i]) {
+                const a = flow[i - 1], b = flow[i + 1];
+                p.x = (a.x + 2 * p.x + b.x) / 4;
+                p.y = (a.y + 2 * p.y + b.y) / 4;
+            } });
+        flows.set(pts, flow);
+    }
+    return q;
+}
 /** River banks and water (static). */
 function drawRiverStatic(pts, w) {
-    strokePoly(pts, w + 6, '#3b3a2a');
-    strokePoly(pts, w + 3, '#2a4a5a');
-    strokePoly(pts, w, '#17507a');
-    strokePoly(pts, Math.max(2, w - 6), '#1d6496');
+    strokePoly(pts, w + 7, shade(DAY.bank, 0.82), 'butt');
+    strokePoly(pts, w + 5, DAY.bank, 'butt');
+    strokePoly(pts, w, DAY.water);
+    strokePoly(pts, Math.max(2, w - 5), DAY.waterL);
     for (let i = 4; i < pts.length - 1; i += 5) {
         const p = pts[i];
-        r(p.x - 2, p.y - 1, 3, 1, hexA(SEA.foam, 0.35));
+        r(p.x - 2, p.y - 1, 4, 1, 'rgba(255,255,255,0.55)');
     }
 }
 /** A bridge across the river at (x, y), the road running at angle `ang`. */
@@ -295,368 +451,483 @@ function drawBridge(x, y, ang, rw) {
     ctx.translate(x, y);
     ctx.rotate(ang);
     const len = rw + 12, w = 12;
-    ctx.fillStyle = '#5a6090';
+    ctx.fillStyle = DAY.woodD;
     ctx.fillRect(-len / 2, -w / 2 - 2, len, w + 4);
-    ctx.fillStyle = '#3a4270';
+    ctx.fillStyle = '#c08a58';
     ctx.fillRect(-len / 2, -w / 2, len, w);
     for (let i = -len / 2 + 2; i < len / 2; i += 3) {
-        ctx.fillStyle = '#4d5893';
+        ctx.fillStyle = '#9a6b42';
         ctx.fillRect(i, -w / 2, 1, w);
     }
-    ctx.fillStyle = '#8a92c0';
+    ctx.fillStyle = '#e0b27c';
     ctx.fillRect(-len / 2, -w / 2 - 2, len, 1);
     ctx.fillRect(-len / 2, w / 2 + 1, len, 1);
-    ctx.fillStyle = CPAL.cyan;
-    ctx.fillRect(-len / 2, -w / 2 - 3, 1, 2);
-    ctx.fillRect(len / 2 - 1, -w / 2 - 3, 1, 2);
-    ctx.fillRect(-len / 2, w / 2 + 1, 1, 2);
-    ctx.fillRect(len / 2 - 1, w / 2 + 1, 1, 2);
     ctx.restore();
 }
 /** Static art of the amenities (market, temple, garden, power plant). */
 export function drawAmenity(a) {
     const { x, y, w } = a, b = a.body;
+    if (a.id !== 'garden')
+        r(b.x + 8, b.y + b.h, b.w - 12, 3, 'rgba(60,50,60,0.18)');
     if (a.id === 'temple') {
         // a mage temple: a stepped plinth, columns, a tall spire with a floating crystal
-        wall(b.x + 6, b.y + 34, b.w - 12, b.h - 34, '#3a3560');
-        for (let i = 0; i < 4; i++)
-            r(b.x + 10 + i * ((b.w - 24) / 3), b.y + 36, 4, b.h - 40, '#6a66a0');
+        front(b.x + 6, b.y + 34, b.w - 12, b.h - 34, '#e4dcf0');
+        for (let i = 0; i < 4; i++) {
+            const cx = b.x + 10 + i * ((b.w - 24) / 3);
+            r(cx, b.y + 36, 4, b.h - 40, '#ffffff');
+            r(cx + 3, b.y + 36, 1, b.h - 40, '#c3b8d6');
+        }
         for (let i = 0; i < 3; i++)
-            r(b.x + 4 - i, b.y + b.h - 3 + i, b.w - 8 + 2 * i, 1, '#6a66a0');
-        for (let i = 0; i < 12; i++)
-            r(b.x + 6 + i * 2, b.y + 22 + i, b.w - 12 - i * 4, 1, i % 3 ? '#5a3e8a' : '#7a5eb0');
-        wall(x + w / 2 - 5, b.y + 4, 10, 20, '#4d4890');
-        for (let i = 0; i < 5; i++)
-            r(x + w / 2 - 5 + i, b.y + 4 - i, 10 - 2 * i, 1, CPAL.violet);
-        r(x + w / 2 - 3, b.y + b.h - 14, 6, 14, '#120c24');
+            r(b.x + 4 - i, b.y + b.h - 3 + i, b.w - 8 + 2 * i, 1, i % 2 ? '#d5cce3' : '#f4effa');
+        tiles(b.x + 3, b.y + 20, b.w - 6, 14, '#9474d4', 1.6);
+        front(x + w / 2 - 6, b.y + 8, 12, 15, '#efe9f7');
+        pane(x + w / 2 - 2, b.y + 12, 4, 7);
+        spire(x + w / 2, b.y - 5, 14, 13, '#7f5cc6');
+        door(x + w / 2 - 4, b.y + b.h - 15, 8, 14);
     }
     else if (a.id === 'market') {
         // market stalls under striped awnings round an open square
         const n = 3, sw = (b.w - 8) / n;
         for (let i = 0; i < n; i++) {
-            const sx = b.x + 4 + i * sw, c = [CPAL.magenta, CPAL.amber, CPAL.cyan][i % 3];
-            r(sx + 1, b.y + 18, sw - 2, b.h - 18, '#3a2a2a');
-            for (let k = 0; k < sw - 2; k += 4)
-                r(sx + 1 + k, b.y + 10, 2, 8, k % 8 ? CPAL.white : c);
-            r(sx, b.y + 9, sw, 1, shade(c, 0.6));
-            r(sx + 3, b.y + 26, sw - 6, 4, ['#c9a26b', '#7dff6a', '#ff9f80'][i % 3]); // goods on the counter
-            r(sx + 3, b.y + 30, sw - 6, 2, CPAL.woodD);
+            const sx = b.x + 4 + i * sw, c = ['#f0619f', '#f2a93b', '#38a9c9'][i % 3];
+            r(sx + 1, b.y + 18, sw - 2, b.h - 18, '#8a5f43');
+            r(sx + 1, b.y + 18, sw - 2, 3, '#6b4733');
+            r(sx, b.y + 7, 2, b.h - 7, DAY.woodD);
+            r(sx + sw - 2, b.y + 7, 2, b.h - 7, DAY.woodD);
+            for (let k = 0; k < sw - 1; k += 4) {
+                r(sx + k, b.y + 7, 4, 11, k % 8 ? '#fff8ea' : c);
+                r(sx + k, b.y + 18, 4, 2, shade(k % 8 ? '#fff8ea' : c, 0.8));
+            }
+            r(sx, b.y + 6, sw, 1, shade(c, 0.7));
+            r(sx + 2, b.y + 28, sw - 4, 9, '#b98555');
+            r(sx + 2, b.y + 28, sw - 4, 2, '#d9a876');
+            for (let k = 0; k < 6; k++)
+                ellipse(sx + 6 + k * 3.4, b.y + 26 + (k % 2), 2, 2, [['#e8503a', '#ff8a5c'], ['#7cc152', '#b6e07a'], ['#f2c14e', '#ffe08a']][i][k % 2]); // goods on the counter
+            lamp(sx + sw / 2, b.y + 22, 22);
         }
-        r(x + 6, b.y + b.h + 4, w - 12, 24, '#262d4c'); // the square
-        for (let k = x + 8; k < x + w - 8; k += 6)
-            r(k, b.y + b.h + 4 + ((k / 6) % 2) * 3, 4, 2, '#2f375a');
     }
     else if (a.id === 'garden') {
-        // a walled garden: hedges, flower beds, trees, a pond with a crystal lily (only the pond blocks)
-        r(x + 4, y + 4, w - 8, a.h - 8, '#14301f');
-        for (let k = x + 8; k < x + w - 8; k += 4) {
-            r(k, y + 6, 2, 2, ['#ff9bea', '#ffe066', '#9fe8ff'][Math.floor(rnd(k, y) * 3)]);
-            r(k, y + a.h - 10, 2, 2, ['#ff9bea', '#ffe066', '#9fe8ff'][Math.floor(rnd(y, k) * 3)]);
+        // a walled garden: hedges, flower beds, trees, a pond with a lily (only the pond blocks)
+        r(x + 4, y + 4, w - 8, a.h - 8, '#4b8f42');
+        r(x + 6, y + 6, w - 12, a.h - 12, '#8fca64');
+        for (let k = x + 4; k < x + w - 6; k += 5) {
+            px(k + 2, y + 4, '#79b867');
+            px(k, y + a.h - 6, '#79b867');
         }
-        ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2 + 2, b.h / 2 + 2, '#2c3a4a');
-        ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, '#1d6496');
-        px(b.x + b.w / 2, b.y + b.h / 2 - 2, CPAL.magenta);
-        tree(x + 14, y + 30, '#2f7a6a');
-        tree(x + w - 14, y + 30, '#5a3e8a');
-        tree(x + 16, y + 74, '#2a5a8a');
-        tree(x + w - 16, y + 74, '#2f7a6a');
-        r(x + w / 2 - 1, y + 44, 2, a.h - 48, '#3a4a3a'); // the path to the gate
+        r(x + w / 2 - 4, y + 42, 8, a.h - 44, DAY.road);
+        r(x + w / 2 - 4, y + 42, 1, a.h - 44, DAY.roadD);
+        r(x + w / 2 + 3, y + 42, 1, a.h - 44, DAY.roadD); // the path to the gate
+        for (let k = x + 9; k < x + w - 10; k += 5)
+            for (const fy of [y + 9, y + a.h - 13])
+                if (Math.abs(k - x - w / 2 + 2) > 6 || fy < y + 20)
+                    r(k, fy, 3, 3, ['#ff8fbd', '#ffe066', '#ffffff', '#b9a2ff'][Math.floor(rnd(k, fy) * 4)]);
+        ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2 + 3, b.h / 2 + 3, DAY.stoneL);
+        ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, DAY.water);
+        ellipse(b.x + b.w / 2 - 2, b.y + b.h / 2 - 1, b.w / 2 - 4, b.h / 2 - 3, DAY.waterL);
+        ellipse(b.x + b.w / 2 + 5, b.y + b.h / 2 + 2, 3, 1.6, '#4b9a4a');
+        px(b.x + b.w / 2 + 5, b.y + b.h / 2 + 1, '#ff9bc4');
+        tree(x + 15, y + 34, LEAVES[2], 0.9);
+        tree(x + w - 14, y + 34, LEAVES[5], 0.9);
+        tree(x + 16, y + 78, LEAVES[5], 0.9);
+        tree(x + w - 16, y + 78, LEAVES[0], 0.9);
     }
     else if (a.id === 'power') {
-        // a power plant: a mana reactor dome between a solar crystal array and a cooling stack
+        // a power plant: a reactor dome between a row of solar panels and a cooling stack
         const by = b.y + b.h;
-        r(x, by - 18, w, 18, '#2a3050');
-        r(x, by - 18, w, 1, '#4d5893');
+        front(x, by - 18, w, 18, '#dfe4ea');
         for (let i = 0; i < 4; i++) {
-            r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 10, '#1d3f6a');
-            r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 1, '#9fe8ff');
+            r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 10, '#2f6db3');
+            r(x + 3 + i * 7, by - 30 + (i % 2) * 2, 6, 1, '#a9dcff');
+            r(x + 5 + i * 7, by - 29 + (i % 2) * 2, 1, 9, '#5b93d0');
         }
-        ellipse(x + w - 22, by - 18, 12, 10, '#3a4270');
-        ellipse(x + w - 22, by - 20, 9, 7, '#4d5893');
-        wall(x + w - 8, by - 40, 6, 24, '#3a3f60');
-        r(x + w - 9, by - 41, 8, 2, '#5a6090');
+        ellipse(x + w - 22, by - 18, 12, 10, DAY.stoneD);
+        ellipse(x + w - 22, by - 19, 11, 9, DAY.stoneL);
+        front(x + w - 8, by - 40, 6, 24, '#eef1f5');
+        r(x + w - 8, by - 34, 6, 3, '#e4573d');
+        r(x + w - 9, by - 41, 8, 2, DAY.stoneD);
     }
 }
+const houses = new Map();
+export const repaint = () => houses.clear();
+/** A sub-agent's house, its roof in the colour of its street (painted once per colour and hour: there can be hundreds). */
 export function drawHouse(h) {
-    const { x, y, color } = h;
-    r(x, y + 12, 20, 20, '#2a2c48');
-    r(x, y + 12, 2, 20, '#232540');
-    r(x + 18, y + 12, 2, 20, '#232540');
-    r(x, y + 31, 20, 1, '#141628');
-    roof(x - 1, y + 3, 22, 9, shade(color, 0.6));
-    r(x + 14, y, 3, 6, '#3a3550'); // chimney
-    r(x + 8, y + 23, 5, 9, '#1a1426');
+    const key = h.color + sun;
+    let cv = houses.get(key);
+    if (!cv) {
+        if (houses.size > 60)
+            houses.clear();
+        houses.set(key, cv = newCanvas(26, 36));
+        const prev = ctx;
+        ctx = cv.getContext('2d');
+        paintHouse(2, 1, h.color);
+        ctx = prev;
+    }
+    ctx.drawImage(cv, Math.round(h.x) - 2, Math.round(h.y) - 1);
+}
+function paintHouse(x, y, color) {
+    const c = lit(shade(color, 0.82));
+    r(x + 2, y + 31, 20, 2, 'rgba(40,40,60,0.25)');
+    r(x, y + 12, 20, 20, lit('#f3e8d0'));
+    r(x + 18, y + 12, 2, 20, lit('#cfc0a2'));
+    r(x, y + 12, 20, 2, lit('#c3b391'));
+    r(x, y + 30, 20, 2, lit(DAY.stoneD));
+    r(x + 14, y, 4, 8, lit('#b5705a'));
+    r(x + 14, y, 4, 1, lit('#d9a08a')); // chimney
+    for (let i = 0; i < 10; i++) {
+        const inset = Math.round((9 - i) * 0.5);
+        r(x - 1 + inset, y + 3 + i, 22 - 2 * inset, 1, i % 3 === 2 ? shade(c, 0.82) : i ? c : shade(c, 1.2));
+    }
+    r(x - 1, y + 13, 22, 1, shade(c, 0.6));
+    r(x + 8, y + 22, 6, 10, lit(DAY.woodD));
+    r(x + 9, y + 23, 4, 9, lit(DAY.wood));
     px(x + 12, y + 27, CPAL.amber); // door
-    r(x + 3, y + 16, 4, 4, CPAL.glass);
-    r(x + 14, y + 16, 4, 4, CPAL.glass);
-    r(x + 2, y + 32, 16, 1, 'rgba(0,0,0,0.35)');
+    for (const wx of [x + 2, x + 14]) {
+        r(wx, y + 16, 5, 6, lit(DAY.trim));
+        r(wx + 1, y + 17, 3, 4, lit(DAY.pane));
+    }
 }
 // ------------------------------------------------------------ district buildings (static parts)
 // Each draws inside its body rect (x, y, w, h); the yard below the body is open ground.
 const BUILDINGS = {
     library(x, y, w, h) {
+        // reading: a marble hall with a sea-green roof, an open book over the entrance
         const gx = x + 8, gw = w - 16;
-        wall(gx, y + 30, gw, h - 30, CPAL.stoneD);
+        front(gx, y + 30, gw, h - 30, '#e3dac4');
+        for (let i = 0; i < 6; i++)
+            pane(gx + 9 + i * ((gw - 10) / 6), y + 37, 5, 14);
         for (let i = 0; i < 7; i++) {
-            const cx = gx + 4 + i * ((gw - 10) / 6);
-            r(cx, y + 32, 4, h - 36, CPAL.stoneL);
-            r(cx, y + 32, 1, h - 36, '#6a76b8');
-        }
-        for (let i = 0; i < 6; i++) {
-            const cx = gx + 9 + i * ((gw - 10) / 6);
-            r(cx, y + 36, 5, 14, CPAL.glass);
+            const cx = gx + 3 + i * ((gw - 10) / 6);
+            r(cx, y + 32, 5, h - 35, '#fffaf0');
+            r(cx + 4, y + 32, 1, h - 35, '#c8bda3');
+            r(cx - 1, y + 32, 7, 2, '#ffffff');
+            r(cx - 1, y + h - 4, 7, 2, '#efe7d3');
         }
         for (let i = 0; i < 3; i++)
-            r(gx - 2 - i * 2, y + h - 3 + i, gw + 4 + i * 4, 1, CPAL.stoneL); // steps
-        // pediment
-        for (let i = 0; i < 10; i++)
-            r(gx + 2 + (10 - i) * 3, y + 20 + i, gw - 4 - (10 - i) * 6, 1, i % 3 ? CPAL.stone : CPAL.stoneL);
-        r(gx - 2, y + 30, gw + 4, 2, CPAL.stoneL);
-        // spire with a book emblem
-        const sx = x + w / 2 - 6;
-        wall(sx, y + 6, 12, 18, CPAL.stone);
-        for (let i = 0; i < 6; i++)
-            r(sx + i, y + 6 - i, 12 - 2 * i, 1, CPAL.violet);
-        r(sx + 3, y + 10, 6, 5, CPAL.glass);
-        r(x + w / 2 - 5, y + 24, 10, 5, '#e8e2cc');
-        r(x + w / 2, y + 24, 1, 5, '#9a8f70');
+            r(gx - 1 - i * 2, y + h - 3 + i, gw + 2 + i * 4, 1, i % 2 ? '#cfc5ad' : '#f6f0e0'); // steps
+        tiles(gx - 3, y + 16, gw + 6, 14, '#37a6bd', 2.4);
+        for (let i = 0; i < 9; i++)
+            r(x + w / 2 - 3 - i * 2, y + 20 + i, 6 + i * 4, 1, i ? '#fbf6ea' : '#d8cdb4');
+        r(x + w / 2 - 7, y + 23, 6, 5, '#ffffff');
+        r(x + w / 2 + 1, y + 23, 6, 5, '#ffffff');
+        r(x + w / 2 - 1, y + 22, 2, 7, '#c98f3a');
+        for (const dx of [-6, 2])
+            for (const dy of [24, 26])
+                r(x + w / 2 + dx, y + dy, 4, 1, '#8fb7c6');
+        front(x + w / 2 - 6, y + 4, 12, 13, '#f3ecdb');
+        spire(x + w / 2, y - 6, 15, 10, '#2b8ba3');
+        lamp(x + w / 2, y + h - 2, 40);
     },
     forge(x, y, w, h) {
-        wall(x + 6, y + 26, w - 12, h - 26, '#45293a');
+        // writing: a brick workshop with a big door, a drawing screen and a smoking stack
+        front(x + 6, y + 26, w - 12, h - 26, '#d2856a');
         for (let j = 0; j < 4; j++)
             for (let i = 0; i < 12; i++)
-                if ((i + j) % 2)
-                    r(x + 8 + i * 8, y + 30 + j * 8, 6, 1, '#553246');
-        roof(x + 4, y + 14, w - 8, 12, '#6b3b3b');
-        // chimney stack
-        wall(x + w - 30, y + 2, 12, 22, '#3b2633');
-        r(x + w - 32, y, 16, 3, '#2a1a24');
-        // big doorway
-        r(x + w / 2 - 15, y + 38, 30, h - 38, '#1a0f14');
-        r(x + w / 2 - 16, y + 36, 32, 2, '#7a4a3a');
-        // anvil silhouette in the doorway
-        r(x + w / 2 - 6, y + h - 9, 12, 3, '#3a3a48');
-        r(x + w / 2 - 3, y + h - 6, 6, 5, '#2a2a36');
-        // holo screen frame
-        r(x + 12, y + 32, 22, 14, '#0b2030');
-        r(x + 11, y + 31, 24, 1, CPAL.cyan);
-        // sign: hammer
-        r(x + w - 26, y + 34, 14, 10, '#2a1a24');
-        r(x + w - 22, y + 36, 6, 3, CPAL.amber);
-        r(x + w - 20, y + 39, 2, 4, CPAL.wood);
+                if (rnd(i, j) < 0.7)
+                    r(x + 9 + i * 8 - (j % 2) * 3, y + 31 + j * 8, 5, 2, rnd(j, i) < 0.5 ? '#bf7058' : '#e09a7f');
+        front(x + w - 31, y, 13, 22, '#b9654f');
+        r(x + w - 33, y - 1, 17, 3, '#8d4a3c');
+        r(x + w - 31, y + 7, 13, 1, '#8d4a3c');
+        tiles(x + 3, y + 11, w - 6, 15, '#e88443', 0.9);
+        r(x + w / 2 - 17, y + 35, 34, h - 35, '#7a4a35');
+        r(x + w / 2 - 15, y + 37, 30, h - 37, '#2f1d20'); // the open door
+        r(x + w / 2 - 7, y + h - 10, 14, 3, '#7d8494');
+        r(x + w / 2 - 3, y + h - 7, 6, 6, '#5d6473');
+        r(x + w / 2 - 7, y + h - 10, 14, 1, '#b8bfcc'); // anvil
+        r(x + 10, y + 32, 24, 17, DAY.trim);
+        r(x + 11, y + 33, 22, 15, '#14263d'); // the screen on the wall
+        r(x + w - 32, y + 32, 20, 16, DAY.woodD);
+        r(x + w - 31, y + 33, 18, 14, '#f0dcb4');
+        for (let i = 0; i < 7; i++)
+            r(x + w - 28 + i * 1.6, y + 44 - i * 1.3, 2, 2, i > 4 ? '#e4573d' : '#5d6473'); // sign: a pencil
+        lamp(x + w / 2, y + h - 4, 44, '#ff9a4a');
     },
     alchemy(x, y, w, h) {
-        // side hut + cauldron
-        wall(x + 10, y + 40, 30, h - 40, '#2e2850');
-        roof(x + 8, y + 32, 34, 8, '#4a3a78');
-        r(x + 16, y + 48, 6, 6, CPAL.glass);
-        r(x + 28, y + 52, 6, h - 52, '#1a1426');
-        // tower
+        // running commands: a tower with a giant flask on top, a hut and copper pipes
+        front(x + 8, y + 40, 34, h - 40, '#f3e6c8');
+        tiles(x + 5, y + 30, 40, 10, '#e3b23c', 0.9);
+        pane(x + 14, y + 47, 6, 7);
+        door(x + 27, y + 50, 8, h - 51);
         const tx = x + w / 2 - 10;
-        wall(tx, y + 22, 22, h - 22, '#3a2f66');
+        r(tx + 22, y + 32, 21, 4, '#c98352');
+        r(tx + 22, y + 32, 21, 1, '#f0b98c');
+        r(tx + 40, y + 32, 4, h - 33, '#c98352');
+        r(tx + 40, y + 32, 1, h - 33, '#f0b98c'); // pipes
+        r(x + w - 29, y + h - 17, 20, 16, '#a8744a');
+        for (const yy of [2, 8, 13])
+            r(x + w - 29, y + h - 17 + yy, 20, 1, '#6f7685');
+        r(x + w - 29, y + h - 17, 20, 1, '#d9a876'); // barrel
+        front(tx, y + 22, 22, h - 22, '#efe0bd');
+        r(tx - 1, y + 22, 24, 2, '#c9962c');
         for (let i = 0; i < 4; i++)
-            r(tx + 8, y + 28 + i * 9, 6, 5, CPAL.glass);
-        for (let i = 0; i < 5; i++)
-            r(tx - 1, y + 26 + i * 8, 24, 1, '#4a3d80');
-        // giant flask on top (glass bulb + neck)
-        ellipse(tx + 11, y + 13, 13, 11, '#a9c4dd');
-        ellipse(tx + 11, y + 13, 11, 9, '#13203a');
-        r(tx + 8, y - 4 + 4, 6, 6, '#a9c4dd');
-        r(tx + 9, y + 1, 4, 5, '#13203a');
-        // pipes to the right
-        r(tx + 22, y + 34, 20, 3, '#55608a');
-        r(tx + 40, y + 34, 3, h - 34, '#55608a');
-        r(tx + 22, y + 34, 20, 1, '#7a86b8');
-        r(x + w - 26, y + h - 14, 16, 14, '#2a2346');
-        r(x + w - 25, y + h - 13, 14, 2, '#3e3466');
+            pane(tx + 8, y + 27 + i * 9, 6, 5);
+        for (const yy of [33, 42, 51])
+            r(tx, y + yy, 22, 1, '#b98f5a');
+        r(tx + 2, y + 19, 18, 3, '#a8744a');
+        ellipse(tx + 11, y + 11, 13, 11, '#9fc4d8');
+        ellipse(tx + 11, y + 11, 12, 10, '#e2f4fb'); // the flask
+        r(tx + 7, y - 5, 8, 7, '#9fc4d8');
+        r(tx + 8, y - 5, 6, 8, '#e2f4fb');
+        r(tx + 6, y - 7, 10, 2, '#c98352');
     },
     colosseum(x, y, w, h) {
+        // testing: an arena with a green field, pennants on the rim
         const cx = x + w / 2, cy = y + h - 26;
-        ellipse(cx, cy, w / 2 - 4, 24, '#6b5534');
-        ellipse(cx, cy - 3, w / 2 - 14, 15, '#8a6d40');
-        ellipse(cx, cy - 1, w / 2 - 22, 10, '#b89a5e'); // sand
-        // front wall with arches
+        ellipse(cx + 2, cy + 6, w / 2 - 3, 24, 'rgba(60,50,60,0.2)');
+        ellipse(cx, cy, w / 2 - 4, 24, '#c9ae7a');
+        ellipse(cx, cy - 1, w / 2 - 6, 22, '#eed9ab');
+        ellipse(cx, cy - 3, w / 2 - 13, 16, '#cdb27c');
+        ellipse(cx, cy - 2, w / 2 - 17, 12.5, '#7fc95a');
+        ellipse(cx, cy - 2, w / 2 - 24, 8.5, '#95d970');
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy - 2, w / 2 - 20, 10.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.save();
         ctx.beginPath();
         ctx.ellipse(cx, cy, w / 2 - 4, 24, 0, 0, Math.PI);
         ctx.clip();
-        r(x, cy + 6, w, 30, '#7a6038');
+        r(x, cy + 7, w, 30, '#dcc290');
+        r(x, cy + 7, w, 2, '#f8eac6');
         for (let i = 0; i < 10; i++) {
             const ax = x + 8 + i * 10;
-            r(ax, cy + 11, 5, 8, '#2a1f14');
-            r(ax, cy + 10, 5, 1, '#9a7a48');
+            r(ax, cy + 12, 6, 9, '#8f7446');
+            r(ax + 1, cy + 11, 4, 1, '#8f7446');
+            r(ax + 1, cy + 13, 4, 8, '#5c4a35');
         }
-        r(x, cy + 6, w, 1, '#a48552');
         ctx.restore();
-        // pennants on the rim
         for (let i = 0; i < 5; i++) {
-            const fx = x + 16 + i * 20;
-            r(fx, cy - 30 + Math.abs(i - 2) * 3, 1, 8, '#ccc');
-            r(fx + 1, cy - 30 + Math.abs(i - 2) * 3, 4, 3, PHASE_COLORS[i]);
+            const fx = x + 16 + i * 20, fy = cy - 31 + Math.abs(i - 2) * 3;
+            r(fx, fy, 1, 10, '#8d8f99');
+            r(fx + 1, fy, 6, 4, i % 2 ? '#ffffff' : '#6fc14a');
         }
-        // proving pillar in the middle
-        r(cx - 2, cy - 12, 5, 10, CPAL.stoneL);
-        r(cx - 3, cy - 13, 7, 2, CPAL.stone);
+        r(cx - 2, cy - 12, 5, 10, DAY.stoneL);
+        r(cx + 2, cy - 12, 1, 10, DAY.stoneD);
+        r(cx - 3, cy - 13, 7, 2, DAY.stone);
+        lamp(cx, cy + 20, 40);
     },
     skyport(x, y, w, h) {
-        // pad
-        r(x + 6, y + 38, w - 30, h - 40, '#2c3352');
-        r(x + 6, y + 38, w - 30, 1, '#4a557f');
-        r(x + 6, y + h - 3, w - 30, 1, '#141a30');
+        // shipping: a landing deck with an amber H, a control tower and two tanks
+        r(x + 6, y + 38, w - 30, h - 40, DAY.stone);
+        r(x + 6, y + 38, w - 30, 1, '#f5f7fa');
+        r(x + 6, y + h - 4, w - 30, 3, DAY.stoneD);
+        for (let k = x + 6; k < x + w - 24; k += 8)
+            r(k, y + h - 4, 4, 3, '#f0a43c');
         const cx = x + 6 + (w - 30) / 2;
-        ellipse(cx, y + 50, 18, 8, '#353e64');
-        ellipse(cx, y + 50, 16, 7, '#2c3352');
-        r(cx - 5, y + 47, 2, 7, CPAL.amber);
-        r(cx + 4, y + 47, 2, 7, CPAL.amber);
-        r(cx - 4, y + 50, 9, 1, CPAL.amber); // H
-        // control tower
-        const tx = x + w - 22;
-        wall(tx + 4, y + 16, 10, h - 16, CPAL.stone);
-        r(tx, y + 8, 18, 9, '#55608a');
-        r(tx + 2, y + 10, 14, 4, CPAL.glass);
-        r(tx + 8, y + 2, 2, 6, '#888');
-        // fuel tanks
+        ellipse(cx, y + 50, 20, 9, '#f0a43c');
+        ellipse(cx, y + 50, 18, 7.6, '#8f97a6');
+        r(cx - 6, y + 46, 3, 9, '#ffffff');
+        r(cx + 4, y + 46, 3, 9, '#ffffff');
+        r(cx - 4, y + 49, 9, 3, '#ffffff'); // H
         for (let i = 0; i < 2; i++) {
-            r(x + 8 + i * 12, y + 22, 9, 15, '#4a3d63');
-            r(x + 8 + i * 12, y + 22, 9, 2, '#6a5d8a');
+            r(x + 8 + i * 13, y + 21, 10, 17, '#eb9a50');
+            r(x + 8 + i * 13, y + 21, 2, 17, '#ffc58c');
+            r(x + 16 + i * 13, y + 21, 2, 17, '#bf7434');
+            r(x + 8 + i * 13, y + 20, 10, 2, '#fbe3c8');
         }
+        const tx = x + w - 22;
+        front(tx + 4, y + 16, 11, h - 16, '#f2f4f7');
+        r(tx + 4, y + 26, 11, 4, '#e4573d');
+        r(tx + 4, y + 40, 11, 4, '#e4573d');
+        door(tx + 7, y + h - 11, 5, 10, '#6d7687');
+        r(tx - 1, y + 6, 21, 11, '#8f97a6');
+        r(tx, y + 7, 19, 9, '#eef1f5');
+        r(tx + 1, y + 9, 17, 5, '#4f9fcb');
+        r(tx + 1, y + 9, 17, 1, '#2f7299');
+        r(tx + 3, y + 10, 2, 3, '#c9ecff');
+        r(tx - 1, y + 5, 21, 2, '#f0a43c');
+        r(tx + 9, y - 1, 1, 6, '#6d7687');
+        lights.panes.push({ x: tx + 1, y: y + 9, w: 17, h: 5 });
     },
     observatory(x, y, w, h) {
+        // the web: a violet dome with a telescope that opens to the sky
         const cx = x + w / 2;
-        wall(x + 18, y + 34, w - 36, h - 34, '#353d68');
+        front(x + 16, y + 36, w - 32, h - 36, '#ece5f6');
         for (let i = 0; i < 5; i++)
-            r(x + 24 + i * 14, y + 42, 5, 8, CPAL.glass);
-        r(x + 16, y + 33, w - 32, 2, CPAL.stoneL);
-        // dome
-        ctx.fillStyle = '#8f9bc9';
+            if (i !== 2)
+                pane(x + 24 + i * 14, y + 43, 6, 9);
+        door(cx - 4, y + h - 15, 8, 14, '#7b62b8');
+        r(x + 13, y + 33, w - 26, 4, '#ffffff');
+        r(x + 13, y + 36, w - 26, 1, '#b5a6d6');
+        ctx.fillStyle = '#6f56b5';
         ctx.beginPath();
-        ctx.arc(cx, y + 34, 26, Math.PI, 0);
+        ctx.arc(cx, y + 34, 29, Math.PI, 0);
         ctx.fill();
-        ctx.fillStyle = '#6e7aa8';
+        ctx.fillStyle = '#9279dc';
         ctx.beginPath();
-        ctx.arc(cx + 4, y + 34, 22, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.arc(cx - 1, y + 34, 27, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#b09af0';
+        ctx.beginPath();
+        ctx.ellipse(cx - 12, y + 19, 9, 6, -0.6, 0, Math.PI * 2);
         ctx.fill();
         for (let i = -2; i <= 2; i++)
-            r(cx + i * 10, y + 14 + Math.abs(i) * 3, 1, 20 - Math.abs(i) * 3, '#5c6894');
-        // dish on the roof
-        r(x + w - 20, y + 22, 2, 12, '#666e90');
+            if (i)
+                r(cx + i * 10, y + 12 + Math.abs(i) * 4, 1, 22 - Math.abs(i) * 4, '#6f56b5');
+        r(x + w - 20, y + 22, 2, 12, DAY.stoneD);
     },
     teleport(x, y, w, h) {
-        wall(x + 14, y + 36, w - 28, h - 36, '#3a2448');
-        r(x + 12, y + 34, w - 24, 3, '#5a3470');
+        // outside services: a pink portal between two glass tubes
+        front(x + 14, y + 36, w - 28, h - 36, '#fbe4ee');
         for (let i = 0; i < 4; i++)
-            r(x + 22 + i * 20, y + 44, 8, 6, CPAL.glass);
-        r(x + w / 2 - 6, y + h - 12, 12, 12, '#1a1022');
-        // two pneumatic tubes rising into the sky
-        for (const tx of [x + 30, x + w - 36]) {
-            r(tx, y, 6, 36, 'rgba(169,196,221,0.35)');
-            r(tx, y, 1, 36, '#a9c4dd');
-            r(tx + 5, y, 1, 36, '#6f8aa8');
-            for (let j = 4; j < 36; j += 8)
-                r(tx - 1, y + j, 8, 2, '#55608a');
+            if (i !== 1 && i !== 2)
+                pane(x + 22 + i * 20, y + 44, 8, 7);
+        door(x + w / 2 - 7, y + h - 17, 14, 16, '#b8477f');
+        r(x + 11, y + 33, w - 22, 4, '#e2689f');
+        r(x + 11, y + 33, w - 22, 1, '#ffb3d3');
+        for (const tx of [x + 30, x + w - 36]) { // two pneumatic tubes rising into the sky
+            r(tx - 1, y, 8, 34, '#9fb6c8');
+            r(tx, y, 6, 34, '#dff1fa');
+            r(tx + 1, y, 1, 34, '#ffffff');
+            r(tx + 5, y, 1, 34, '#a9c4d6');
+            for (let j = 4; j < 34; j += 9)
+                r(tx - 2, y + j, 10, 2, '#e2689f');
         }
-        // portal ring frame
-        ctx.strokeStyle = '#7a4a9a';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.ellipse(x + w / 2, y + 20, 13, 13, 0, 0, Math.PI * 2);
-        ctx.stroke();
+        ellipse(x + w / 2, y + 19, 16, 16, '#b8477f');
+        ellipse(x + w / 2, y + 19, 14.5, 14.5, '#ff8fc4');
+        ellipse(x + w / 2, y + 19, 11, 11, '#3a1c4a');
     },
     tavern(x, y, w, h, b) {
-        wall(x + 10, y + 26, w - 20, h - 26, '#5a3d30');
-        for (const fx of [x + 10, x + 40, x + 70, x + w - 12])
-            r(fx, y + 26, 2, h - 26, CPAL.woodD);
-        r(x + 10, y + 42, w - 20, 2, CPAL.woodD);
-        roof(x + 6, y + 10, w - 12, 15, '#7a3b2b');
-        r(x + 22, y + 2, 8, 12, '#3b2a22');
-        r(x + w / 2 - 6, y + h - 14, 12, 14, '#2a1a12');
-        // hanging sign with a mug
-        r(x + w - 30, y + 28, 1, 4, '#888');
-        r(x + w - 36, y + 32, 14, 9, CPAL.wood);
-        r(x + w - 32, y + 34, 5, 5, CPAL.amber);
-        px(x + w - 27, y + 35, CPAL.amber);
-        // terrace benches under the first row of seats
+        // a rest: a timbered inn with a red roof, a mug on its sign and benches in front
+        front(x + 10, y + 26, w - 20, h - 26, '#f6e2b8');
+        for (const fx of [x + 10, x + 40, x + 70, x + w - 13])
+            r(fx, y + 27, 3, h - 30, DAY.woodD);
+        r(x + 10, y + 42, w - 20, 2, DAY.woodD);
+        for (const wx of [18, 48, 78])
+            pane(x + wx, y + 30, 8, 8);
+        front(x + 21, y + 1, 10, 14, '#b9654f');
+        r(x + 20, y, 12, 2, '#8d4a3c');
+        tiles(x + 5, y + 9, w - 10, 16, '#cc5b3f', 0.9);
+        door(x + w / 2 - 7, y + h - 17, 14, 16);
+        r(x + w - 27, y + 45, 16, 13, DAY.woodD);
+        r(x + w - 26, y + 46, 14, 11, '#ffe3a6');
+        r(x + w - 23, y + 48, 6, 7, '#e39a2e');
+        r(x + w - 23, y + 48, 6, 2, '#ffffff');
+        r(x + w - 17, y + 50, 2, 3, '#e39a2e');
         if (b) {
             const s0 = spotAt(b, 0), s1 = spotAt(b, Math.max(0, Math.floor((b.w - 12) / 14) - 1));
-            r(s0.x - 7, s0.y - 7, s1.x - s0.x + 14, 3, CPAL.wood);
-            r(s0.x - 7, s0.y - 4, s1.x - s0.x + 14, 1, CPAL.woodD);
+            r(s0.x - 7, s0.y - 7, s1.x - s0.x + 14, 3, '#c08a58');
+            r(s0.x - 7, s0.y - 4, s1.x - s0.x + 14, 1, DAY.woodD);
         }
     },
     gate(x, y, w, h) {
-        // wall + two towers + arch
-        wall(x, y + 24, w, h - 24, '#2f3560');
-        for (let i = 0; i < w; i += 6)
-            r(x + i, y + 20, 4, 4, '#2f3560');
-        for (const tx of [x + 4, x + 60]) {
-            wall(tx, y + 8, 22, h - 8, '#39407a');
-            for (let i = 0; i < 22; i += 6)
-                r(tx + i, y + 4, 4, 4, '#39407a');
-            r(tx + 8, y + 18, 6, 8, CPAL.glass);
+        // messages: a stone gate with two towers and the post box of the herald
+        front(x, y + 24, w, h - 24, '#c3c8d2');
+        for (let j = 0; j < 4; j++)
+            for (let i = 0; i < 13; i++)
+                if (rnd(i + 9, j) < 0.5)
+                    r(x + 3 + i * 8 + (j % 2) * 4, y + 28 + j * 8, 6, 3, rnd(j, i + 9) < 0.5 ? '#b1b7c3' : '#d5d9e1');
+        for (let i = 0; i < w; i += 7) {
+            r(x + i, y + 19, 5, 6, '#c3c8d2');
+            r(x + i, y + 19, 5, 1, '#eceff4');
         }
-        r(x + 28, y + 30, 30, h - 30, '#0b0f24');
-        ctx.fillStyle = '#0b0f24';
+        r(x + 25, y + 28, 36, h - 28, '#a3aab8');
+        ellipse(x + 43, y + 30, 18, 17, '#a3aab8');
+        r(x + 28, y + 30, 30, h - 30, '#2a3352');
+        ctx.fillStyle = '#2a3352';
         ctx.beginPath();
         ctx.arc(x + 43, y + 30, 15, Math.PI, 0);
         ctx.fill();
-        // herald post (capsule receiver) on the right
-        const hx = x + w - 18;
-        r(hx, y + 4, 8, h - 16, 'rgba(169,196,221,0.3)');
-        r(hx, y + 4, 1, h - 16, '#a9c4dd');
-        r(hx + 7, y + 4, 1, h - 16, '#6f8aa8');
-        r(hx - 3, y + h - 14, 14, 12, '#55608a');
-        r(hx - 2, y + h - 12, 12, 5, '#0b1430');
+        for (const tx of [x + 3, x + 61]) {
+            front(tx, y + 9, 23, h - 9, '#d9dde5');
+            for (let i = 0; i < 22; i += 6) {
+                r(tx + i, y + 4, 4, 6, '#d9dde5');
+                r(tx + i, y + 4, 4, 1, '#ffffff');
+            }
+            pane(tx + 9, y + 18, 5, 9);
+            r(tx + 11, y - 7, 1, 11, '#7d8494');
+            r(tx + 12, y - 7, 7, 5, '#4c82d6');
+        }
+        const hx = x + w - 18; // the herald's tube and post box
+        r(hx - 1, y + 4, 10, h - 16, '#8fa2b5');
+        r(hx, y + 4, 8, h - 16, '#dff1fa');
+        r(hx + 1, y + 4, 1, h - 16, '#ffffff');
+        r(hx - 4, y + h - 16, 16, 15, '#e4573d');
+        r(hx - 4, y + h - 16, 16, 2, '#ff8f78');
+        r(hx - 2, y + h - 11, 12, 3, '#5c1f18');
+        lamp(x + 43, y + h - 2, 34, '#8fd8ff');
     },
     citadel(x, y, w, h, b) {
+        // the main agent: a white castle with mint roofs and the crystal it thinks with
         const cx = x + w / 2;
-        wall(x + 10, y + 40, w - 20, h - 40, '#2d3466');
+        front(x + 10, y + 40, w - 20, h - 40, '#eef1f4');
         for (let i = 0; i < 4; i++)
-            r(x + 18 + i * 18, y + 46, 6, 8, CPAL.glass);
-        r(cx - 8, y + h - 16, 16, 16, '#141836');
-        wall(cx - 16, y + 14, 32, 28, '#39428a');
+            pane(x + 17 + i * 18 + (i > 1 ? 4 : 0), y + 46, 6, 9);
+        for (let i = 0; i < w - 20; i += 7) {
+            r(x + 10 + i, y + 35, 5, 6, '#eef1f4');
+            r(x + 10 + i, y + 35, 5, 1, '#ffffff');
+        }
+        for (const tx of [x + 4, x + w - 20]) {
+            front(tx, y + 32, 16, h - 32, '#f8fafb');
+            spire(tx + 8, y + 16, 20, 17, '#35b394');
+            pane(tx + 5, y + 40, 5, 8);
+        }
+        front(cx - 16, y + 16, 32, 28, '#ffffff');
+        r(cx - 16, y + 36, 32, 1, '#c9d2d9');
         for (let i = 0; i < 3; i++)
-            r(cx - 10 + i * 8, y + 20, 4, 10, CPAL.glass);
-        for (let i = 0; i < 10; i++)
-            r(cx - 14 + i * 1.4, y + 14 - i, 28 - i * 2.8, 1, i % 2 ? '#4d58a8' : '#5a66c0');
-        r(cx - 1, y + 1, 2, 4, '#9fb3ff');
+            pane(cx - 10 + i * 8, y + 20, 4, 10);
+        for (let i = 0; i < 13; i++)
+            r(cx - 19 + i * 1.3, y + 15 - i, 38 - i * 2.6, 1, i % 4 === 3 ? '#2b9a7e' : '#35b394');
+        r(cx - 20, y + 16, 40, 2, '#1f7a63');
+        r(cx - 1, y + 1, 2, 4, '#ffe08a');
+        door(cx - 8, y + h - 19, 16, 18);
         if (b) {
             // plaza: rune circle in the yard, recycling well on the west, fountain on the east
-            ctx.strokeStyle = hexA(CPAL.cyan, 0.25);
-            ctx.lineWidth = 1;
+            ctx.strokeStyle = hexA('#2fa88a', 0.55);
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.ellipse(cx, b.y + b.h - YARD / 2, 40, 11, 0, 0, Math.PI * 2);
             ctx.stroke();
+            ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.ellipse(cx, b.y + b.h - YARD / 2, 30, 7, 0, 0, Math.PI * 2);
             ctx.stroke();
             const wl = citadelWell(b);
-            ellipse(wl.x, wl.y, 12, 6, '#4a5290');
-            ellipse(wl.x, wl.y - 1, 9, 4, '#0b1430');
-            r(wl.x - 10, wl.y - 14, 2, 13, CPAL.wood);
-            r(wl.x + 8, wl.y - 14, 2, 13, CPAL.wood);
-            r(wl.x - 11, wl.y - 16, 22, 3, '#7a3b2b');
+            ellipse(wl.x, wl.y + 1, 13, 7, DAY.stoneD);
+            ellipse(wl.x, wl.y, 12, 6, DAY.stoneL);
+            ellipse(wl.x, wl.y - 1, 9, 4, '#27506b');
+            r(wl.x - 10, wl.y - 14, 2, 13, DAY.woodD);
+            r(wl.x + 8, wl.y - 14, 2, 13, DAY.woodD);
+            r(wl.x - 13, wl.y - 18, 26, 5, '#cc5b3f');
+            r(wl.x - 13, wl.y - 18, 26, 1, '#ef8a6c');
             const fn = { x: b.x + b.w - 34, y: b.y + 40 };
-            ellipse(fn.x, fn.y, 14, 6, '#4a5290');
-            ellipse(fn.x, fn.y - 1, 11, 4, '#1a3a6a');
-            r(fn.x - 1, fn.y - 12, 3, 10, CPAL.stoneL);
+            ellipse(fn.x, fn.y + 1, 15, 7, DAY.stoneD);
+            ellipse(fn.x, fn.y, 14, 6, DAY.stoneL);
+            ellipse(fn.x, fn.y - 1, 11, 4, DAY.waterL);
+            r(fn.x - 1, fn.y - 12, 3, 10, DAY.stoneL);
+            r(fn.x + 1, fn.y - 12, 1, 10, DAY.stoneD);
         }
     },
     guild(x, y, w, h) {
-        wall(x + 6, y + 24, w - 12, h - 24, '#3a2a5c');
-        roof(x + 2, y + 8, w - 4, 16, '#5a3e8a');
-        for (let i = 0; i < 5; i++) {
-            const bx = x + 12 + i * ((w - 30) / 4);
-            r(bx, y + 28, 6, 14, PHASE_COLORS[i]);
-            r(bx, y + 42, 3, 2, PHASE_COLORS[i]);
-            r(bx, y + 27, 6, 1, '#ddd');
-        }
-        // portal arch (swirl is dynamic)
-        r(x + w / 2 - 12, y + 34, 24, h - 34, '#5a3e8a');
-        r(x + w / 2 - 9, y + 38, 18, h - 38, '#0d0820');
-        ctx.fillStyle = '#0d0820';
+        // sub-agents: a hall with a blue roof, banners, and the portal they come through
+        front(x + 6, y + 24, w - 12, h - 24, '#f4e7cf');
+        for (const fx of [x + 6, x + w - 9])
+            r(fx, y + 25, 3, h - 28, DAY.woodD);
+        tiles(x + 1, y + 6, w - 2, 18, '#4b80d8', 0.8);
+        for (let i = 0; i < 5; i++)
+            if (i !== 2) {
+                const bx = x + 12 + i * ((w - 30) / 4);
+                r(bx - 1, y + 28, 9, 1, DAY.woodD);
+                r(bx, y + 29, 7, 15, PHASE_COLORS[i]);
+                r(bx, y + 44, 3, 2, PHASE_COLORS[i]);
+                r(bx + 5, y + 44, 2, 2, PHASE_COLORS[i]);
+                r(bx + 5, y + 29, 2, 15, shade(PHASE_COLORS[i], 0.8));
+            }
+        r(x + w / 2 - 13, y + 36, 26, h - 36, '#3a66b5');
+        ellipse(x + w / 2, y + 37, 13, 12, '#3a66b5'); // portal arch (swirl is dynamic)
+        r(x + w / 2 - 9, y + 38, 18, h - 38, '#1b1440');
+        ctx.fillStyle = '#1b1440';
         ctx.beginPath();
         ctx.arc(x + w / 2, y + 38, 9, Math.PI, 0);
         ctx.fill();
+        lamp(x + w / 2, y + h - 2, 38, '#c79bff');
     },
+};
+/** Pictures for the signs of the houses that are no station of a computer node. */
+export const PLACES = {
+    tavern: { color: '#f0a04b', icon: ['010010000', '001001000', '111111100', '100000111', '100000101', '100000111', '111111100'] },
+    gate: { color: '#ff7a5c', icon: ['111111111', '110000011', '101000101', '100101001', '100010001', '100000001', '111111111'] },
+    repo: { color: '#9b7bff', icon: ['001110000', '001010000', '111110000', '100011111', '100000001', '100000001', '111111111'] },
 };
 /** The recycling well on the citadel plaza (west side). */
 export const citadelWell = (b) => ({ x: b.x + 30, y: b.y + 44 });
@@ -917,14 +1188,24 @@ export function drawHouseFx(hs, t, mode) {
     const c = mode === 'waiting' ? CPAL.amber : mode === 'idle' ? '#7f8fb8' : CPAL.warm;
     const a = 0.75 + 0.2 * Math.sin(t * 2 + x);
     ctx.globalAlpha = a;
-    r(x + 3, y + 16, 4, 4, c);
-    r(x + 14, y + 16, 4, 4, c);
+    r(x + 3, y + 17, 3, 4, c);
+    r(x + 15, y + 17, 3, 4, c);
     ctx.globalAlpha = 1;
     if (mode !== 'idle' && Math.random() < 0.01)
         px(x + 15, y - 1, '#9aa3bd');
 }
 /** A coloured disc under an agent's feet (its street / phase colour). */
 export function drawFootRing(x, y, color, a = 0.55) { ctx.globalAlpha = a; ellipse(x, y, 7, 2.5, color); ctx.globalAlpha = 1; }
+/** Somebody works on this plot: it is edged in the colour of the work, brighter for a moment with every call. */
+export function drawInUse(pts, c, bright) {
+    polyPath(pts);
+    ctx.lineJoin = 'round';
+    for (const [w, a] of bright ? [[9, 0.45], [4, 1]] : [[7, 0.3], [2.5, 0.95]]) {
+        ctx.lineWidth = w;
+        ctx.strokeStyle = hexA(c, a);
+        ctx.stroke();
+    }
+}
 /** Pulsing ring under the hovered / selected agent. */
 export function drawSelectRing(x, y, t, color) {
     ctx.strokeStyle = color;
@@ -974,11 +1255,11 @@ export function drawAirship(b, t, res, now, fx) {
     if (age >= 3000 && age < 6000 && res.ok)
         return; // away on its trip, back in a moment
     const y0 = baseY + dy;
-    ellipse(cx + tilt, y0 - 8, 16, 6, '#9aa6d8');
-    ellipse(cx + tilt, y0 - 9, 14, 4, '#b9c2e0');
-    r(cx - 16 + tilt, y0 - 9, 4, 2, CPAL.magenta);
-    r(cx + 13 + tilt, y0 - 12, 3, 8, '#6a76b8');
-    r(cx - 6, y0 - 2, 12, 4, CPAL.wood);
+    ellipse(cx + tilt, y0 - 8, 16, 6, lit('#b4c0d8'));
+    ellipse(cx + tilt, y0 - 9, 15, 5, lit('#f6f8fc'));
+    r(cx - 12 + tilt, y0 - 9, 24, 2, lit('#f0755a'));
+    r(cx + 13 + tilt, y0 - 12, 3, 8, lit('#4a7fc4'));
+    r(cx - 6, y0 - 2, 12, 4, lit(DAY.wood));
     r(cx - 4, y0 - 1, 2, 2, CPAL.warm);
     r(cx + 2, y0 - 1, 2, 2, CPAL.warm);
     r(cx - 5, y0 - 3, 1, 2, '#666');
@@ -988,8 +1269,8 @@ export function drawAirship(b, t, res, now, fx) {
         px(cx, y0 + 7, CPAL.red);
     }
     // rocket boosters under the envelope (the airship is also a rocket)
-    r(cx - 12 + tilt, y0 - 4, 3, 4, '#55608a');
-    r(cx + 9 + tilt, y0 - 4, 3, 4, '#55608a');
+    r(cx - 12 + tilt, y0 - 4, 3, 4, lit('#6f7a8b'));
+    r(cx + 9 + tilt, y0 - 4, 3, 4, lit('#6f7a8b'));
     const burn = age < 3000 && res.ok ? 1 : 0.35 + 0.25 * Math.sin(t * 9);
     ctx.globalAlpha = burn;
     px(cx - 11 + tilt, y0, CPAL.amber);
@@ -1043,38 +1324,41 @@ export function drawHoloDesk(x, y, t) {
     for (let i = 0; i < 2; i++)
         r(x - 4, y - 12 + i * 3, 3 + ((Math.floor(t * 4) + i * 3) % 6), 1, '#e8ffff');
 }
-/** Rune pulses travelling along the roads (cheap: a few pixels). */
-export function drawRoadPulses(city, t) {
-    const roads = city.roads || [];
-    roads.forEach((rd, i) => { if (i % 2)
-        return; const p = roadPoint(rd, t * 60 + i * 97); r(p.x - 2, p.y, 5, 1, CPAL.cyan); glow(p.x, p.y, 6, CPAL.cyan, 0.25); });
+/** A cart on the road with a load in colour `c`; `dir` = which way it rolls. */
+export function drawCart(x, y, dir, c, t) {
+    x = Math.round(x);
+    y = Math.round(y) - (Math.floor(t * 7 + x) % 5 ? 0 : 1);
+    ellipse(x, y + 3, 6, 2, 'rgba(40,30,30,0.28)');
+    r(x - 5, y - 1, 10, 2, lit(DAY.woodD));
+    r(x - 4, y - 6, 8, 5, lit(c));
+    r(x - 4, y - 6, 8, 1, lit(shade(c, 1.35)));
+    r(x - 4, y - 2, 8, 1, lit(shade(c, 0.7)));
+    for (const wx of [x - 4, x + 2]) {
+        r(wx, y + 1, 3, 3, '#3a2a20');
+        px(wx + 1, y + 2, '#c9a27a');
+    }
+    r(x + (dir > 0 ? 5 : -6), y - 2, 1, 2, '#fff1b8');
+    if (sun !== HOURS[0])
+        glow(x + dir * 8, y, 9, '#ffe9a8', 0.3 * (1 - sun[1]) * 2);
 }
 /**
- * Ley-line pulses (ambience hum): more and faster with more working agents, each in the colour of
- * an active workflow phase (cyan when there are none), running along the city's roads.
+ * Carts on the roads show how busy the village is: more of them, and faster, with more working
+ * agents, each loaded in the colour of an active workflow phase. No one at work: empty roads.
  * hum = ambience().hum or null.
  */
-export function drawLeyPulses(city, t, hum) {
-    if (!hum || !hum.pulses) {
-        drawRoadPulses(city, t * 0.5);
-        return;
-    }
+export function drawCarts(city, t, hum) {
     const roads = city.roads || [];
-    if (!roads.length)
+    if (!hum || !roads.length)
         return;
     for (let i = 0; i < hum.pulses; i++) {
-        const c = hum.colors[i % hum.colors.length] || CPAL.cyan;
-        const sp = 40 + hum.speed * 50;
-        const rd = roads[(i * 7) % roads.length];
-        const p = roadPoint(rd, t * sp + i * 173);
-        r(p.x - 3, p.y - 1, 7, 3, c);
-        glow(p.x, p.y, 7, c, 0.3);
+        const p = roadPoint(roads[(i * 7) % roads.length], t * (24 + hum.speed * 24) + i * 173);
+        drawCart(p.x, p.y, Math.cos(p.ang) < -0.01 ? -1 : 1, hum.colors[i % hum.colors.length] || '#e0a04a', t);
     }
 }
 /** Static art of one district (for the guide icons): lot, yard and building. */
 export function drawDistrict(b) {
-    r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
-    r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
+    r(b.x, b.y, b.w, b.h - YARD, DAY.grassD);
+    r(b.x, b.y + b.h - YARD, b.w, YARD, DAY.yard);
     const fn = BUILDINGS[b.id];
     if (fn)
         fn(b.body.x, b.body.y, b.body.w, b.body.h, b);
@@ -1279,7 +1563,7 @@ const BLEND_FX = {
         glow(x + 43, y + 44, 14, CPAL.cyan, m ? 0.35 : 0.12);
     },
     citadel(b, t, info, fx, on) {
-        // holo rings around the Archmage tower (brighter with the reactor / effort level)
+        // holo rings around the main agent's tower (brighter with the reactor / effort level)
         const cx = b.body.x + b.body.w / 2;
         if (info.ultra)
             drawUltraBeacon(cx, b.body.y - 8, b.body.y + b.body.h, t);
@@ -1310,20 +1594,21 @@ export function repoColor(key) {
 export function drawRepoBlock(b, lotDrawn = false) {
     const c = repoColor(b.repo);
     if (!lotDrawn) {
-        r(b.x, b.y, b.w, b.h - YARD, CPAL.lot);
-        r(b.x, b.y + b.h - YARD, b.w, YARD, CPAL.yard);
-        for (let x = b.x; x < b.x + b.w; x += 8)
-            r(x, b.y + b.h - YARD, 1, YARD, CPAL.yardL);
+        r(b.x, b.y, b.w, b.h - YARD, DAY.grassD);
+        r(b.x, b.y + b.h - YARD, b.w, YARD, DAY.yard);
     }
     const { x, y, w, h } = b.body;
-    wall(x + 4, y + 24, w - 8, h - 24, '#2c3354');
-    roof(x + 2, y + 12, w - 4, 12, shade(c, 0.55));
+    front(x + 4, y + 24, w - 8, h - 24, '#f1e6d0');
+    tiles(x + 1, y + 10, w - 2, 14, shade(c, 0.85), 0.8);
     for (let i = 0; i < 4; i++)
-        r(x + 12 + i * ((w - 30) / 3), y + 32, 6, 8, CPAL.glass);
-    r(x + w / 2 - 6, y + h - 14, 12, 14, '#141836');
-    r(x + 6, y + 2, 1, 22, '#aaa');
-    r(x + 7, y + 2, 9, 6, c); // banner
-    holoScreen(x + w - 26, y + 26, 18, 10, c);
+        if (i !== 1 && i !== 2)
+            pane(x + 12 + i * ((w - 30) / 3), y + 33, 6, 8);
+    door(x + w / 2 - 7, y + h - 18, 14, 17);
+    r(x + 6, y - 2, 1, 26, '#8d8f99');
+    r(x + 7, y - 2, 11, 7, c);
+    r(x + 7, y + 4, 11, 1, shade(c, 0.7)); // banner
+    r(x + w - 27, y + 26, 20, 12, DAY.woodD);
+    r(x + w - 26, y + 27, 18, 10, '#14263d');
 }
 export function drawRepoFx(b, t, n) {
     const c = repoColor(b.repo);
@@ -1355,54 +1640,59 @@ function drawPlaza(city) {
         pts.push({ x: p.x + rad + Math.cos(a) * (rad - 3), y: p.y + rad + Math.sin(a) * (rad - 3) });
     ctx.save();
     polyPath(pts);
-    ctx.fillStyle = '#232a48';
+    ctx.fillStyle = DAY.yardD;
     ctx.fill();
     ctx.clip();
     for (let y = p.y + 2; y < p.y + p.h - 2; y += 8)
         for (let x = p.x + ((y / 8) % 2) * 6; x < p.x + p.w; x += 12)
-            r(x, y, 10, 6, rnd(x, y) < 0.5 ? '#2a3254' : '#262d4c');
+            r(x, y, 11, 7, rnd(x, y) < 0.25 ? DAY.yardL : rnd(y, x) < 0.2 ? '#cdbf9f' : DAY.yard);
     ctx.restore();
     polyPath(pts);
-    ctx.strokeStyle = hexA(CPAL.violet, 0.35);
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = DAY.edge;
+    ctx.lineWidth = 2;
     ctx.stroke();
     // the river runs under the plaza: a wide stone bridge with parapets and crystal lamps
     const rv = city.river;
     if (rv) {
         const rx = rv.mouthS.x, hw = rv.w / 2 + 4;
-        r(rx - hw + 2, p.y + 2, 2 * hw - 4, p.h - 4, '#2a3254');
+        r(rx - hw + 2, p.y + 2, 2 * hw - 4, p.h - 4, '#c08a58');
+        for (let y = p.y + 4; y < p.y + p.h - 3; y += 4)
+            r(rx - hw + 2, y, 2 * hw - 4, 1, '#9a6b42');
         for (const sx of [rx - hw, rx + hw - 2]) {
-            r(sx, p.y, 2, p.h, '#8a92c0');
-            r(sx, p.y, 2, 1, CPAL.cyan);
-            r(sx, p.y + p.h - 1, 2, 1, CPAL.cyan);
+            r(sx, p.y, 2, p.h, DAY.woodD);
+            lamp(sx + 1, p.y + 4, 16);
+            lamp(sx + 1, p.y + p.h - 4, 16);
         }
     }
     const hb = city.harbour;
-    r(hb.x - 14, hb.y - 2, 28, 6, CPAL.wood);
-    r(hb.x - 14, hb.y + 4, 28, 2, CPAL.woodD);
+    r(hb.x - 14, hb.y - 2, 28, 6, '#c08a58');
+    for (let x = hb.x - 12; x < hb.x + 14; x += 4)
+        r(x, hb.y - 2, 1, 6, '#9a6b42');
+    r(hb.x - 14, hb.y + 4, 28, 2, DAY.woodD);
     for (const dx of [-12, 10])
-        r(hb.x + dx, hb.y + 4, 2, 8, CPAL.woodD);
-    glow(hb.x, hb.y + 2, 10, CPAL.cyan, 0.25);
+        r(hb.x + dx, hb.y + 4, 2, 8, DAY.woodD);
+    lamp(hb.x, hb.y + 2, 24);
 }
 export function drawLandmark(m, t, info = {}) {
     const { x: cx, y: by } = m.base;
-    r(cx - m.w / 2 - 1, by - 1, m.w + 2, 3, 'rgba(0,0,0,0.35)');
+    r(cx - m.w / 2 + 1, by - 1, m.w, 3, 'rgba(60,50,60,0.22)');
     if (m.id === 'uplink') {
         drawUplink(cx, by, t, info);
     }
     else if (m.id === 'board') {
         const x = cx - 20, y = by - 34;
-        r(x + 3, y + 16, 2, 18, CPAL.woodD);
-        r(x + 35, y + 16, 2, 18, CPAL.woodD);
-        r(x, y, 40, 22, CPAL.wood);
-        r(x + 1, y + 1, 38, 20, '#3a2418');
-        r(x - 2, y - 2, 44, 3, '#7a3b2b');
+        r(x + 3, y + 16, 3, 18, lit(DAY.woodD));
+        r(x + 34, y + 16, 3, 18, lit(DAY.woodD));
+        r(x, y, 40, 22, lit(DAY.woodD));
+        r(x + 2, y + 2, 36, 18, lit('#d9b88a'));
+        r(x - 3, y - 4, 46, 5, lit('#cc5b3f'));
+        r(x - 3, y - 4, 46, 1, lit('#ef8a6c'));
         // pinned notes: the legend
         const notes = [[4, 4, '#e8e2cc'], [15, 3, '#d8f0ff'], [27, 5, '#ffe9c8'], [7, 12, '#ffd6f6'], [21, 12, '#e8e2cc']];
         for (const [nx, ny, c] of notes) {
-            r(x + nx, y + ny, 9, 7, c);
+            r(x + nx, y + ny, 9, 7, lit(c));
             px(x + nx + 4, y + ny, CPAL.red);
-            r(x + nx + 1, y + ny + 3, 6, 1, '#8a8a99');
+            r(x + nx + 1, y + ny + 3, 6, 1, lit('#8a8a99'));
         }
         glow(cx, y + 10, 18, CPAL.amber, 0.08 + 0.04 * Math.sin(t * 2));
     }
@@ -1410,7 +1700,8 @@ export function drawLandmark(m, t, info = {}) {
         const x = cx - 7, y = by - 40;
         for (let i = 0; i < 40; i++) {
             const w = Math.max(4, 14 - Math.floor(i / 6));
-            r(cx - w / 2, by - i, w, 1, i % 6 ? '#3a4270' : '#4d5893');
+            r(cx - w / 2, by - i, w, 1, lit(i % 6 ? DAY.stone : DAY.stoneD));
+            r(cx + w / 2 - 2, by - i, 2, 1, lit(DAY.stoneD));
         }
         const al = info.alarm || 'none';
         const c = al === 'crit' ? CPAL.red : al === 'warn' ? CPAL.amber : CPAL.cyan;
@@ -1424,8 +1715,9 @@ export function drawLandmark(m, t, info = {}) {
     }
     else if (m.id === 'flag') {
         const x = cx, y = by - 48;
-        r(x, y, 2, 48, '#c9cfe0');
-        px(x, y - 1, CPAL.amber);
+        r(x, y, 2, 48, lit('#dfe4ea'));
+        r(x + 1, y, 1, 48, lit('#aab3c0'));
+        r(x - 1, y - 2, 4, 2, CPAL.amber);
         drawFlag(x + 2, y + 2, 22, 14, info.flag, t);
     }
     if (info.sleeping && m.id === 'flag') {
@@ -1446,38 +1738,46 @@ export function drawUplink(cx, by, t, info) {
     const work = Math.min(6, info.working || 0);
     // relay hut (left) with a rune strip: one lit rune per working agent
     const hx = cx - 30, hy = by - 22;
-    wall(hx, hy, 26, 22, '#262c4c');
-    roof(hx - 2, hy - 5, 30, 5, '#3a2f66');
+    r(hx, hy, 26, 22, lit('#eef1f5'));
+    r(hx, hy, 26, 2, lit('#b9c0cc'));
+    r(hx + 24, hy, 2, 22, lit('#cfd5de'));
+    r(hx, by - 3, 26, 3, lit(DAY.stoneD));
+    for (let i = 0; i < 6; i++)
+        r(hx + 2 - i, hy - 6 + i, 22 + 2 * i, 1, lit(i ? '#4a7fc4' : '#7fb0ea'));
+    r(hx - 4, hy, 34, 1, lit('#2c5288'));
+    r(hx + 2, hy + 5, 25, 5, lit('#2c3a55'));
     for (let i = 0; i < 6; i++) {
-        const lit = !sleeping && i < work && (Math.floor(t * 4 + i) % 5) !== 0;
-        r(hx + 3 + i * 4, hy + 6, 3, 3, lit ? col : '#1a2036');
+        const on = !sleeping && i < work && (Math.floor(t * 4 + i) % 5) !== 0;
+        r(hx + 3 + i * 4, hy + 6, 3, 3, on ? col : lit('#4b5a78'));
     }
-    r(hx + 9, hy + 13, 8, 9, '#10142c');
-    r(hx + 10, hy + 14, 6, 1, hexA(col, 0.6));
+    r(hx + 9, hy + 12, 8, 10, lit(DAY.woodD));
+    r(hx + 10, hy + 13, 6, 9, lit(DAY.wood));
+    px(hx + 14, hy + 17, CPAL.amber);
     // cable vault: where the line goes into the ground
-    r(hx + 26, by - 5, 8, 5, '#2a3050');
-    r(hx + 27, by - 4, 6, 1, sleeping ? '#1a2036' : hexA(col, 0.8));
+    r(hx + 26, by - 5, 8, 5, lit(DAY.stoneD));
+    r(hx + 27, by - 4, 6, 1, sleeping ? lit('#4b5a78') : hexA(col, 0.9));
     // lattice mast
     const mx = cx + 14, top = by - 58;
-    r(mx - 1, top + 8, 3, 50, '#8a92c0');
+    r(mx - 1, top + 8, 3, 50, lit('#9aa5b5'));
+    r(mx + 1, top + 8, 1, 50, lit('#6f7a8b'));
     for (let k = 10; k < 58; k += 6) {
-        r(mx - 4 + Math.floor(k / 12), top + k, 9 - 2 * Math.floor(k / 12) + 2, 1, '#5a6090');
+        r(mx - 4 + Math.floor(k / 12), top + k, 9 - 2 * Math.floor(k / 12) + 2, 1, lit('#6f7a8b'));
     }
-    r(mx - 6, by - 2, 15, 2, '#3a4270');
+    r(mx - 6, by - 2, 15, 2, lit(DAY.stoneD));
     // dish (turned to the sky, toward the Datacenter)
-    ellipse(mx - 7, top + 20, 7, 4, '#c9cfe0');
-    ellipse(mx - 6, top + 20, 4, 2, '#8a92c0');
-    px(mx - 6, top + 19, CPAL.violet);
+    ellipse(mx - 7, top + 20, 7, 4, lit('#ffffff'));
+    ellipse(mx - 6, top + 20, 5, 2.5, lit('#c3ccd8'));
+    px(mx - 6, top + 19, '#e8503a');
     // crystal relay on top: the ley-line starts here
     for (let i = 0; i < 7; i++)
-        r(mx + 0.5 - Math.min(i, 6 - i) * 0.8, top + i, 1 + Math.min(i, 6 - i) * 1.6, 1, sleeping ? '#3a4270' : col);
+        r(mx + 0.5 - Math.min(i, 6 - i) * 0.8, top + i, 1 + Math.min(i, 6 - i) * 1.6, 1, sleeping ? lit(DAY.stoneD) : col);
     if (!sleeping)
         glow(mx + 1, top + 3, 7 + 2 * work + Math.sin(t * 3) * 1.5, col, 0.25 + 0.06 * work);
     // the connection beacon
     const bc = conn === 'bad' ? CPAL.red : conn === 'warn' ? CPAL.amber : CPAL.cyan;
     const blink = conn === 'bad' ? Math.floor(t * 5) % 2 : conn === 'warn' ? 1 : Math.floor(t * 2) % 2;
-    r(hx + 2, hy - 9, 3, 4, '#3a4270');
-    px(hx + 3, hy - 10, blink ? bc : '#1a3a4a');
+    r(hx + 3, hy - 9, 1, 4, lit('#6f7a8b'));
+    r(hx + 2, hy - 11, 3, 2, blink ? bc : lit('#4b5a78'));
     if (blink)
         glow(hx + 3, hy - 10, conn === 'ok' ? 6 : 9, bc, conn === 'ok' ? 0.3 : 0.5);
 }
@@ -1573,30 +1873,32 @@ export function drawRiverFx(pts, t) {
  */
 export function drawPier(x, y0, len, t, beam) {
     const y1 = y0 + len;
-    r(x - 5, y0, 10, len, CPAL.wood);
+    r(x - 5, y0, 10, len, lit('#c08a58'));
     for (let y = y0; y < y1; y += 3)
-        r(x - 5, y, 10, 1, CPAL.woodD);
+        r(x - 5, y, 10, 1, lit('#9a6b42'));
     for (let y = y0 + 6; y < y1; y += 12) {
-        r(x - 6, y, 2, 4, CPAL.woodD);
-        r(x + 4, y, 2, 4, CPAL.woodD);
+        r(x - 6, y, 2, 4, lit(DAY.woodD));
+        r(x + 4, y, 2, 4, lit(DAY.woodD));
     }
     // moored boats: a sail skiff and a hover-barge
     const bob = Math.sin(t * 2) * 0.8;
-    ellipse(x - 13, y0 + len * 0.45 + bob, 6, 3, '#6b4630');
-    r(x - 13, y0 + len * 0.45 - 9 + bob, 1, 9, '#c9cfe0');
-    r(x - 12, y0 + len * 0.45 - 8 + bob, 4, 5, '#e8e2cc');
-    r(x + 8, y0 + len * 0.6 - bob, 10, 4, '#3a4270');
-    r(x + 9, y0 + len * 0.6 + 4 - bob, 8, 1, CPAL.cyan);
+    ellipse(x - 13, y0 + len * 0.45 + bob, 6, 3, lit('#a86a42'));
+    r(x - 13, y0 + len * 0.45 - 9 + bob, 1, 9, lit(DAY.woodD));
+    r(x - 12, y0 + len * 0.45 - 8 + bob, 5, 6, lit('#fff8ea'));
+    r(x - 12, y0 + len * 0.45 - 5 + bob, 5, 1, lit('#e8503a'));
+    r(x + 8, y0 + len * 0.6 - bob, 11, 4, lit('#3f86b8'));
+    r(x + 8, y0 + len * 0.6 - bob, 11, 1, lit('#ffffff'));
+    r(x + 11, y0 + len * 0.6 - 4 - bob, 5, 4, lit('#f2f4f7'));
     // lighthouse at the end of the pier
     const ly = y1 + 2;
-    r(x - 5, ly - 4, 10, 4, '#3a4270');
+    r(x - 5, ly - 4, 10, 4, lit(DAY.stoneD));
     for (let i = 0; i < 18; i++) {
         const w = 8 - Math.floor(i / 5);
-        r(x - w / 2, ly - 4 - i, w, 1, Math.floor(i / 3) % 2 ? '#e8ecff' : CPAL.red);
+        r(x - w / 2, ly - 4 - i, w, 1, lit(Math.floor(i / 3) % 2 ? '#ffffff' : '#e8503a'));
     }
-    r(x - 4, ly - 26, 8, 4, '#2a3050');
+    r(x - 4, ly - 26, 8, 4, lit('#5a6473'));
     r(x - 3, ly - 25, 6, 2, beam ? '#fff3c8' : '#c9a24a');
-    r(x - 4, ly - 28, 8, 2, '#5a6090');
+    r(x - 4, ly - 28, 8, 2, lit('#c9402c'));
     if (beam) {
         const a = t * 2.4;
         ctx.save();
@@ -1616,9 +1918,12 @@ export function drawPier(x, y0, len, t, beam) {
 }
 /** The river past the city canvas: from (x0, y0) to (x1, y1) to the coast. */
 export function drawRiverMouth(x0, y0, x1, y1, w) {
-    strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], w + 6, '#3b3a2a');
-    strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], w, '#17507a');
-    strokePoly([{ x: x0, y: y0 }, { x: x1, y: y1 }], Math.max(2, w - 6), '#1d6496');
+    const pts = [{ x: x0, y: y0 }, { x: x1, y: y1 }], k = 1 - 10 / Math.max(11, Math.hypot(x1 - x0, y1 - y0));
+    const banks = [pts[0], { x: x0 + (x1 - x0) * k, y: y0 + (y1 - y0) * k }]; // up to the beach
+    strokePoly(banks, w + 7, lit(shade(DAY.bank, 0.82)), 'butt');
+    strokePoly(banks, w + 5, lit(DAY.bank), 'butt');
+    strokePoly(pts, w, lit(DAY.water));
+    strokePoly(pts, Math.max(2, w - 5), lit(DAY.waterL));
 }
 /** A country flag (3 bands + rune) waving a little. */
 export function drawFlag(x, y, w, h, flag, t = 0) {
@@ -1664,17 +1969,6 @@ export function drawFog(land, t, haze, lampDim) {
         ctx.globalAlpha = 1;
     }
 }
-/** Sky tint over a whole country: a cool day haze, a violet dusk, a deep night. */
-export function skyTint(night) {
-    if (night == null)
-        return null;
-    if (night < 0.15)
-        return 'rgba(120,170,255,0.06)';
-    if (night < 0.85)
-        return `rgba(90,40,120,${(0.06 + night * 0.08).toFixed(3)})`;
-    return 'rgba(0,4,30,0.22)';
-}
-/** skyTint as [r, g, b, a] (the terrain blends it into the country's land, so land and city match). */
 export function skyShade(night) {
     if (night == null)
         return null;
@@ -1733,16 +2027,62 @@ export function dimLayer(src, w = src.width, h = src.height) {
     g.fillRect(0, 0, w, h);
     return cv;
 }
-/** A few window lights twinkling (1 fps) in a sleeping city. */
+/** A layer scaled down with care, for a village seen from afar (cached by the caller). */
+export function smallLayer(src, w, h) {
+    const cv = newCanvas(w, h), g = cv.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, w, h);
+    return cv;
+}
+/** The layer of a village in another light (cached by the caller). As it gets dark its windows and lamps come on. */
+export function lightLayer(src, light, dark, scale) {
+    const { width: w, height: h } = src, cv = newCanvas(w, h), g = cv.getContext('2d');
+    g.drawImage(src, 0, 0);
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = `rgb(${light.map((v) => Math.round(v * 255)).join(',')})`;
+    g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(src, 0, 0); // the layer is transparent around the village: keep it so
+    const on = lightsOf.get(src);
+    if (!on || dark <= 0)
+        return cv;
+    const prev = ctx;
+    ctx = g;
+    g.setTransform(scale, 0, 0, scale, 0, 0);
+    g.globalCompositeOperation = 'lighter';
+    for (const l of on.lamps) {
+        g.save();
+        g.translate(l.x, l.y);
+        g.scale(1, 0.7);
+        glow(0, 0, l.r, l.c, 0.5 * dark);
+        g.restore();
+    }
+    for (const p of on.panes)
+        if (rnd(p.x, p.y) < 0.72)
+            glow(p.x + p.w / 2, p.y + p.h / 2, 11, CPAL.warm, 0.35 * dark);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = dark;
+    for (const p of on.panes)
+        if (rnd(p.x, p.y) < 0.72) {
+            r(p.x, p.y, p.w, p.h, '#ffcf7a');
+            r(p.x, p.y, p.w, Math.max(1, p.h >> 1), '#ffe7ae');
+        }
+    for (const p of on.bulbs) {
+        r(p.x, p.y, p.w, p.h, '#fff3cf');
+        glow(p.x + 1.5, p.y + 1.5, 7, '#ffe2a0', 0.8 * dark);
+    }
+    ctx = prev;
+    return cv;
+}
+/** A few windows still lit in a sleeping village: now one goes out, now another comes on. */
 export function drawSleepLights(city, t) {
-    const sec = Math.floor(t);
-    const bs = city.buildings;
-    for (let i = 0; i < 14; i++) {
-        const b = bs[i % bs.length].body;
-        if (rnd(i, sec) < 0.45)
+    const panes = lightsOf.get(city)?.panes || [], sec = Math.floor(t / 3);
+    for (let i = 0; i < panes.length; i++) {
+        const p = panes[i];
+        if (rnd(i, sec + Math.floor(rnd(i, 1) * 7)) > 0.12)
             continue;
-        const x = b.x + 6 + Math.floor(rnd(i, 3) * (b.w - 12)), y = b.y + 26 + Math.floor(rnd(i, 5) * Math.max(1, b.h - 34));
-        r(x, y, 2, 2, rnd(i, 7) < 0.5 ? CPAL.warm : '#9fd6ff');
+        glow(p.x + p.w / 2, p.y + p.h / 2, 10, CPAL.warm, 0.25);
+        r(p.x, p.y, p.w, p.h, '#e8b45f');
     }
 }
 // ------------------------------------------------------------ messengers
@@ -1777,8 +2117,8 @@ const mixRgb = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f,
 /**
  * Paint the terrain grid (lib/world.mjs buildTerrain) into a canvas, 1 px per cell: country land
  * tinted with its colour, sand beaches, dashed borders where two countries meet, shallow water
- * (translucent) along the coasts, wild islets. looks[k] = { color, shade: [r, g, b, a] | null }
- * per country (shade = sleep dimming / night, blended in). The sea itself is drawSea (animated).
+ * (translucent) along the coasts, wild islets. looks[k] = { color, shade, light } per country: `light` for a
+ * village on its meadow (see lightOf), `shade` for the ground of a computer node ([r, g, b, a], blended in). The sea itself is drawSea (animated).
  */
 export function buildTerrainLayer(terrain, looks) {
     const { cols, rows, owner } = terrain;
@@ -1814,8 +2154,9 @@ export function buildTerrainLayer(terrain, looks) {
         }
     // the world's own edge counts as sea for the beaches
     const base = rgbOf(LAND.base), beach = rgbOf(LAND.beach), dune = rgbOf(LAND.dune), islet = rgbOf(LAND.islet);
-    const border = rgbOf(LAND.border), borderD = rgbOf(LAND.borderD), shallow = rgbOf('#4fb4c8');
-    const lk = looks.map((l) => ({ land: mixRgb(base, rgbOf(l.color), 0.26), shade: l.shade }));
+    const border = rgbOf(LAND.border), borderD = rgbOf(LAND.borderD), fence = rgbOf(DAY.wood), shallow = rgbOf('#4fb4c8');
+    const meadow = rgbOf(DAY.grass);
+    const lk = looks.map((l) => ({ land: l.light ? mixRgb(meadow, rgbOf(l.color), 0.1) : mixRgb(base, rgbOf(l.color), 0.26), shade: l.shade, light: l.light }));
     const pcb = rgbOf('#0f3a30'), pcbEdge = rgbOf('#1a5040'), trace = rgbOf('#245a44'), pad = rgbOf('#a88a44');
     for (let j = 0; j < rows; j++)
         for (let i = 0; i < cols; i++) {
@@ -1852,11 +2193,11 @@ export function buildTerrainLayer(terrain, looks) {
             // (magic) and beacon lights (sci-fi)
             const f = valueNoise(911, i / 9, j / 9);
             if (f > 0.7)
-                c = mixRgb(c, [10, 34, 28], h < 0.5 ? 0.5 : 0.35);
+                c = mixRgb(c, L?.light ? [52, 120, 62] : [10, 34, 28], h < 0.5 ? 0.5 : 0.35);
             else if (f < 0.22)
                 c = mixRgb(c, [200, 190, 140], 0.12);
             if (h < 0.12)
-                c = mixRgb(c, [0, 0, 0], 0.1);
+                c = mixRgb(c, [0, 0, 0], L?.light ? 0.05 : 0.1);
             else if (h > 0.9)
                 c = mixRgb(c, [255, 255, 255], 0.06);
             const ds = toSea[n];
@@ -1864,15 +2205,17 @@ export function buildTerrainLayer(terrain, looks) {
                 c = beach;
             else if (ds === 2)
                 c = mixRgb(dune, c, 0.35);
-            if (ds > 3 && h > 0.9965)
+            if (ds > 3 && h > 0.9965 && !L?.light)
                 c = (i + j) % 2 ? [62, 240, 255] : [180, 140, 255];
             // border: the next cell east / south belongs to another country (a dashed line, map style)
             if (o >= 0) {
                 const e = i < cols - 1 ? owner[n + 1] : o, s2 = j < rows - 1 ? owner[n + cols] : o;
                 if ((e >= 0 && e !== o) || (s2 >= 0 && s2 !== o))
-                    c = ((i + j) >> 1) % 2 ? border : borderD;
+                    c = ((i + j) >> 1) % 2 ? border : L?.light ? fence : borderD;
             }
-            if (L && L.shade)
+            if (L?.light)
+                c = c.map((v, k) => v * L.light[k]);
+            else if (L?.shade)
                 c = mixRgb(c, L.shade, L.shade[3]);
             D[q] = c[0];
             D[q + 1] = c[1];

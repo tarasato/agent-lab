@@ -13,6 +13,8 @@ import type { CityView } from '/lib/live.mjs';
 import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
 import * as A from './art.js';
 import * as CA from './city-art.js';
+import { signs } from './node-art.js';
+import type { Station } from './node.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
@@ -467,8 +469,9 @@ function drawEnvIcon(id: string, cnv: HTMLCanvasElement) {
     case 'env-sky': A.drawWindow(t, 0, 6, { night: 0 }); A.drawWindow(t, 20, 6, { night: 1 }); break;
     case 'env-clean': CA.drawGolem(12, 28, t, 1); CA.drawGolem(30, 24, t + 0.5, -1); break;
     case 'env-hum': {
-      sc.fillStyle = '#20253f'; sc.fillRect(0, 12, 40, 8);
-      PHASE_COLORS.slice(0, 3).forEach((c, i) => { sc.fillStyle = c; sc.fillRect(3 + i * 13, 15, 6, 2); });
+      sc.fillStyle = CA.DAY.grass; sc.fillRect(0, 0, 40, 32);
+      sc.fillStyle = CA.DAY.roadD; sc.fillRect(0, 9, 40, 16); sc.fillStyle = CA.DAY.road; sc.fillRect(0, 10, 40, 14);
+      PHASE_COLORS.slice(0, 3).forEach((c, i) => CA.drawCart(7 + i * 13, 18, 1, c, t));
       break;
     }
     default: break;
@@ -478,7 +481,7 @@ function drawEnvIcon(id: string, cnv: HTMLCanvasElement) {
 }
 
 // Guide icons: the district / landmark drawn small (from the same art as the world)
-const LANDMARK_ICON: Record<string, string> = { rack: 'rack', board: 'board', obelisk: 'obelisk', flagpole: 'flag' };
+const LANDMARK_ICON: Record<string, string> = { uplink: 'uplink', board: 'board', obelisk: 'obelisk', flagpole: 'flag' };
 const ICON_CITY = buildCity([]);
 let iconLayer: ReturnType<typeof CA.buildCityStatic> | null = null; // the guide's road / river icons crop this
 function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
@@ -487,7 +490,8 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
   const small = document.createElement('canvas');
   small.width = 120; small.height = 96;
   const sc = small.getContext('2d')!;
-  sc.fillStyle = '#121a2e'; sc.fillRect(0, 0, 120, 96);
+  const inTown = !!ICON_CITY.byId[id] || !!LANDMARK_ICON[id] || ['quarter', 'repo', 'portal', 'beacon', 'market', 'temple', 'garden', 'power', 'pad', 'fields', 'river', 'roads'].includes(id);
+  sc.fillStyle = inTown ? CA.DAY.grass : '#121a2e'; sc.fillRect(0, 0, 120, 96);
   CA.setCtx(sc); A.setCtx(sc);
   const t = 1.3;
   const fakeFx = { spawn() {} };
@@ -503,14 +507,13 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], visor: CA.CPAL.cyan });
     } else if (id === 'country') {
       // a small island with its flag
-      sc.fillStyle = '#04050d'; sc.fillRect(0, 0, 120, 96);
-      sc.fillStyle = '#1a1430'; sc.fillRect(16, 58, 88, 14); sc.fillStyle = '#2a2148'; sc.fillRect(12, 40, 96, 22);
-      sc.fillStyle = '#20253f'; sc.fillRect(14, 42, 92, 18); sc.fillStyle = 'rgba(62,240,255,0.5)'; sc.fillRect(12, 40, 96, 1);
+      sc.fillStyle = CA.SEA.deep; sc.fillRect(0, 0, 120, 96);
+      [['#4f97c4', 0], ['#e2cd96', 4], [CA.DAY.grass, 9]].forEach(([c, d]) => { sc.fillStyle = c as string; const i = d as number; sc.fillRect(14 + i, 34 + i, 92 - 2 * i, 44 - 2 * i); sc.fillRect(26 + i, 28 + i, 62 - 2 * i, 56 - 2 * i); });
       const f = flagFor('demo', '#3ef0ff');
       sc.fillStyle = '#c9d4ff'; sc.fillRect(58, 12, 2, 32);
       f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(60, 12 + i * 5, 24, 5); });
     } else if (id === 'quarter') {
-      sc.fillStyle = '#1b1f38'; sc.fillRect(0, 30, 120, 66);
+      sc.fillStyle = CA.DAY.roadD; sc.fillRect(0, 65, 120, 20); sc.fillStyle = CA.DAY.road; sc.fillRect(0, 66, 120, 18);
       [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
       A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
     } else if (id === 'portal') {
@@ -551,21 +554,19 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
         CA.drawAmenity(a); CA.drawAmenityFx(a, t, { working: 4, idle: 3, cpu: 64 });
       }
     } else if (id === 'harbour') {
-      sc.fillStyle = '#16466c'; sc.fillRect(0, 30, 120, 66); sc.fillStyle = '#2f6a4c'; sc.fillRect(0, 0, 120, 30);
+      sc.fillStyle = '#16466c'; sc.fillRect(0, 30, 120, 66); sc.fillStyle = CA.DAY.grass; sc.fillRect(0, 0, 120, 26); sc.fillStyle = '#e2cd96'; sc.fillRect(0, 26, 120, 5);
       CA.drawPier(60, 18, 52, t, true);
     } else if (id === 'pad') {
-      sc.fillStyle = '#2f6a4c'; sc.fillRect(0, 0, 120, 96);
       const p = { x: 32, y: 34, w: 56, h: 26 };
       CA.drawPadIcon(p); CA.drawPadFx(p, t, true);
     } else if (id === 'fields') {
-      sc.fillStyle = '#2f6a4c'; sc.fillRect(0, 0, 120, 96);
       CA.drawFieldIcon({ x: 8, y: 14, w: 48, h: 30 }, 0); CA.drawFieldIcon({ x: 64, y: 14, w: 48, h: 30 }, 1); CA.drawFieldIcon({ x: 30, y: 52, w: 60, h: 30 }, 2);
     } else if (id === 'river' || id === 'roads') {
       const c0 = ICON_CITY;
       const focus = id === 'river' && c0.bridges.length ? c0.bridges[0] : c0.roundabouts.length ? c0.roundabouts[0] : c0.byId.citadel.door;
       const L = iconLayer || (iconLayer = CA.buildCityStatic(c0, 2048));
       sc.drawImage(L as CanvasImageSource, focus.x - 60, focus.y - 48, 120, 96, 0, 0, 120, 96);
-      if (id === 'river' && c0.river) { sc.translate(-(focus.x - 60), -(focus.y - 48)); CA.drawRiverFx(c0.river.pts, t); }
+      if (id === 'river' && c0.river) { sc.translate(-(focus.x - 60), -(focus.y - 48)); CA.drawRiverFx(CA.riverFlow(c0), t); }
     } else if (id === 'status') {
       sc.fillStyle = 'rgba(8,11,24,0.9)'; sc.fillRect(6, 30, 108, 36); sc.strokeStyle = '#3ef0ff'; sc.lineWidth = 2; sc.strokeRect(6, 30, 108, 36);
       sc.fillStyle = '#3ef0ff'; sc.fillRect(9, 34, 3, 28);
@@ -581,6 +582,13 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
   } finally { sc.setTransform(1, 0, 0, 1, 0, 0); }
   g.clearRect(0, 0, cnv.width, cnv.height);
   g.drawImage(small, 0, 0, cnv.width, cnv.height);
+}
+
+/** The word on the sign over a house of a village (always English, like the rest of the map) and its colour. */
+function signOf(id: string): { text: string; color: string } | null {
+  const b = ICON_CITY.byId[id], mark = b && signs[b.stations[0] as Station];
+  const text = b && ((T.island.places as Record<string, string>)[id] || (T.island.stations as Record<string, string>)[b.stations[0]]);
+  return text ? { text, color: (mark || CA.PLACES[id]).color } : null;
 }
 
 /** The guide's language: Thai when picked (or the browser is Thai), else English. */
@@ -616,7 +624,8 @@ function renderGuide() {
     const body = document.createElement('div');
     const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? G.guide.source : G.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
     const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? G.guide.levels : G.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
-    body.innerHTML = `<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
+    const sign = e.env ? null : signOf(e.id);
+    body.innerHTML = `${sign ? `<span class="sign" style="--c:${sign.color}">${esc(sign.text)}</span> ` : ''}<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
     li.append(cnv, body);
     box.appendChild(li);
   }

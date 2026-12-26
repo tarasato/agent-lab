@@ -1,6 +1,7 @@
-// The world: every session is a country, a floating sci-fi + magic city island, packed into one
-// map with sea between them (lib/world.mjs). The head (Archmage) and the sub-agents of each country
-// walk between districts that stand for their activity (A* inside their own country only); every
+// The world: every session is a country, a village on its own island (or a computer node), packed into one
+// map with sea between them (lib/world.mjs). The main agent and the sub-agents of each country
+// walk between houses that stand for their activity (A* inside their own country only), each with a sign
+// that lights up while someone works there; every
 // workflow run gets its own quarter with one street per phase; repos other than the home repo get a
 // district of their own south of the core. Messengers (airship couriers) carry messages between
 // agents and across the sea. Pan / zoom / pinch, click an agent or building for an info card,
@@ -121,6 +122,7 @@ export function createWorld(env) {
         terrainLayer = null;
         mini = null;
         boardCache.cv = null;
+        CA.repaint();
     }
     for (const cv of [view, buf])
         cv.addEventListener('contextrestored', repaint);
@@ -642,17 +644,35 @@ export function createWorld(env) {
             a.dest = d;
         }
         if (head) {
-            head.reading = !!(head.dest && head.dest.mail) && !head.path.length;
-            if (head.reading && mail)
+            head.reading = !!(mail && head.dest?.mail) && !head.path.length;
+            if (head.reading)
                 head.openedMail = mail.at;
+        }
+        // a call rings at the house where that work is done
+        const calls = K.calls, rang = K.rang ||= {};
+        K.calls = new Map(list.map((a) => [a.id, a.toolAt || 0]));
+        if (calls)
+            for (const a of list) {
+                const old = calls.get(a.id);
+                if (old === undefined || (a.toolAt || 0) <= old)
+                    continue;
+                const at = a.repo && a.repo !== s.homeRepo && city.repoById[a.repo] ? city.repoById[a.repo].id : C.districtFor(a.station, { head: a.kind === 'head' });
+                if (at)
+                    rang[at] = nowP;
+            }
+        if (mail && mail.at !== K.rangMail) {
+            rang.gate = nowP;
+            K.rangMail = mail.at;
         }
         // what the districts show
         const n = {};
         for (const a of K.actors.values())
             if (a.mode === 'live' && !a.path.length && a.dest && a.dest.district)
                 n[a.dest.district] = (n[a.dest.district] || 0) + 1;
-        if (head && !head.path.length && head.destKey === 'citadel')
+        if (head && !head.path.length && (head.destKey === 'citadel' || head.destKey === 'well'))
             n.citadel = (n.citadel || 0) + 1;
+        if (mail)
+            n.gate = 1;
         K.results = {};
         for (const a of K.actors.values()) {
             const r = a.agent && a.agent.result;
@@ -665,6 +685,8 @@ export function createWorld(env) {
             summon: !!(head && head.shown === 'summon') || [...K.actors.values()].some((a) => a.flashAt && nowP - a.flashAt < 1500),
             recycle: !!(head && head.shown === 'recycle'),
         };
+        if (K.frameInfo.summon)
+            n.guild ||= 1;
     }
     /** A* path inside the country (its own grid, reused search buffers) with the agent's lane offset. */
     const walkTo = (K, a, to) => C.laneWaypoints(K.city.grid, a, C.findPath(K.city.grid, a, to), a.lane);
@@ -1483,7 +1505,7 @@ export function createWorld(env) {
             const ag = s && aid && (s.agents[aid] || archivedAgent(s, aid));
             if (!ag)
                 return '';
-            const name = ag.kind === 'head' ? headName(s, K?.node ? T.island.main : T.city.head) : names[ag.id] || ag.label || T.researcher;
+            const name = ag.kind === 'head' ? headName(s, T.island.main) : names[ag.id] || ag.label || T.researcher;
             const st = effectiveStation(ag);
             const statusKey = ag.status === 'working' && st === 'coffee' ? 'idle' : ag.status;
             const doing = ag.status !== 'done' && st !== 'coffee' ? ` · ${(T.station[st] || st)}${ag.summary ? ' · ' + ag.summary : ''}` : '';
@@ -1646,22 +1668,19 @@ export function createWorld(env) {
         }
         return K.staticLayer;
     }
-    /** The static layer with the sky tint baked in (source-atop: transparent stays transparent), cached per tint. */
-    function tintedLayer(K, tint) {
-        const base = layerOf(K);
-        const T0 = K;
-        if (!T0.tintLayer || T0.tintKey !== tint || T0.tintBase !== base) {
-            const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(base.width, base.height) : Object.assign(document.createElement('canvas'), { width: base.width, height: base.height });
-            const g = cv.getContext('2d');
-            g.drawImage(base, 0, 0);
-            g.globalCompositeOperation = 'source-atop';
-            g.fillStyle = tint;
-            g.fillRect(0, 0, base.width, base.height);
-            T0.tintLayer = cv;
-            T0.tintKey = tint;
-            T0.tintBase = base;
-        }
-        return T0.tintLayer;
+    /** The hour of a village, in steps of 0.05: noon 0, sunset 0.5, night 1. */
+    const nightOf = (K) => (K.amb ? Math.round(K.amb.sky.night * 20) / 20 : 0);
+    /** A village in the light of its hour, cached until the hour moves on. */
+    function villageOf(K) {
+        if (!K.staticLayer)
+            layerOf(K);
+        const base = K.staticLayer, night = nightOf(K);
+        if (!night && !K.sleeping)
+            return base;
+        const key = K.sleeping ? 'asleep' : String(night);
+        if (!K.hourLayer || K.hourLayer.key !== key || K.hourLayer.base !== base)
+            K.hourLayer = { key, base, cv: CA.lightLayer(base, CA.lightOf(night, K.sleeping), K.sleeping ? 0 : Math.max(0, Math.min(1, (night - 0.4) / 0.45)), base.width / K.city.w) };
+        return K.hourLayer.cv;
     }
     /**
      * The world map layer (1 px per terrain cell): rebuilt with the world, and repainted when a
@@ -1670,10 +1689,11 @@ export function createWorld(env) {
     function terrainOf() {
         const looks = world.countries.map((c) => {
             const K = countries.get(c.sid);
-            const night = K && K.amb && !K.sleeping ? Math.round(K.amb.sky.night * 20) / 20 : null;
-            return { color: c.color, shade: K && K.sleeping ? CA.SLEEP_SHADE : CA.skyShade(night) };
+            if (K && !K.node)
+                return { color: c.color, shade: null, light: CA.lightOf(nightOf(K), K.sleeping) };
+            return { color: c.color, shade: K && K.sleeping ? CA.SLEEP_SHADE : CA.skyShade(K && K.amb ? nightOf(K) : null) };
         });
-        const sig = looks.map((l) => l.color + (l.shade ? l.shade.join(',') : '')).join('|');
+        const sig = looks.map((l) => l.color + (l.light || l.shade || '')).join('|');
         if (!terrainLayer || sig !== terrainSig) {
             terrainLayer = CA.buildTerrainLayer(terrain, looks);
             terrainSig = sig;
@@ -1687,7 +1707,12 @@ export function createWorld(env) {
         const vis = (r, m = 24) => C.inView(camL, r, m, asp);
         const sys = sysInfo();
         if (!K.sleeping) {
-            CA.drawLeyPulses(city, t, amb && amb.hum);
+            for (const l of city.lots) {
+                const w = workAt(K, l.id);
+                if (w && w.n && l.id !== 'tavern' && vis(city.byId[l.id], 10))
+                    CA.drawInUse(l.pts, w.color, !reduced.matches && !!NA.flicker(performance.now() - w.rang));
+            }
+            CA.drawCarts(city, t, amb && amb.hum);
             for (const b of city.buildings)
                 if (vis(b, 60))
                     CA.drawBuildingFx(b, t, { n: info.n[b.id] || 0, res: K.results[b.id === 'colosseum' ? 'centrifuge' : b.id === 'teleport' ? 'tube' : ''] || null, now: nowMs, mail: b.id === 'gate' ? info.mail : null, summon: info.summon, recycle: info.recycle, reactor: amb && amb.reactor ? amb.reactor.level : null, ultra: !!(amb && amb.reactor && amb.reactor.ultra) }, K.fx);
@@ -1705,7 +1730,7 @@ export function createWorld(env) {
             CA.drawSleepLights(city, t);
         // the river shimmers, the amenities light up from real activity, the landing pad from the skyport
         if (city.river && !K.sleeping && vis({ x: 0, y: city.core.y, w: city.w, h: city.h - city.core.y }, 0))
-            CA.drawRiverFx(city.river.pts, t);
+            CA.drawRiverFx(CA.riverFlow(city), t);
         if (city.amenities.length) {
             const n = s ? agentCounts(s, nowMs) : { working: 0, idle: 0 };
             for (const am of city.amenities)
@@ -1739,7 +1764,7 @@ export function createWorld(env) {
                 const p = CA.golemPos(city, i, t);
                 CA.drawGolem(p.x, p.y, t, p.dir);
             }
-        // people (depth-sorted): lab coat in the phase colour, the Archmage in a pointed hat, visors on the crew
+        // people (depth-sorted): lab coat in the phase colour, the main agent in a pointed hat, visors on the crew
         const people = [...K.actors.values()].filter((a) => a.mode !== 'gone' && vis({ x: a.x - 10, y: a.y - 40, w: 20, h: 44 })).sort((p, q) => p.y - q.y);
         const kind = foreignAgent(getSession(K.sid)); // another agent than Claude Code: its colour on the hat + a badge
         for (const a of people) {
@@ -1771,9 +1796,9 @@ export function createWorld(env) {
             if (city.river) {
                 const rv = city.river;
                 if (K.coast.south > 0 && vis({ x: rv.mouthS.x - 10, y: city.h, w: 20, h: K.coast.south }, 10))
-                    CA.drawRiverMouth(rv.mouthS.x, city.h - 2, rv.mouthS.x, city.h + K.coast.south, rv.w + 4);
+                    CA.drawRiverMouth(rv.mouthS.x, city.h - 1, rv.mouthS.x, city.h + K.coast.south, rv.w);
                 if (K.coast.west > 0 && vis({ x: -K.coast.west, y: rv.mouthW.y - 10, w: K.coast.west, h: 20 }, 10))
-                    CA.drawRiverMouth(2, rv.mouthW.y, -K.coast.west, rv.mouthW.y, rv.w + 4);
+                    CA.drawRiverMouth(1, rv.mouthW.y, -K.coast.west, rv.mouthW.y, rv.w);
             }
             if (vis({ x: hb.x - 80, y: L.y + L.h, w: 160, h: K.coast.pier + 40 }, 10)) {
                 const beam = !K.sleeping && messengers.some((m) => m.cross && (m.from.sid === K.sid || m.to.sid === K.sid));
@@ -1800,6 +1825,7 @@ export function createWorld(env) {
         if (amb && !K.sleeping)
             CA.drawFog(city.land, t, amb.haze, amb.lampDim);
     }
+    let restBs = 0; // the buffer scale of the last frame
     function draw(nowMs, nowP) {
         const t = tSec;
         const W0 = view.width, H0 = view.height;
@@ -1833,17 +1859,24 @@ export function createWorld(env) {
                 continue;
             const ox = K.wc.x * bs - ix, oy = K.wc.y * bs - iy;
             bctx.setTransform(1, 0, 0, 1, 0, 0);
-            // the sky tint is baked into a copy of the layer (only where the city is drawn: the same tint
-            // is blended into the country's land by terrainOf), so no rectangle shows around the city
-            const tint = !K.node && K.amb && !K.sleeping ? CA.skyTint(Math.round(K.amb.sky.night * 20) / 20) : null;
-            bctx.drawImage(tint ? tintedLayer(K, tint) : layerOf(K), ox, oy, K.city.w * bs, K.city.h * bs);
+            const layer = K.node ? layerOf(K) : villageOf(K), w = K.city.w * bs, h = K.city.h * bs;
+            if (!K.node && bs < 1 && bs === restBs) { // seen from afar, and not zooming: soft instead of speckled, and scaled only once
+                if (K.smallLayer?.src !== layer || K.smallLayer.cv.width !== Math.round(w))
+                    K.smallLayer = { src: layer, cv: CA.smallLayer(layer, Math.round(w), Math.round(h)) };
+                bctx.drawImage(K.smallLayer.cv, ox, oy);
+            }
+            else
+                bctx.drawImage(layer, ox, oy, w, h);
             bctx.setTransform(bs, 0, 0, bs, ox, oy);
             if (K.node) {
                 NA.drawNode(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping);
                 continue;
             }
+            CA.setLight(CA.lightOf(nightOf(K), K.sleeping));
             drawCountry(K, t, nowMs, nowP, { x: cam.x - K.wc.x, y: cam.y - K.wc.y, w: cam.w });
+            CA.setLight();
         }
+        restBs = bs;
         bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
         // messengers (world px)
         for (const m of messengers) {
@@ -1987,10 +2020,8 @@ export function createWorld(env) {
         c.textBaseline = 'middle';
         c.textAlign = 'center';
         const shown = [...countries.values()].filter((K) => (K.city && K.wc && countryInView(K, 0)));
-        const bigSigns = C.BLOCK_W * k > 150 * D;
         // zoomed far out (overview of many countries): only the banners, plus agents that need you
         const far = tooFar(k);
-        const sfs = Math.max(Math.round(10 * D), Math.round(k * 3.4));
         const plaques = [];
         for (const K of shown) {
             const ox = K.wc.x, oy = K.wc.y, city = K.city, s = getSession(K.sid);
@@ -2017,61 +2048,23 @@ export function createWorld(env) {
                 rr(c, p.x, p.y, b.w * k, b.h * k, 6 * D, null, e === selected ? '#ffffff' : 'rgba(62,240,255,0.9)', 1.5 * D);
                 c.shadowBlur = 0;
             }
-            // district signs: when zoomed in enough, or hovered / selected
-            for (const b of city.buildings) {
-                const hot = isHot('building', K.sid, b.id);
-                if ((!bigSigns && !hot) || !inV(b))
-                    continue;
-                const name = (T.city.legend[b.id] || [b.id])[0];
-                c.font = font(sfs, 800);
-                const w = c.measureText(name).width + sfs;
-                const p = S(ox + b.x + b.w / 2, oy + b.y + 4, k);
-                rr(c, p.x - w / 2, p.y - sfs * 0.65, w, sfs * 1.3, sfs * 0.3, 'rgba(8,11,24,0.82)', hot ? '#ffffff' : 'rgba(155,123,255,0.8)', D);
-                c.fillStyle = '#e8ecff';
-                c.fillText(name, p.x, p.y);
-            }
-            // amenity signs (market, temple, garden, power plant), like the district signs
-            for (const a of city.amenities) {
-                const hot = isHot('amenity', K.sid, a.id);
-                if ((!bigSigns && !hot) || !inV(a))
-                    continue;
-                const name = (T.city.legend[AMENITY_LEGEND[a.id] || a.id] || [a.id])[0];
-                c.font = font(sfs, 800);
-                const w = c.measureText(name).width + sfs;
-                const p = S(ox + a.x + a.w / 2, oy + a.y + 4, k);
-                rr(c, p.x - w / 2, p.y - sfs * 0.65, w, sfs * 1.3, sfs * 0.3, 'rgba(8,11,24,0.82)', hot ? '#ffffff' : 'rgba(255,194,71,0.7)', D);
-                c.fillStyle = '#ffe9c8';
-                c.fillText(name, p.x, p.y);
-            }
-            // repo districts: always labelled `name · branch` (clipped to the block)
-            for (const b of city.repoBlocks) {
-                if (!inV(b) || C.BLOCK_W * k < 60 * D)
-                    continue;
-                const hot = isHot('repo', K.sid, b.id);
-                c.font = font(sfs, 800);
-                const txt = clip(c, b.label, Math.max(b.w * k - sfs, 40 * D));
-                const w = c.measureText(txt).width + sfs;
-                const p = S(ox + b.x + b.w / 2, oy + b.y + 6, k);
-                const col = CA.repoColor(b.repo);
-                rr(c, p.x - w / 2, p.y - sfs * 0.65, w, sfs * 1.3, sfs * 0.3, 'rgba(8,11,24,0.88)', hot ? '#ffffff' : col, D);
-                c.fillStyle = col;
-                c.fillText(txt, p.x, p.y);
-                placeLabel(plaques, { x: p.x - w / 2, y: p.y - sfs * 0.65, w, h: sfs * 1.3 }, { keep: true });
-            }
-            if (!far)
+            if (countries.size === 1 || C.BLOCK_W * k >= 32 * D) {
+                houseSigns(c, K, k, D, plaques);
                 quarterSigns(c, K, s, k, D, plaques);
+            }
             boardPlaque(c, K, k, D, plaques);
             // Ding! at the gate
             const mail = K.frameInfo.mail;
             if (mail && mail.age > 850 && mail.age < 2200) {
                 const g = city.byId.gate.body;
-                const p = S(ox + g.x + g.w - 14, oy + g.y - 4 - (mail.age - 850) / 200, k);
-                c.font = font(Math.max(Math.round(11 * D), Math.round(k * 4)), 800);
+                const p = S(ox + g.x + g.w - 14, oy + g.y - (mail.age - 850) / 200, k), fs = Math.max(Math.round(12 * D), Math.round(k * 4));
+                c.font = font(fs, 800);
+                c.lineWidth = fs * 0.3;
+                c.lineJoin = 'round';
+                c.strokeStyle = 'rgba(10,16,34,0.9)'; // over the sign of the gate
+                c.strokeText(T.mail.ding, p.x, p.y - fs * 2.2);
                 c.fillStyle = '#9ff6ff';
-                c.shadowColor = CA.CPAL.cyan;
-                c.shadowBlur = 6 * D;
-                c.fillText(T.mail.ding, p.x, p.y);
-                c.shadowBlur = 0;
+                c.fillText(T.mail.ding, p.x, p.y - fs * 2.2);
             }
             // Zzz over a sleeping citadel
             if (K.sleeping) {
@@ -2142,6 +2135,86 @@ export function createWorld(env) {
             c.fillText(T.empty, view.width / 2, view.height * 0.6);
         }
     }
+    /** The work done in a house of a village: its colour, how many are at it, and when a call last reached it. */
+    function workAt(K, id) {
+        const b = K.city.byId[id];
+        if (!b)
+            return null; // an amenity
+        const st = b.stations[0], repo = b.repo;
+        return { b, st, repo, color: repo ? CA.repoColor(repo) : (NA.signs[st] || CA.PLACES[id]).color, n: K.frameInfo.n[id] || 0, rang: K.rang?.[id] ?? -Infinity };
+    }
+    const widths = new Map();
+    function widthOf(c, s) {
+        const key = c.font + s;
+        let w = widths.get(key);
+        if (w === undefined) {
+            if (widths.size > 900)
+                widths.clear();
+            widths.set(key, w = c.measureText(s).width);
+        }
+        return w;
+    }
+    /**
+     * The signs over the houses of a village: the words, pictures and colours of the stations of a
+     * computer node, so both kinds of island read the same. A sign is lit while somebody works there and
+     * blinks with every call. Close up, or pointed at, it also says what the house is.
+     */
+    function houseSigns(c, K, k, D, plaques) {
+        const { city, wc } = K, dark = nightOf(K) > 0.6, nowP = performance.now(), names = T.city.legend, words = T.island;
+        const fs = Math.round(Math.max(9.5 * D, Math.min(14 * k, 24 * D))), u = Math.max(1, Math.round(fs / 9)), h = Math.round(fs * 1.55), close = C.BLOCK_W * k > 200 * D;
+        const board = (b, up, text, more, icon, color, n, blink, hot) => {
+            if (!C.inView(cam, { x: wc.x + b.x - 20, y: wc.y + b.y - 60, w: b.w + 40, h: b.h + 60 }, 0, aspect()))
+                return;
+            const room = (b.w + 14) * k, iw = icon ? icon[0].length * u + fs * 0.4 : 0;
+            c.font = font(fs, 800);
+            if (n > 1)
+                text += ` ×${n}`;
+            if (more && (hot || (close && widthOf(c, `${text} · ${more}`) + iw + fs < b.w * k)))
+                text += ` · ${more}`;
+            else if (!hot && widthOf(c, text) > room - fs)
+                text = clip(c, text.split(' · ')[0], Math.max(room - fs, 5 * fs)); // a repo without its branch
+            const tw = widthOf(c, text), pic = icon && (hot || tw + iw + fs <= room) ? icon : null;
+            const w = Math.round(tw + (pic ? iw : 0) + fs), p = S(wc.x + b.x + b.w / 2, wc.y + b.y + up, k), x = Math.round(p.x - w / 2), y = Math.round(p.y - h);
+            const on = blink ?? n > 0;
+            if (on) {
+                c.shadowColor = color;
+                c.shadowBlur = (dark ? 14 : 8) * D;
+            }
+            rr(c, x, y, w, h, fs * 0.3, on ? color : dark ? '#262b47' : '#fff3da', hot ? '#ffffff' : on ? (dark ? '#ffffff' : '#3a2a1c') : dark ? '#7b83ad' : '#9a6f49', Math.max(1, Math.round(1.25 * D)));
+            c.shadowBlur = 0;
+            const ink = on ? '#14202e' : dark ? '#f1ead9' : '#3a2a1c';
+            let left = x + fs / 2;
+            if (pic) {
+                c.fillStyle = on ? ink : dark ? color : A.mixHex(color, '#3a2a1c', 0.45);
+                const top = Math.round(y + (h - pic.length * u) / 2);
+                pic.forEach((row, j) => { for (let i = 0; i < row.length; i++)
+                    if (row[i] === '1')
+                        c.fillRect(Math.round(left) + i * u, top + j * u, u, u); });
+                left += iw;
+            }
+            c.textAlign = 'left';
+            c.fillStyle = ink;
+            c.fillText(text, left, y + h / 2 + fs * 0.04);
+            c.textAlign = 'center';
+            if (n || hot)
+                plaques.push({ x, y, w, h });
+        };
+        for (const b of [...city.buildings, ...city.repoBlocks]) {
+            const w = workAt(K, b.id), repo = b.repo, hot = isHot(repo ? 'repo' : 'building', K.sid, b.id);
+            if (K.sleeping && !hot)
+                continue;
+            const st = b.id === 'citadel' && K.frameInfo.recycle ? 'recycle' : b.stations[0];
+            const text = repo ? b.label : words.places[b.id] || words.stations[st] || b.id;
+            const mark = NA.signs[b.stations[0]], own = CA.PLACES[b.id];
+            board(b, b.id === 'citadel' ? -20 : 5, text, repo ? '' : (names[b.id] || [''])[0], repo ? CA.PLACES.repo.icon : (mark || own).icon, w.color, w.n, reduced.matches ? null : NA.flicker(nowP - w.rang), hot);
+        }
+        // the market, the temple, the garden and the power plant do no work: their names on request, or close up
+        for (const a of city.amenities) {
+            const hot = isHot('amenity', K.sid, a.id);
+            if (hot || (close && !K.sleeping))
+                board(a, a.id === 'power' ? -4 : 5, (names[AMENITY_LEGEND[a.id] || a.id] || [a.id])[0], '', null, '#ffc247', 0, null, hot);
+        }
+    }
     /** The Datacenter's name plate over its island (with the live CPU when the sample is fresh). */
     function dcLabel(c, k, D) {
         const dc = world.dc;
@@ -2205,7 +2278,7 @@ export function createWorld(env) {
     // plaque that would cover it moves onto the sign's row, right of the sign
     function quarterSigns(c, K, s, k, D, plaques) {
         const ox = K.wc.x, oy = K.wc.y;
-        const pfs = Math.max(Math.round(9 * D), Math.round(k * 3));
+        const pfs = Math.round(Math.max(9.5 * D, Math.min(11 * k, 18 * D))), dark = nightOf(K) > 0.6;
         const signs = new Map();
         const at = now();
         const inV = (r) => C.inView(cam, { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h }, 0, aspect());
@@ -2215,7 +2288,7 @@ export function createWorld(env) {
             if (!inV(q))
                 continue;
             const run = runOf(K, q);
-            const qt = run ? runPlaque(run, q.label, at, T.runs) : q.label.toUpperCase();
+            const qt = run ? runPlaque(run, q.label, at, T.runs) : q.label;
             const qp = S(ox + q.x + 6, oy + q.y + C.QUARTER_HEAD / 2, k);
             if (run)
                 qp.y -= Math.max(0, pfs * 1.3 + 2 * D - (C.QUARTER_HEAD / 2 + 4) * k);
@@ -2229,8 +2302,11 @@ export function createWorld(env) {
             if (run)
                 runHits.push({ ...sign, kind: 'run', sid: K.sid, id: run.id });
             c.globalAlpha = run?.end != null ? 0.72 : 1;
-            rr(c, sign.x, sign.y, qw, sign.h, pfs * 0.3, 'rgba(8,11,24,0.85)', 'rgba(155,123,255,0.9)', D);
-            c.fillStyle = run ? colors[run.state] : '#e0d6ff';
+            if (run)
+                rr(c, sign.x, sign.y, qw, sign.h, pfs * 0.3, 'rgba(8,11,24,0.88)', 'rgba(155,123,255,0.9)', D);
+            else
+                rr(c, sign.x, sign.y, qw, sign.h, pfs * 0.3, dark ? '#262b47' : '#fff3da', dark ? '#7b83ad' : '#9a6f49', D);
+            c.fillStyle = run ? colors[run.state] : dark ? '#f1ead9' : '#3a2a1c';
             c.fillText(qt, qp.x + pfs / 2, qp.y, qw - pfs);
             c.globalAlpha = 1;
         }
@@ -2563,7 +2639,7 @@ export function createWorld(env) {
             const p = S(ox + a.x, oy + a.y - 31 - sit - (a.head ? 6 : 0), k);
             let topY = p.y;
             if (((pol.tag !== 'none' && !far) || urgent) && !(K.sleeping && !hot && k < 2.5)) {
-                const name = a.head ? headName(s, T.city.head) : names[ag.id] || ag.label || T.researcher;
+                const name = a.head ? headName(s, T.island.main) : names[ag.id] || ag.label || T.researcher;
                 c.font = font(fs, 700);
                 const nm = clip(c, name, pol.tag === 'full' || urgent ? Math.max(k * 46, fs * 7) : Math.max(fs * 3, pol.clipPx - fs * 0.8));
                 const nw = c.measureText(nm).width + fs * 0.8;
@@ -2572,7 +2648,7 @@ export function createWorld(env) {
                     topY += dy;
                     const kind = a.head ? foreignAgent(s) : null;
                     const col = kind ? kind.color : a.head ? CA.CPAL.cyan : groupColorOf(K, a) || a.coat;
-                    rr(c, p.x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, kind ? A.hexA(kind.color, 0.35) : a.head ? 'rgba(62,240,255,0.2)' : A.hexA(a.coat, 0.25), hot ? '#ffffff' : col, Math.max(1, k * 0.4));
+                    rr(c, p.x - nw / 2, topY - fs * 0.6, nw, fs * 1.2, fs * 0.3, 'rgba(10,16,34,0.82)', hot ? '#ffffff' : col, Math.max(1.25 * D, k * 0.4));
                     c.fillStyle = '#ffffff';
                     c.fillText(nm, p.x, topY);
                 }
@@ -2790,7 +2866,7 @@ export function createWorld(env) {
             g.drawImage(terrainOf(), 0, 0, terrain.cols * terrain.cell * sx, terrain.rows * terrain.cell * sx);
             for (const K of countries.values())
                 if (K.city && K.wc)
-                    g.drawImage(layerOf(K), K.wc.x * sx, K.wc.y * sx, K.city.w * sx, K.city.h * sx);
+                    g.drawImage(K.node ? layerOf(K) : villageOf(K), K.wc.x * sx, K.wc.y * sx, K.city.w * sx, K.city.h * sx);
             // the Datacenter and its fibres
             if (world.dc) {
                 g.lineWidth = Math.max(1, D * 0.8);
@@ -2907,7 +2983,7 @@ export function createWorld(env) {
             const repo = rp ? `<div class="sub">${esc(T.city.repo)}: ${esc(rp.name)}${rp.branch ? ' · ' + esc(rp.branch) : ''}</div>` : '';
             const following = mode === 'follow' && followKey === selected.id;
             time = fmtDur((ag.endedAt || now()) - ag.startedAt);
-            html = `<div class="row"><b>${esc(isHead ? headName(s, K.node ? T.island.main : `${T.city.head} · ${T.head}`) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
+            html = `<div class="row"><b>${esc(isHead ? headName(s, T.island.main) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
@@ -2928,7 +3004,7 @@ export function createWorld(env) {
             const [name, meaning] = selected.kind === 'repo' ? [`${T.city.repo}: ${b.label}`, T.city.repoNote] : T.city.legend[b.id] || [b.id, ''];
             const names = getNames(sid);
             const here = [...K.actors.values()].filter((a) => a.mode === 'live' && !a.path.length && ((a.dest && a.dest.district === b.id) || (b.id === 'citadel' && a.head && (a.destKey === 'citadel' || a.destKey === 'well')) || (b.id === 'gate' && a.head && a.reading)));
-            const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.head ? headName(s, T.city.head) : names[a.aid] || a.agent.label || T.researcher)}</span>`).join(' ');
+            const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.head ? headName(s, T.island.main) : names[a.aid] || a.agent.label || T.researcher)}</span>`).join(' ');
             const leg = selected.kind === 'building' ? buildCityLegend().find((e) => e.id === b.id) : null;
             const tools = leg && leg.tools.length ? `<div class="tools">${esc(T.guide.tools)}: ${leg.tools.slice(0, 8).map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
             html = `<div class="row"><b>${esc(name)}</b>${closeX()}</div><div class="sub">${esc(meaning)}</div>

@@ -2,7 +2,7 @@ import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
 import { agentCount, colors, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, BURST, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, BURST, FLASHES, TRAVEL } from './node.js';
 const palettes = [
     ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
     ['#181d28', '#55452c', '#c4994e'], ['#351e51', '#593978', '#b881d9'],
@@ -21,6 +21,8 @@ const icons = [
     ['000111000', '000101000', '000111000', '000010000', '011111110', '010000010', '111000111', '111000111'],
     ['011111110', '100000001', '101010101', '100000001', '011111110', '001100000', '001000000'],
 ];
+/** The picture and the colour of each kind of work, for the signs of a village too. */
+export const signs = Object.fromEntries(stations.map((id, i) => [id, { icon: icons[i], color: accents[i] }]));
 function fill(g, x, y, w, h, color) {
     g.fillStyle = color;
     g.fillRect(Math.round(x), Math.round(y), w, h);
@@ -407,12 +409,12 @@ function trace(g, paths, color) {
         g.stroke();
     }
 }
-/** When a blinking trace goes on (even places) and off again, in ms: uneven, like the light of a network port. */
-const FLICKER = [0, 130, 240, 400, 510, 640, 750, 950];
+/** Is a light that started to blink `age` ms ago on (true), off (false), or done with it (null)? */
+export const flicker = (age) => (age >= 0 && age < BURST ? FLASHES.some(([on, off]) => age >= on && age < off) : null);
 /** Something is sent: the whole trace flashes and goes dark, a few times in a second. Flashes come last, so
  * that a wire which many agents share stays bright while any of them sends. */
 function blink(g, signals, now) {
-    const sent = signals.map(s => ({ ...s, flash: FLICKER.filter(t => t <= now - s.at).length % 2 === 1 })).filter(s => now - s.at >= 0 && now - s.at < BURST);
+    const sent = signals.map(s => ({ ...s, flash: flicker(now - s.at) })).filter(s => s.flash !== null);
     for (const { pts, w } of sent.filter(s => !s.flash)) {
         line(g, pts, '#07101ce0', w + 5);
         line(g, pts, '#5a3a22', w - 1);
@@ -440,7 +442,7 @@ export const repaint = (b) => { layers.delete(b); };
  * waits or has just stopped keeps the trace of its last station. */
 function power(c, now, effective) {
     const a = c.agent, waiting = a.status === 'waiting', st = activeStation(a, effective(a));
-    const fail = !!a.result && !a.result.ok && now - a.result.at < 3000;
+    const fail = failed(a, now);
     const i = blocks.findIndex(b => b.id === (st || c.lane));
     return { st, fail, waiting, on: !!st || waiting, block: blocks[i], color: waiting ? CPAL.amber : fail ? CPAL.red : i < 0 ? '#7991aa' : accents[i] };
 }
@@ -578,7 +580,7 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
             continue;
         }
         const name = b.names[a.id] || a.label || a.id;
-        const color = asleep ? '#90a1b5' : a.status === 'waiting' ? CPAL.amber : a.result && !a.result.ok && now - a.result.at < 3000 ? CPAL.red : white;
+        const color = asleep ? '#90a1b5' : a.status === 'waiting' ? CPAL.amber : failed(a, now) ? CPAL.red : white;
         const p = centre(r);
         label(g, fit(g, name, r.w - 16, r.h - 18, r.w < 100 ? 15 : 22), p.x, p.y, r.w - 12, color);
     }

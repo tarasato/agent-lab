@@ -17,6 +17,8 @@ export function islandStyle(sid: string, policy: Policy, override?: Style): Styl
 export const LIMIT = 64, TRAVEL = 900;
 /** How long a trace blinks after something was sent along it. */
 export const BURST = 1060;
+/** When a blinking trace is lit, ms from its start: uneven, like the light of a network port. Its beeps keep the same time. */
+export const FLASHES: [on: number, off: number][] = [[0, 130], [240, 400], [510, 640], [750, 950]];
 /** A line that carries the calls of many agents rests in between, so that it stays lit most of the time. */
 export const REST = 2500;
 export const stations = ['microscope', 'computer', 'flask', 'centrifuge', 'antenna', 'tube', 'rocket', 'console', 'summon', 'talk'] as const;
@@ -177,6 +179,8 @@ export function newBoard(): NodeBoard {
   return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map() };
 }
 
+/** Its last call failed a moment ago: its trace is red. */
+export const failed = (a: Agent, now: number) => !!a.result && !a.result.ok && now - a.result.at < 3000;
 /** Changes when an agent calls a tool, moves to another station, fails, waits or stops. */
 const doing = (a: Agent) => [a.status, a.station, a.toolAt, a.result && !a.result.ok ? a.result.at : ''].join('/');
 

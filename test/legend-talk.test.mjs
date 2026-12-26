@@ -90,6 +90,8 @@ test('UI strings are English (Thai only in the guide table I18N.th)', async () =
   // the Thai guide: every legend entry and the privacy rules
   for (const e of buildCityLegend()) assert.ok(/[\u0E00-\u0E7F]/.test(I18N.th.city.legend[e.id][1]), `th ${e.id}`);
   assert.ok(I18N.th.city.privacy.items.length >= 4);
+  // the words on the signs of a village and the stations of a computer node
+  for (const k of ['stations', 'places']) assert.deepEqual(Object.keys(I18N.th.island[k]), Object.keys(I18N.en.island[k]), k);
   assert.equal(I18N.en.monitor.agents, 'Agents:');
   assert.equal(I18N.en.mail.read, 'New message');
   assert.equal(I18N.en.talk.task, 'New task');
