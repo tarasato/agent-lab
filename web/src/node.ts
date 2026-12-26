@@ -102,7 +102,7 @@ export interface Expansion { run: Run; box: Rect; title: Rect; feed: Point[]; bl
 
 const STEP_H = 118, BEND = 12;
 // An agent of a run gets a chip with room for its whole name (NAME_MAX letters at most), well below its step.
-const JOB_H = 36, JOB_ROW = 46, GUTTER = 16, DROP = 60;
+const JOB_H = 36, JOB_ROW = 54, GUTTER = 20, RAIL = 40, DROP = 60;
 /** Agents side by side under a step: one below the other up to eight, then a block about as wide as it is high. */
 const columns = (n: number) => Math.max(1, Math.round(Math.sqrt(n / 4)));
 /** A wire of upright and level legs, with its corners cut. */
@@ -124,7 +124,7 @@ export function expansions(runs: Run[], top: number, clear = false) {
   let width = 1000;
   for (const run of runs) {
     const even = Math.max(210, Math.floor(840 / run.phases.length));
-    const wide = run.phases.map(p => Math.max(even, columns(p.count) * 156 + 28));
+    const wide = run.phases.map(p => Math.max(even, columns(p.count) * 168 + 28));
     const w = wide.reduce((a, b) => a + b) + 32, mid = 64 + w / 2;
     width = Math.max(width, w + 96);
     const y = top + 16, bus = y + 84, head = bus + 42, foot = head + STEP_H, split = foot + DROP / 2;
@@ -141,12 +141,18 @@ export function expansions(runs: Run[], top: number, clear = false) {
     const blocks = run.phases.map((phase, i): PhaseBlock => {
       const cx = at[i], room = wide[i] - 28, n = phase.count;
       const cols = Math.min(n, Math.max(columns(n), Math.floor((room + GUTTER) / (170 + GUTTER))));
-      // One row hangs below its step. More rows get a wire down the left of each column, with a branch per agent.
-      const rows = n > cols, cell = Math.min(230 + GUTTER, (rows ? room : room + GUTTER) / cols);
+      // One row hangs below its step. With more rows a wire runs down between two columns and branches to
+      // the left and to the right. A column without a neighbour has its wire on the left, one that stands
+      // alone has it at the edge of the card.
+      const rows = n > cols;
+      const gaps: number[] = Array.from({ length: cols }, (_, c) => rows && cols === 1 ? RAIL / 2 : rows && (c % 2 || c === cols - 1) ? RAIL : c && GUTTER);
+      const before = (c: number) => gaps.slice(0, c + 1).reduce((a, b) => a + b, 0), w = Math.min(230, (room - before(cols)) / cols);
+      const left = (c: number) => cx - (before(cols) + cols * w) / 2 + before(c) + c * w;
       const chips = phase.agents.map((worker, j) => {
-        const r = { x: cx + (j % cols - cols / 2) * cell + (rows ? GUTTER : GUTTER / 2), y: foot + DROP + Math.floor(j / cols) * JOB_ROW, w: cell - GUTTER, h: JOB_H };
-        const p = centre(r), down = rows ? r.x - 10 : p.x;
-        const path = bent([{ x: cx, y: foot }, { x: cx, y: split }, { x: down, y: split }, ...(rows ? [{ x: down, y: p.y }, { x: r.x, y: p.y }] : [{ x: down, y: r.y }])], 6);
+        const c = j % cols, r = { x: left(c), y: foot + DROP + Math.floor(j / cols) * JOB_ROW, w, h: JOB_H };
+        const p = centre(r), down = rows ? left((c | 1) < cols ? c | 1 : c) - RAIL / 2 : p.x;
+        const path = bent([{ x: cx, y: foot }, { x: cx, y: split }, { x: down, y: split },
+          ...(rows ? [{ x: down, y: p.y }, { x: down < r.x ? r.x : r.x + w, y: p.y }] : [{ x: down, y: r.y }])], 6);
         return { worker, box: r, path, beat: -Infinity };
       });
       return { phase, box: { x: cx - room / 2, y: head, w: room, h: STEP_H }, chips, input: over(mid, cx, y + 46),

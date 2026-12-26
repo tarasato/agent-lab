@@ -369,8 +369,10 @@ export function drawExpansions(g, b, t, now, still, asleep) {
                 lines.push({ pts: c.path, color: signal, at: c.beat, w: 3 });
                 if (on)
                     fill(g, r.x, r.y, r.w, r.h, signal + '30');
-                fill(g, r.x + 3, r.y + 3, 5, r.h - 6, signal);
-                label(g, fit(g, (worker.state === 'failed' ? '× ' : '') + worker.label, r.w - 22, r.h - 4, 16), pos.x + 3, pos.y, r.w - 18, on ? white : signal);
+                // its light is on the side where the wire comes in
+                const side = c.path.at(-1).x > pos.x ? -1 : 1;
+                fill(g, side > 0 ? r.x + 3 : r.x + r.w - 8, r.y + 3, 5, r.h - 6, signal);
+                label(g, fit(g, (worker.state === 'failed' ? '× ' : '') + worker.label, r.w - 22, r.h - 4, 16), pos.x + side * 3, pos.y, r.w - 18, on ? white : signal);
                 if (on || worker.state === 'failed') {
                     g.strokeStyle = signal;
                     g.lineWidth = 2;
