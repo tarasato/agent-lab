@@ -1,6 +1,6 @@
 // Event -> lab animation mapping and tool-input summaries.
 // Pure ES module (no Node imports) so the hook script, server, browser (guide) and tests share it.
-import { short, redact } from './redact.mjs';
+import { short, redact, NAME_MAX } from './redact.mjs';
 import type { LabEvent, PromptSource, StatusLine, TalkKind, TokenRate } from './types.mjs';
 
 // Raw JSON from Claude Code (hook payloads, statusline stdin, tool inputs): read field by field,
@@ -207,7 +207,7 @@ export function summarize(tool: unknown, input: Json | null = {}): string {
     case 'WebFetch':
       return hostOf(i.url);
     case 'Agent': case 'Task':
-      return short(i.description || i.subagent_type || 'sub-agent', 40);
+      return short(i.description || i.subagent_type || 'sub-agent', NAME_MAX);
     case 'TodoWrite':
       return 'todo';
     case 'SendMessage': case 'SubagentHandback':
@@ -278,7 +278,7 @@ export function normalizeHook(p: Json | null | undefined, opts: { now?: number; 
     }
     for (const e of evs) {
       if (e.aid === 'main') continue;
-      if (!e.label && meta && meta.description) e.label = short(meta.description, 40);
+      if (!e.label && meta && meta.description) e.label = short(meta.description, NAME_MAX);
       if (!e.agentType && (p.agent_type || (meta && meta.agentType))) e.agentType = short(p.agent_type || meta!.agentType, 30);
       if (meta && meta.toolUseId && !e.parentToolUseId) e.parentToolUseId = short(meta.toolUseId, 80);
       // workflow sub-agents: script-authored phase name + run folder (never message text)
@@ -339,7 +339,7 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
       if (readMeta) {
         try { const m = readMeta(id, p); if (m) { label = m.description; agentType = agentType || m.agentType; phase = m.phase; batch = m.batch; } } catch { /* ignore */ }
       }
-      return [{ ...base, aid: id, type: 'agent_start', label: label ? short(label, 40) : undefined, agentType: agentType ? short(agentType, 30) : undefined, phase: phase ? short(phase, 24) : undefined, batch: batch ? short(batch, 24) : undefined }];
+      return [{ ...base, aid: id, type: 'agent_start', label: label ? short(label, NAME_MAX) : undefined, agentType: agentType ? short(agentType, 30) : undefined, phase: phase ? short(phase, 24) : undefined, batch: batch ? short(batch, 24) : undefined }];
     }
     case 'SubagentStop':
       return [{ ...base, aid: String(p.agent_id || 'agent'), type: 'agent_stop' }];
@@ -417,8 +417,8 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
   if (ev.tool) out.tool = short(ev.tool, 80);
   if (ev.station && STATIONS.includes(ev.station)) out.station = ev.station;
   if (ev.summary !== undefined) out.summary = short(ev.summary, 60);
-  if (ev.label) out.label = short(ev.label, 48);
-  if (ev.spawnLabel) out.spawnLabel = short(ev.spawnLabel, 48);
+  if (ev.label) out.label = short(ev.label, NAME_MAX);
+  if (ev.spawnLabel) out.spawnLabel = short(ev.spawnLabel, NAME_MAX);
   if (ev.spawnType) out.spawnType = short(ev.spawnType, 30);
   if (ev.parentToolUseId) out.parentToolUseId = short(ev.parentToolUseId, 80);
   if (typeof ev.talkTo === 'string') out.talkTo = short(ev.talkTo, 64);

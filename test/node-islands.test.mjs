@@ -15,6 +15,25 @@ const N = await import('../public/node.js');
 const art = await import('../public/node-art.js');
 const ts = 1_700_000_000_000;
 const event = (state, aid, type, extra = {}) => applyEvent(state, { sid: 's', ts, aid, type, ...extra });
+/** Bold letters, about as wide as they are in the browser. */
+function measureText(s) { return { width: String(s).length * parseFloat(this.font.split(' ')[1]) * 0.56 }; }
+/** Which of these lines flash right now, and which are dark for a moment. */
+function blinking(draw, lines) {
+  const key = pts => pts.map(p => p.x + ',' + p.y).join(' '), seen = { '#ffffff': new Set(), '#07101ce0': new Set() };
+  let ink = '', path = [], dash = false;
+  const g = new Proxy({}, {
+    set: (_, k, v) => { if (k === 'strokeStyle') ink = v; return true; },
+    get: (_, k) => (...a) => {
+      if (k === 'setLineDash') dash = a[0].length > 0;
+      else if (k === 'beginPath') path = [];
+      else if (k === 'moveTo' || k === 'lineTo') path.push({ x: a[0], y: a[1] });
+      else if (k === 'stroke') { assert.ok(!dash, 'never a dashed line'); seen[ink]?.add(key(path)); }
+      return g;
+    },
+  });
+  draw(g);
+  return Object.values(seen).map(set => Object.keys(lines).filter(n => set.has(key(lines[n]))).join());
+}
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 test('island choice is stable per session, overrides survive global policy', () => {
@@ -184,21 +203,23 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
       N.populate(b, state.sessions.s, ts + 100);
       assert.equal(b.expansions.length, workflows ? 2 : 0);
       const labels = [];
-      art.nodeLabels({ fillText(s, x, y, w) {
+      art.nodeLabels({ measureText, fillText(s, x, y, w) {
         const h = parseFloat(this.font.split(' ')[1]);
         labels.push({ x: x - w / 2, y: y - h / 2, w, h });
       } }, b, I18N.en.island, 'Main agent', 0.35, 1, () => false, ts, false);
       assert.equal(labels.length, N.blocks.length + n + 1);
       const obstacles = [...N.blocks, ...labels, ...[...b.chips.values()].filter(c => c.slot >= 0).map(c => c.box)];
-      for (const e of b.expansions) for (const { input } of e.blocks) {
-        for (let i = 1; i < input.length; i++) {
-          assert.ok(!obstacles.some(r => crosses(input[i - 1], input[i], r, 4)), 'workflow bus ' + n);
+      for (const e of b.expansions) for (const bus of [e.feed, ...e.blocks.map(p => p.input)]) {
+        for (let i = 1; i < bus.length; i++) {
+          assert.ok(!obstacles.some(r => crosses(bus[i - 1], bus[i], r, 4)), 'workflow bus ' + n);
         }
       }
       obstacles.push(...b.expansions.map(e => e.box));
       const wc = { x: 0, y: 0, w: b.width, h: b.height };
       for (const to of [{ x: -200, y: 100 }, { x: b.width + 200, y: 100 }, { x: 400, y: -200 }, { x: 400, y: b.height + 200 }]) {
-        const socket = N.socket(wc, to), lane = N.fibreLane(socket), from = N.centre(socket);
+        const feed = b.expansions[0]?.feed, straight = feed?.length === 2;
+        assert.equal(straight, workflows && !n);
+        const socket = N.socket(wc, to, straight), lane = N.fibreLane(socket), from = N.centre(socket);
         const chip = lane.at(-1);
         assert.deepEqual(lane[0], from);
         assert.ok(crosses(chip, chip, N.main) && !crosses(chip, chip, N.main, -0.01));
@@ -207,6 +228,7 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
           assert.ok((dx || dy) && (!dx || !dy || dx === dy));
           assert.ok(!crosses(a, p, N.main, -0.01));
           assert.ok(!obstacles.some(r => crosses(a, p, r, 12)), JSON.stringify({ n, workflows, a, p }));
+          if (straight) assert.ok(!intersects(a, p, ...feed), 'the fibre stays on its side of the feed');
         }
         const path = N.fibrePath(socket, { from, pts: [from, to], to });
         assert.deepEqual(path.at(0), chip);
@@ -219,6 +241,165 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
       }
     }
   }
+});
+
+test('a run board is a tree: one line down the middle of its name plate, a branch to every step, the feed clear of all', () => {
+  for (const chips of [0, 5]) {
+    const state = createState(), b = N.newBoard();
+    event(state, 'main', 'prompt');
+    for (let i = 0; i < chips; i++) event(state, 'a' + i, 'agent_start');
+    for (let n = 1; n <= 9; n++) for (let i = 0; i < n + 6; i++) event(state, n + '/' + i, 'agent_start', { ts: ts + n, batch: 'w' + n, phase: 'P' + (i % n) });
+    N.populate(b, state.sessions.s, ts + 100);
+    assert.deepEqual(b.expansions.map(e => e.blocks.length), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const inside = (r, o) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
+    const legs = pts => pts.slice(1).map((p, i) => [pts[i], p]);
+    b.expansions.forEach((e, k) => {
+      const mid = N.centre(e.title).x, cards = e.blocks.map(p => p.box);
+      assert.deepEqual(e.feed[0], { x: 500, y: N.main.y + N.main.h });
+      assert.equal(e.feed.length === 2, !k && !chips, 'straight down when nothing is in between');
+      const plug = e.feed.at(-1);
+      assert.ok(crosses(plug, plug, e.box) && !cards.some(r => crosses(plug, plug, r)));
+      for (const [p, q] of legs(e.feed)) assert.ok(!b.expansions.some(o => (o !== e && crosses(p, q, o.box)) || o.blocks.some(c => crosses(p, q, c.box))));
+      e.blocks.forEach((p, i) => {
+        const top = { x: N.centre(p.box).x, y: p.box.y };
+        assert.ok(inside(p.box, e.box) && p.box.y > e.title.y + e.title.h + 60, 'well below the name plate');
+        assert.deepEqual([p.input[0].x, p.input.at(-1)], [Math.abs(top.x - mid) < 24 ? top.x : mid, top]);
+        for (const [a, z] of legs(p.input)) assert.ok(!cards.some((r, j) => crosses(a, z, r, j === i ? -1 : 0)));
+        assert.deepEqual(p.next && [p.next[0], p.next.at(-1)], cards[i + 1] ? [top, { x: N.centre(cards[i + 1]).x, y: top.y }] : null);
+        for (const c of p.chips) for (const [a, z] of legs(c.path)) {
+          assert.ok(!cards.some(r => crosses(a, z, r, -1)), 'below the cards');
+          assert.ok(!e.blocks.some(o => o.chips.some(x => crosses(a, z, x.box, -1))), 'around the other agents');
+        }
+      });
+    });
+  }
+});
+
+test('the state of a step is a mark, a word and a colour; only a step at work has a moving light', () => {
+  const state = createState(), b = N.newBoard(), t = I18N.en.runs;
+  event(state, 'main', 'prompt');
+  ['Build', 'Read', 'Mend', 'Ship'].forEach(phase => event(state, 'main', 'workflow', { batch: 'w', phase, runState: 'running' }));
+  event(state, 'a', 'agent_start', { batch: 'w', phase: 'Build' });
+  event(state, 'a', 'agent_stop', { ts: ts + 1000 });
+  event(state, 'b', 'agent_start', { ts: ts + 1000, batch: 'w', phase: 'Read' });
+  event(state, 'c', 'agent_start', { ts: ts + 1000, batch: 'w', phase: 'Mend' });
+  event(state, 'c', 'wait', { ts: ts + 1000 });
+  N.populate(b, state.sessions.s, ts + 2000);
+  const paint = now => {
+    const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); } });
+    art.drawExpansions(ctx, b, t, now, false, false);
+    return calls;
+  };
+  const words = paint(ts + 9000).filter(([k]) => k === 'fillText').map(([, s]) => s);
+  for (const s of ['01  done', '02  running', '03  waiting', '04  queued']) assert.ok(words.includes(s), s);
+  assert.notDeepEqual(paint(ts + 9000), paint(ts + 9300));
+  event(state, 'b', 'agent_stop', { ts: ts + 9000 });
+  event(state, 'c', 'agent_stop', { ts: ts + 9000 });
+  N.populate(b, state.sessions.s, ts + 9000);
+  assert.notDeepEqual(paint(ts + 9010), paint(ts + 9200), 'the end of a step is sent on');
+  assert.deepEqual(paint(ts + 19000), paint(ts + 19200), 'between two steps nothing moves');
+});
+
+test('the agents of a step stand well below its card, each with room for its whole name', () => {
+  const name = 'review:the longest name that a run can give to it';
+  const plain = s => s.replaceAll(' ', '');
+  for (const [steps, crew] of [[1, 1], [1, 5], [1, 64], [2, 3], [3, 9], [9, 2]]) {
+    const state = createState(), b = N.newBoard(), msg = steps + ' steps of ' + crew;
+    for (let i = 0; i < steps * crew; i++) event(state, 'a' + i, 'agent_start', { ts: ts + i, batch: 'w', phase: 'P' + (i % steps), label: name.slice(0, 48) });
+    N.populate(b, state.sessions.s, ts + 1000);
+    const words = [], g = new Proxy({ measureText, fillText(s, x, y) { words.push({ s: String(s), x, y, size: parseFloat(this.font.split(' ')[1]) }); } }, { get: (o, k) => k in o ? o[k] : () => {} });
+    art.drawExpansions(g, b, I18N.en.runs, ts + 9000, true, false);
+    for (const p of b.expansions[0].blocks) for (const { box: r } of p.chips) {
+      assert.ok(r.y - (p.box.y + p.box.h) >= 60, msg);
+      assert.ok(r.w >= 130 && r.x >= p.box.x && r.x + r.w <= p.box.x + p.box.w + 0.01, `${msg}: ${r.w} wide, below its own step`);
+      const lines = words.filter(t => t.x > r.x && t.x < r.x + r.w && t.y > r.y && t.y < r.y + r.h);
+      assert.equal(plain(lines.map(t => t.s).join('')), plain(name.slice(0, 48)), msg);
+      for (const t of lines) assert.ok(t.size >= 6 && t.s.length * t.size * 0.56 <= r.w - 20, `${msg}: "${t.s}" is not squeezed`);
+    }
+  }
+});
+
+test('a sub-agent chip shows its whole name at every zoom, on a full rack too', () => {
+  const state = createState(), b = N.newBoard(), name = 'check the second table';
+  event(state, 'main', 'prompt');
+  for (let i = 0; i < 52; i++) event(state, 'a' + i, 'agent_start', { ts: ts + i, label: name });
+  N.populate(b, state.sessions.s, ts + 100);
+  for (const scale of [2, 0.2]) {
+    const list = [];
+    art.nodeLabels({ measureText, fillText(s) { list.push(s); } }, b, I18N.en.island, 'Main agent', scale, 1, () => false, ts, false);
+    assert.equal(list.slice(N.blocks.length + 1).join(' '), Array(52).fill(name).join(' '));
+  }
+});
+
+test('a trace is lit from end to end and steady; all of it blinks after a call or a new state, never on a fresh page or with reduced motion', () => {
+  const state = createState(), b = N.newBoard();
+  const paint = now => {
+    const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); return ctx; } });
+    art.drawNode(ctx, b, now, a => a.station, false, false);
+    return calls;
+  };
+  const steady = now => assert.deepEqual(paint(now), paint(now + 200));
+  const blinks = (now, station, msg) => {
+    N.populate(b, state.sessions.s, now);
+    const lines = { it: N.toStation(N.main, N.blocks[N.stations.indexOf(station)]) };
+    const look = (dt, still = false) => blinking(g => art.drawNode(g, b, now + dt, a => a.station, still, false), lines);
+    const on = ['it', ''], off = ['', 'it'];
+    assert.deepEqual([10, 200, 300, 450, 600, 700, 800, 1000].map(dt => look(dt)), [on, off, on, off, on, off, on, off], msg);
+    assert.deepEqual([look(10, true), look(N.BURST)], [['', ''], ['', '']], 'reduced motion, and when it is over');
+  };
+  event(state, 'main', 'tool_start', { tool: 'Bash', station: 'flask' });
+  N.populate(b, state.sessions.s, ts + 500);
+  steady(ts + 510);
+  const path = N.toStation(N.main, N.blocks[N.stations.indexOf('flask')]);
+  assert.ok(paint(ts + 510).some(([k, x, y]) => k === 'lineTo' && x === path.at(-1).x && y === path.at(-1).y), 'all the way to the station');
+  N.populate(b, state.sessions.s, ts + 3000);
+  steady(ts + 3010);
+  event(state, 'main', 'tool_start', { ts: ts + 5000, tool: 'Bash', station: 'flask' });
+  blinks(ts + 5000, 'flask', 'the same tool again');
+  steady(ts + 5001 + N.BURST);
+  event(state, 'main', 'tool_start', { ts: ts + 8000, tool: 'Edit', station: 'computer' });
+  blinks(ts + 8000, 'computer', 'another station');
+  steady(ts + 8001 + N.BURST);
+  event(state, 'main', 'wait', { ts: ts + 11000 });
+  blinks(ts + 11000, 'computer', 'asks for approval, on the trace it was on');
+});
+
+test('a call blinks all the way from the controller to the agent of a run; the lines that agents share rest in between', () => {
+  const state = createState(), b = N.newBoard();
+  const at = (t, id, type, more) => { event(state, id, type, { ts: ts + t, ...more }); N.populate(b, state.sessions.s, ts + t); };
+  const look = (t, still = false) => {
+    const [e] = b.expansions;
+    return blinking(g => art.drawExpansions(g, b, I18N.en.runs, ts + t, still, false),
+      { feed: e.feed, step: e.blocks[0].input, a: b.jobs.get('a').path, b: b.jobs.get('b').path });
+  };
+  const none = ['', ''];
+  event(state, 'main', 'prompt');
+  for (const phase of ['Read', 'Mend']) event(state, 'main', 'workflow', { batch: 'w', phase, runState: 'running' });
+  event(state, 'a', 'agent_start', { batch: 'w', phase: 'Read' });
+  at(100, 'b', 'agent_start', { batch: 'w', phase: 'Read' });
+  assert.deepEqual(look(110), none, 'a page that just opened');
+  at(5000, 'a', 'tool_start', { tool: 'Bash', station: 'flask' });
+  assert.deepEqual([look(5010), look(5200)], [['feed,step,a', ''], ['', 'feed,step,a']], 'a call');
+  assert.deepEqual([look(5010, true), look(5000 + N.BURST)], [none, none], 'reduced motion, and when it is over');
+  at(6500, 'b', 'tool_start', { tool: 'Bash', station: 'flask' });
+  assert.deepEqual(look(6510), ['b', ''], 'another call so soon: only the wire of that agent');
+  at(5000 + N.REST, 'b', 'tool_start', { tool: 'Bash', station: 'flask' });
+  assert.deepEqual(look(5010 + N.REST), ['feed,step,b', ''], 'then the shared lines blink again');
+  at(12000, 'a', 'agent_stop');
+  assert.deepEqual(look(12010), ['feed,step,a', ''], 'one of two is done');
+  at(13500, 'b', 'agent_stop');
+  assert.deepEqual(look(13510), ['feed,step,b', ''], 'the step is done: such news does not wait');
+});
+
+test('an agent that went quiet keeps its trace while its call is open, or for ten minutes', () => {
+  const a = { status: 'working', station: 'flask', toolAt: 100, result: { ok: true, at: 50 }, lastAt: 100 };
+  const later = 100 + 3_600_000;
+  assert.equal(N.litStation(a, 'coffee', later), 'flask', 'a call that takes an hour');
+  a.result.at = 200;
+  assert.equal(N.litStation(a, 'coffee', later), null);
+  assert.equal(N.litStation(a, 'coffee', 100 + 599_000), 'flask', 'thinks for a while');
+  assert.equal(N.litStation(a, 'computer', later), 'computer', 'what the map shows comes first');
+  assert.equal(N.litStation({ ...a, status: 'idle' }, 'coffee', 200), null);
 });
 
 test('idle boards and fibres are still, reduced motion uses fixed directional arrows', () => {

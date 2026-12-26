@@ -2,7 +2,7 @@ import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
 import { agentCount, colors, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, litStation, BURST, TRAVEL } from './node.js';
 const palettes = [
     ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
     ['#181d28', '#55452c', '#c4994e'], ['#351e51', '#593978', '#b881d9'],
@@ -39,16 +39,17 @@ function line(g, pts, color, w) {
         g.lineTo(pts[i].x, pts[i].y);
     g.stroke();
 }
+/** Copper without power. It keeps its shine low, so that a lit trace (see trace()) stands out. */
 function copper(g, pts, lanes = false) {
     if (lanes)
         for (const d of [-8, 8]) {
             const p = pts.map(a => ({ x: a.x, y: a.y + d }));
             line(g, p, '#281c19', 5);
-            line(g, p, '#dc8546', 2);
+            line(g, p, '#b06a38', 2);
         }
     line(g, pts, '#301e18', 7);
-    line(g, pts, '#bc7239', 4);
-    line(g, pts, gold, 2);
+    line(g, pts, '#96592c', 4);
+    line(g, pts, '#d39a58', 2);
 }
 function via(g, x, y, c) {
     bevel(g, x - 5, y - 5, 10, 10, c, 3);
@@ -205,31 +206,132 @@ export function buildNodeStatic(city, board) {
         bevel(g, x, y, w, h, edge, 11);
         bevel(g, x + 4, y + 4, w - 8, h - 8, '#102237', 9);
         bevel(g, x + 8, y + 7, w - 16, 39, '#203854', 6);
+        // The plug sits where the feed comes in: at the left end of the name plate, or on top of it.
+        const [from, to] = e.feed.slice(-2), above = from.x === to.x;
+        copper(g, e.feed);
+        for (let j = -2; j <= 2; j++)
+            if (above)
+                fill(g, to.x - 1 + 5 * j, y - 9, 3, 16, gold);
+            else
+                fill(g, x - 8, to.y - 1 + 5 * j, 16, 3, gold);
         for (const i of [x + 24, x + w - 24])
             via(g, i, y + 26, gold);
-        for (const p of e.blocks) {
+        for (const p of e.blocks)
             copper(g, p.input);
+        bevel(g, x + w / 2 - 17, y + 41, 34, 11, ink, 3);
+        bevel(g, x + w / 2 - 15, y + 43, 30, 7, gold, 3);
+        for (const p of e.blocks) {
             for (const c of p.chips) {
                 line(g, c.path, '#60879d', 2);
                 const r = c.box;
                 bevel(g, r.x - 2, r.y - 1, r.w + 4, r.h + 4, '#658097', 4);
                 bevel(g, r.x, r.y, r.w, r.h, ink, 4);
-                for (let j = 5; j < r.w; j += 10)
+                for (let j = 6; j < r.w - 4; j += 10)
                     for (const d of [-4, r.h])
                         fill(g, r.x + j, r.y + d, 4, 4, gold);
             }
         }
-        for (let j = 0; j < 5; j++)
-            fill(g, x - 8, y + 48 + 5 * j, 16, 3, gold);
     }
     return cv;
 }
+const face = (g, size) => { g.font = 'bold ' + size + 'px "Leelawadee UI", "Segoe UI", sans-serif'; };
+const fits = new Map();
+/** A whole name in a box of w × h: the largest type (`max` at most) and the lines that it takes. */
+function fit(g, name, w, h, max) {
+    const key = [name, w, h, max].join('|'), known = fits.get(key);
+    if (known)
+        return known;
+    face(g, 20);
+    const wide = (s) => (g.measureText(s)?.width || 0) / 20;
+    let size = max, lines = [name];
+    for (; size > 6; size -= 0.5) {
+        lines = [''];
+        // Break between words, and inside of one that is longer than a line.
+        for (const word of name.match(/[^\s/:,_-]*[\s/:,_-]*/g))
+            for (const part of wide(word.trimEnd()) * size > w ? word : [word]) {
+                if (lines.at(-1) && wide((lines.at(-1) + part).trimEnd()) * size > w)
+                    lines.push('');
+                lines[lines.length - 1] += part;
+            }
+        if (lines.length * size * 1.15 <= h)
+            break;
+    }
+    if (fits.size > 5000)
+        fits.clear();
+    const best = { size, lines: lines.map(s => s.trim()) };
+    fits.set(key, best);
+    return best;
+}
+function label(g, { size, lines }, x, y, max, color) {
+    face(g, size);
+    g.fillStyle = color;
+    lines.forEach((s, i) => g.fillText(s, x, y + (i - (lines.length - 1) / 2) * size * 1.15, max));
+}
+/** What a step is up to, for the eye that skims: a mark and a word say the same as the colour. */
+const marks = {
+    running: ['1100000', '1111000', '1111110', '1111111', '1111110', '1111000', '1100000'],
+    done: ['000000011', '000000111', '110001110', '111011100', '011111000', '001110000', '000100000'],
+    coming: ['1111111', '0100010', '0011100', '0001000', '0010100', '0111110', '1111111'],
+    waiting: ['0011100', '0011100', '0011100', '0011100', '0000000', '0011100', '0011100'],
+    failed: ['1100011', '1110111', '0111110', '0011100', '0111110', '1110111', '1100011'],
+    stopped: ['1111111', '1111111', '1111111', '1111111', '1111111', '1111111', '1111111'],
+};
+const backs = { running: '#08304a', done: '#0b2b20', coming: '#0d1a2b', waiting: '#38290a', failed: '#3a121d', stopped: '#1e1a34' };
+const busy = ['coming', 'done', 'stopped', 'failed', 'waiting', 'running'];
+const atWork = (p) => p.phase.state === 'running' || p.phase.state === 'waiting';
 /** Live layer for a run. Wires, sockets and solder mask stay on the cached board. */
-export function drawExpansions(g, b, t, now, still, asleep, zoom) {
-    const text = (s, x, y, max, size, color) => {
-        g.font = 'bold ' + size + 'px "Leelawadee UI", "Segoe UI", sans-serif';
+export function drawExpansions(g, b, t, now, still, asleep) {
+    const text = (s, x, y, max, size, color) => label(g, { size, lines: [s] }, x, y, max, color);
+    /** Whole runs of dots that overlap a little, so that no seams show at any zoom. */
+    const mark = (rows, x, y, dot, color) => {
         g.fillStyle = color;
-        g.fillText(s, x, y, max);
+        rows.forEach((row, j) => { for (const m of row.matchAll(/1+/g))
+            g.fillRect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
+    };
+    /** One card per step: a strip in the colour of its state, then its name, crew and how far it is. */
+    const card = (p, i, active) => {
+        const a = p.phase, { x, y, w, h } = p.box, cx = x + w / 2, color = colors[a.state];
+        const live = active && atWork(p), coming = a.state === 'coming';
+        bevel(g, x, y, w, h, backs[a.state], 5);
+        if (live) {
+            g.strokeStyle = color + '45';
+            g.lineWidth = 12;
+            g.strokeRect(x, y, w, h);
+        }
+        g.strokeStyle = coming ? color + '90' : color;
+        g.lineWidth = live ? 4 : 2;
+        if (coming)
+            g.setLineDash([9, 7]);
+        g.strokeRect(x, y, w, h);
+        g.setLineDash([]);
+        fill(g, x, y, w, 32, coming ? '#22344b' : color);
+        // a light runs over the strip of a step at work
+        if (live && !still) {
+            const u = x - 40 + ((now / 1700 + i * 0.3) % 1) * (w + 40), from = Math.max(x, u), to = Math.min(x + w, u + 40);
+            if (to > from)
+                fill(g, from, y, to - from, 32, '#ffffff66');
+        }
+        const rows = marks[a.state], tone = coming ? '#b9c9e0' : '#04121f', word = String(i + 1).padStart(2, '0') + '  ' + t[a.state];
+        face(g, 21);
+        const left = rows[0].length * 3 + 9, wide = Math.min(w - 20 - left, g.measureText(word)?.width || 0), x0 = cx - (left + wide) / 2;
+        mark(rows, x0, y + 6, 3, tone);
+        text(word, x0 + left + wide / 2, y + 17, w - 20 - left, 21, tone);
+        label(g, fit(g, a.name || t.other, w - 16, 27, 23), cx, y + 51, w - 16, coming ? '#a9b9d2' : white);
+        if (!a.count)
+            return;
+        text(agentCount(a.count, t) + ' · ' + elapsed(a, now), cx, y + 74, w - 12, 17, '#c4d6ea');
+        // done and failed in full, the rest of the agents seen so far as an open track
+        const bar = x + 14, len = w - 28, part = (n) => Math.round(len * n / Math.max(1, a.count));
+        fill(g, bar, y + 88, len, 7, live ? color + '3c' : '#ffffff1c');
+        fill(g, bar, y + 88, part(a.done), 7, colors.done);
+        if (a.failed)
+            fill(g, bar + part(a.done), y + 88, part(a.failed), 7, colors.failed);
+        const counts = [['done', a.done], ['running', a.working], ['waiting', a.waiting], ['failed', a.failed]].filter(([, n]) => n);
+        counts.forEach(([k, n], j) => {
+            const px = cx + (j - (counts.length - 1) / 2) * 45;
+            mark(marks[k], px - 19, y + 100, 2, colors[k]);
+            text(String(n), px + 10, y + 107.5, 24, 17, colors[k]);
+        });
     };
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -240,46 +342,83 @@ export function drawExpansions(g, b, t, now, still, asleep, zoom) {
             fill(g, e.box.x, e.box.y, e.box.w, e.box.h, '#050d1e55');
             g.globalAlpha = 0.76;
         }
-        const active = !asleep && r.end === null;
-        const flow = (now / 2600) % 1;
-        for (const p of e.blocks) {
-            if (active && p.phase.working)
-                pulse(g, p.input, colors.working, flow, still);
+        const active = !asleep && r.end === null, shows = active && !still;
+        // Copper shines on its own: without power it goes dim here, so a lit branch stands out.
+        for (const p of e.blocks)
+            if (p.phase.state === 'coming')
+                line(g, p.input, '#0a1728b8', 8);
+        if (active)
+            trace(g, [e.feed], colors[r.state]);
+        // The branch that is busiest comes last: it owns the stem they share.
+        const tree = e.blocks.filter(p => p.phase.state !== 'coming').sort((p, q) => busy.indexOf(p.phase.state) - busy.indexOf(q.phase.state));
+        for (const p of tree) {
+            if (active && atWork(p))
+                trace(g, [p.input], colors[p.phase.state]);
+            else
+                line(g, p.input, colors[p.phase.state], 5);
         }
+        // A call blinks all the way from the controller to the agent, and so does news of the step or the run.
+        const lines = [{ pts: e.feed, color: colors[r.state], at: Math.max(e.beat, e.sent), w: 5 },
+            ...tree.map(p => ({ pts: p.input, color: colors[p.phase.state], at: Math.max(p.beat, p.sent), w: 5 }))];
         text([runTitle(r, t), t[r.state], elapsed(r, now), agentCount(r.count, t), progress(r, t)].join('   ·   '), mid.x, mid.y, e.title.w - 58, 23, colors[r.state]);
         for (const [i, p] of e.blocks.entries()) {
-            const a = p.phase, { x, y, w, h } = p.box, cx = x + w / 2, color = colors[a.state];
-            if (a.state !== 'coming')
-                bevel(g, x, y, w, h, '#061423', 5);
-            g.strokeStyle = color;
-            g.lineWidth = 2;
-            g.strokeRect(x, y, w, h);
-            text(String(i + 1).padStart(2, '0') + '   ' + (a.name || t.other), cx, y + 16, w - 16, 22, color);
-            text(a.state === 'coming' ? t.coming : agentCount(a.count, t) + ' · ' + elapsed(a, now), cx, y + 39, w - 12, 17, white);
-            if (a.state !== 'coming')
-                text(progress(a, t), cx, y + 60, w - 10, 16, a.failed ? colors.failed : color);
-            for (const [j, c] of p.chips.entries()) {
-                const worker = c.worker, pos = centre(c.box), signal = colors[worker.state];
-                if (active && worker.state === 'working') {
-                    line(g, c.path, '#53edff80', 2);
-                    if (!still)
-                        light(g, along(c.path, (flow + j * 0.17) % 1), signal, 3);
-                }
-                fill(g, c.box.x + 3, c.box.y + 2, 5, 22, signal);
-                const label = zoom < 0.7 ? String(j + 1) : worker.label.length > 6 ? worker.label.slice(0, 5) + '…' : worker.label;
-                text(worker.state === 'failed' ? '× ' + label : label, pos.x + 3, pos.y, 40, 16, signal);
-                if (worker.state === 'failed') {
+            for (const c of p.chips) {
+                const { worker, box: r } = c, pos = centre(r), signal = colors[worker.state], on = active && worker.end === null;
+                if (on)
+                    line(g, c.path, signal, 3);
+                lines.push({ pts: c.path, color: signal, at: c.beat, w: 3 });
+                if (on)
+                    fill(g, r.x, r.y, r.w, r.h, signal + '30');
+                fill(g, r.x + 3, r.y + 3, 5, r.h - 6, signal);
+                label(g, fit(g, (worker.state === 'failed' ? '× ' : '') + worker.label, r.w - 22, r.h - 4, 16), pos.x + 3, pos.y, r.w - 18, on ? white : signal);
+                if (on || worker.state === 'failed') {
                     g.strokeStyle = signal;
-                    g.strokeRect(c.box.x, c.box.y, 54, 26);
-                }
-                const next = e.blocks[i + 1];
-                if (!still && !asleep && next && worker.end !== null && now >= worker.end && now - worker.end < 1800) {
-                    const path = [...c.path].reverse().concat([{ x: x - 11, y: y - 13 }, ...next.input.slice(-2)]);
-                    light(g, along(path, (now - worker.end) / 1800), signal, 5);
+                    g.lineWidth = 2;
+                    g.strokeRect(r.x, r.y, r.w, r.h);
                 }
             }
         }
+        if (shows) {
+            blink(g, lines, now);
+            // the result of a finished agent goes up into its step and on to the next one
+            for (const p of e.blocks)
+                for (const { worker, path } of p.chips) {
+                    const age = worker.end === null ? Infinity : now - worker.end;
+                    if (p.next && age >= 0 && age < 1800) {
+                        light(g, age < 600 ? along([...path].reverse(), age / 600) : along(p.next, (age - 600) / 1200), colors[worker.state], 5);
+                    }
+                }
+        }
+        e.blocks.forEach((p, i) => card(p, i, active));
         g.restore();
+    }
+}
+/** Powered traces of one colour: an even light from end to end, until something is sent (see blink()).
+ * They are one path, so that the glow does not add up where they share a bus. */
+function trace(g, paths, color) {
+    g.beginPath();
+    for (const pts of paths)
+        pts.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y));
+    for (const [w, c] of [[13, color + '2c'], [8, color + '66'], [4, color], [1.5, '#ffffff88']]) {
+        g.lineWidth = w;
+        g.strokeStyle = c;
+        g.stroke();
+    }
+}
+/** When a blinking trace goes on (even places) and off again, in ms: uneven, like the light of a network port. */
+const FLICKER = [0, 130, 240, 400, 510, 640, 750, 950];
+/** Something is sent: the whole trace flashes and goes dark, a few times in a second. Flashes come last, so
+ * that a wire which many agents share stays bright while any of them sends. */
+function blink(g, signals, now) {
+    const sent = signals.map(s => ({ ...s, flash: FLICKER.filter(t => t <= now - s.at).length % 2 === 1 })).filter(s => now - s.at >= 0 && now - s.at < BURST);
+    for (const { pts, w } of sent.filter(s => !s.flash)) {
+        line(g, pts, '#07101ce0', w + 5);
+        line(g, pts, '#5a3a22', w - 1);
+    }
+    for (const { pts, color, w } of sent.filter(s => s.flash)) {
+        line(g, pts, color + '50', w * 2 + 8);
+        line(g, pts, color, w + 3);
+        line(g, pts, '#ffffff', w - 0.5);
     }
 }
 export function light(g, p, color, r = 5) {
@@ -294,13 +433,20 @@ export function pulse(g, pts, color, u, still) {
         light(g, along(pts, u), color);
 }
 const layers = new WeakMap();
-/** On a busy rack, reuse one transparent overlay for steady traces. The moving
- * dots go on last so a later stroke on a shared bus cannot cover them. */
+/** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
+ * waits or has just stopped keeps the trace of its last station. */
+function power(c, now, effective) {
+    const a = c.agent, waiting = a.status === 'waiting', st = litStation(a, effective(a), now);
+    const fail = !!a.result && !a.result.ok && now - a.result.at < 3000;
+    const i = blocks.findIndex(b => b.id === (st || c.lane));
+    return { st, fail, waiting, on: !!st || waiting, block: blocks[i], color: waiting ? CPAL.amber : fail ? CPAL.red : i < 0 ? '#7991aa' : accents[i] };
+}
+/** On a busy rack, reuse one transparent overlay for steady traces. What is being sent goes
+ * on last so a later stroke on a shared bus cannot cover it. */
 export function drawNode(ctx, b, now, effective, still, asleep) {
     if (asleep && b.next === Infinity)
         return;
-    let cache;
-    let g = ctx;
+    let g = ctx, cache;
     if (b.chips.size > 21) {
         let key = b.signature;
         for (const c of b.chips.values()) {
@@ -309,74 +455,72 @@ export function drawNode(ctx, b, now, effective, still, asleep) {
                 key = '';
                 break;
             }
-            const a = c.agent;
-            key += '|' + c.slot + ':' + (activeStation(a, effective(a)) || '-') + (a.result && !a.result.ok && now - a.result.at < 3000 ? '!' : '');
+            const { st, fail } = power(c, now, effective);
+            key += '|' + c.slot + ':' + (st || '-') + (fail ? '!' : '');
         }
         if (key) {
-            cache = layers.get(b);
-            if (!cache || cache.cv.height !== b.height) {
+            let layer = layers.get(b);
+            if (!layer || layer.cv.height !== b.height) {
                 const { w, h } = staticSize(1000, b.height);
                 const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-                cache = { cv, key: '', signals: [] };
-                layers.set(b, cache);
+                layer = { cv, key: '' };
+                layers.set(b, layer);
             }
-            if (cache.key === key) {
-                ctx.drawImage(cache.cv, 0, 0);
+            if (layer.key === key) {
+                ctx.drawImage(layer.cv, 0, 0);
                 if (!still)
-                    drawSignals(ctx, cache.signals, now);
+                    drawSent(ctx, b, now, effective);
                 return;
             }
-            cache.key = key;
-            cache.signals = [];
-            g = cache.cv.getContext('2d');
-            g.clearRect(0, 0, cache.cv.width, cache.cv.height);
+            layer.key = key;
+            cache = layer.cv;
+            g = cache.getContext('2d');
+            g.clearRect(0, 0, cache.width, cache.height);
         }
     }
     else
         layers.delete(b);
-    const signals = cache?.signals || [];
-    const lit = new Map();
-    for (const chip of b.chips.values()) {
-        const { agent: a, box: r, slot, born, end } = chip;
-        if (asleep && !end)
-            continue;
-        const st = activeStation(a, effective(a));
-        const fail = a.result && !a.result.ok && now - a.result.at < 3000;
-        const waiting = a.status === 'waiting';
-        const i = blocks.findIndex(b => b.id === st);
-        let color = waiting ? CPAL.amber : fail ? CPAL.red : i < 0 ? '#7991aa' : accents[i];
-        const trip = end ? (now - end) / TRAVEL : (now - born) / TRAVEL;
-        if (slot >= 0 && trip < 1 && (end || (!still && st))) {
-            const parent = b.chips.get(chip.parent)?.box || main;
+    const lit = new Map(), powered = new Map();
+    const shown = [...b.chips.values()].filter(c => !asleep || c.end).map(chip => {
+        const p = power(chip, now, effective), trip = (now - (chip.end || chip.born)) / TRAVEL;
+        const travels = chip.slot >= 0 && trip < 1 && (!!chip.end || (!still && p.on));
+        if (p.block && p.on && !travels && !chip.end) {
+            if (lit.get(p.block.id) !== CPAL.red)
+                lit.set(p.block.id, p.color);
+            powered.set(p.color, [...powered.get(p.color) || [], toStation(chip.box, p.block)]);
+        }
+        return { chip, ...p, trip, travels };
+    });
+    // An agent that waits for an answer breathes.
+    const breath = still ? 1 : 0.65 + 0.35 * Math.sin(now * Math.PI / 850);
+    for (const [color, paths] of powered) {
+        g.globalAlpha = color === CPAL.amber ? breath : 1;
+        trace(g, paths, color);
+    }
+    for (const { chip, fail, waiting, on, color: tint, trip, travels } of shown) {
+        const { box: r, slot, end } = chip;
+        let color = on || fail ? tint : '#7991aa';
+        g.globalAlpha = waiting ? breath : 1;
+        if (travels) {
             color = fail ? CPAL.red : mint;
             if (!still)
-                pulse(g, between(parent, r), color, end ? 1 - trip : trip, false);
+                pulse(g, between(b.chips.get(chip.parent)?.box || main, r), color, end ? 1 - trip : trip, false);
         }
         else if (end)
             continue;
-        else if (st) {
-            if (lit.get(st) !== CPAL.red)
-                lit.set(st, color);
-            const path = toStation(r, blocks[i]);
-            line(g, path, color + '44', 8);
-            line(g, path, color, 3);
-            signals.push({ path, color, phase: (slot + 1) * 0.618 });
-        }
-        if (slot < 0 && (st || waiting)) {
+        if (slot < 0 && on) {
             const aura = g.createRadialGradient(500, 183, 0, 500, 183, 80);
             aura.addColorStop(0, color + '50');
             aura.addColorStop(1, color + '00');
             g.fillStyle = aura;
             g.fillRect(420, 103, 160, 160);
         }
-        if (waiting && !still)
-            g.globalAlpha = 0.65 + 0.35 * Math.sin(now * Math.PI / 850);
         fill(g, r.x + 14, r.y + 5, r.w - 28, 4, color);
         fill(g, r.x + 14, r.y + r.h - 8, r.w - 28, 3, color);
-        if (i >= 0 || waiting || fail || end)
+        if (on || fail || end)
             light(g, { x: r.x + r.w - 10, y: r.y + 10 }, color, 4);
-        g.globalAlpha = 1;
     }
+    g.globalAlpha = 1;
     for (const block of blocks) {
         const color = lit.get(block.id);
         if (!color)
@@ -389,13 +533,21 @@ export function drawNode(ctx, b, now, effective, still, asleep) {
         light(g, { x: x + w - 11, y: y + 12 }, color);
     }
     if (cache)
-        ctx.drawImage(cache.cv, 0, 0);
-    if (!still)
-        drawSignals(ctx, signals, now);
+        ctx.drawImage(cache, 0, 0);
+    if (!still && !asleep)
+        drawSent(ctx, b, now, effective);
 }
-function drawSignals(g, signals, now) {
-    for (const s of signals)
-        light(g, along(s.path, (now / 2300 + s.phase) % 1), s.color);
+/** A new call, another station, a failure, a question or the end of the work: the trace of that chip blinks. */
+function drawSent(g, b, now, effective) {
+    const signals = [];
+    for (const c of b.chips.values()) {
+        if (c.end || now - c.beat >= BURST || (c.slot >= 0 && now - c.born < TRAVEL))
+            continue;
+        const { block, color } = power(c, now, effective);
+        if (block)
+            signals.push({ pts: toStation(c.box, block), color, at: c.beat, w: 5 });
+    }
+    blink(g, signals, now);
 }
 export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     g.textAlign = 'center';
@@ -409,7 +561,6 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     const compacting = [...b.chips.values()].some(c => !c.end && c.agent.station === 'recycle' && c.agent.status === 'working');
     for (const b of blocks)
         text(strings.stations[b.id === 'console' && compacting ? 'recycle' : b.id], b, 26, white, 20);
-    const dense = b.chips.size > 21, close = scale / dpr >= 0.66;
     for (const c of b.chips.values()) {
         const { agent: a, box: r } = c;
         if (c.end && now - c.end > TRAVEL)
@@ -424,9 +575,9 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
             continue;
         }
         const name = b.names[a.id] || a.label || a.id;
-        const label = dense && !close ? String(c.address).padStart(2, '0') : !dense && b.chips.size > 7 && name.length > 8 ? name.slice(0, 7) + '…' : name;
         const color = asleep ? '#90a1b5' : a.status === 'waiting' ? CPAL.amber : a.result && !a.result.ok && now - a.result.at < 3000 ? CPAL.red : white;
-        text(label, r, dense && !close ? 22 : r.w < 100 ? 15 : 22, color);
+        const p = centre(r);
+        label(g, fit(g, name, r.w - 16, r.h - 18, r.w < 100 ? 15 : 22), p.x, p.y, r.w - 12, color);
     }
     if (b.more.length)
         text('+' + b.more.length, b.overflow, 21, gold);

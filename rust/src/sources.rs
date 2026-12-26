@@ -5,7 +5,10 @@ use crate::js::{num, truthy};
 use crate::meta::safe_readdir;
 use crate::state::State;
 use crate::transcript::read_latest_usage;
-use crate::workflow::{agent_finished, num_value, recent_sessions, session_agents, start_event, JournalCache};
+use crate::workflow::{
+    agent_finished, last_write, num_value, recent_sessions, run_phases, session_agents, start_event, AgentRec,
+    JournalCache,
+};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
 use std::path::{Component, Path, PathBuf};
@@ -54,7 +57,18 @@ fn agent_stop(now: f64, sid: &str, aid: &str) -> Value {
     serde_json::json!({ "ts": num_value(now), "sid": sid, "aid": aid, "type": "agent_stop" })
 }
 
+/// The stop of an agent that finished on disk, with its result when it failed.
+fn finished(ts: f64, sid: &str, rec: &AgentRec) -> Value {
+    let mut e = agent_stop(ts, sid, &rec.aid);
+    if rec.failed {
+        e["ok"] = false.into();
+    }
+    e
+}
+
 /// `sync(now)`: start on-disk sub-agents the lab does not know, stop the finished ones.
+/// An unknown agent that has already finished comes in too while its run goes on: the board of a run
+/// shows every agent of every step.
 /// Returns events sorted by ts (stable). `synced` = sessions whose plain agents were backfilled once.
 pub fn sync(
     state: &State,
@@ -73,8 +87,15 @@ pub fn sync(
         for rec in session_agents(&dirname(tp), &ses.id, journals, idle_ms, now, first) {
             match ses.agents.get(&rec.aid) {
                 None => {
-                    if !rec.done && !rec.stale {
-                        out.push(start_event(&ses.id, &rec, js_min(now, rec.birth)));
+                    let back = rec.done
+                        && rec.run_state == "running"
+                        && !ses.retired.iter().any(|r| r["id"] == rec.aid.as_str());
+                    let born = js_min(now, rec.birth);
+                    if back || (!rec.done && !rec.stale) {
+                        out.push(start_event(&ses.id, &rec, born));
+                    }
+                    if back {
+                        out.push(finished(born.max(js_min(now, rec.mtime)), &ses.id, &rec));
                     }
                 }
                 Some(a) => {
@@ -82,28 +103,37 @@ pub fn sync(
                         && (a.status != "done"
                             || (rec.failed && a.extra.get("outcome").and_then(Value::as_str) != Some("failed")))
                     {
-                        let mut e = agent_stop(a.ended_at.map_or(now, |t| t.0), &ses.id, &rec.aid);
-                        if rec.failed {
-                            e["ok"] = false.into();
-                        }
-                        out.push(e);
+                        out.push(finished(a.ended_at.map_or(now, |t| t.0), &ses.id, &rec));
                     }
                     if !a.batch.is_empty() && !rec.run.is_empty() && announced.insert(&a.batch) {
                         let last = |k: &str| {
                             let mut rows = ses.workflow.iter().rev().filter(|v| v["batch"] == a.batch);
                             rows.find_map(|v| v[k].as_str().filter(|x| !x.is_empty()))
                         };
-                        let mut e = serde_json::json!({"ts": num_value(now), "sid": ses.id, "aid": "main", "type": "workflow", "batch": a.batch});
+                        let dir = dirname(tp).join(&ses.id);
+                        let run = serde_json::json!({"ts": num_value(now), "sid": ses.id, "aid": "main", "type": "workflow", "batch": a.batch});
+                        let mut e = run.clone();
                         if last("label").is_none() {
-                            let name = journals.run_name(&dirname(tp).join(&ses.id), &rec.run);
+                            let name = journals.run_name(&dir, &rec.run);
                             if !name.is_empty() {
                                 e["label"] = name.into();
                             }
                         }
-                        if !rec.run_state.is_empty() && last("runState") != Some(rec.run_state) {
+                        // the steps still to come, so that the map can show them waiting: one event each
+                        let open = rec.run_state == "running" && last("phase").is_none();
+                        let mut phases = if open { run_phases(&dir, &rec.run) } else { Vec::new() }.into_iter();
+                        if let Some(p) = phases.next() {
+                            e["phase"] = p.into();
+                        }
+                        if last("runState") != Some(rec.run_state) {
                             e["runState"] = rec.run_state.into();
                         }
-                        if e.get("label").is_some() || e.get("runState").is_some() {
+                        if e != run {
+                            out.push(e);
+                        }
+                        for p in phases {
+                            let mut e = run.clone();
+                            e["phase"] = p.into();
                             out.push(e);
                         }
                     }
@@ -119,7 +149,8 @@ pub fn sync(
     out
 }
 
-/// `sweep(now)`: agent_stop for agents finished on disk or idle for `idle_ms`.
+/// `sweep(now)`: agent_stop for agents finished on disk, or idle for `idle_ms`: no event and nothing
+/// new in the transcript (one still at work may have sent no event since a restart).
 pub fn sweep(
     state: &State,
     transcripts: &Transcripts,
@@ -133,9 +164,10 @@ pub fn sweep(
             if a.id == "main" || a.status == "done" {
                 continue;
             }
-            let finished =
-                transcripts.get(&ses.id).is_some_and(|tp| agent_finished(&dirname(tp), &ses.id, &a.id, journals));
-            if finished || now - a.last_at.0 > idle_ms {
+            let dir = transcripts.get(&ses.id).map(|tp| dirname(tp)).unwrap_or_default();
+            let finished = agent_finished(&dir, &ses.id, &a.id, journals);
+            let quiet = |since: f64| now - since > idle_ms;
+            if finished || (quiet(a.last_at.0) && quiet(last_write(&dir, &ses.id, &a.id))) {
                 let mut end = agent_stop(now, &ses.id, &a.id);
                 if !finished {
                     end["silent"] = true.into();

@@ -394,6 +394,47 @@ export function bezierAt(a: Point, ctrl: Point, b: Point, t: number): Point {
 export const toWorld = (c: Point, p: Point): Point => ({ x: c.x + p.x, y: c.y + p.y });
 
 // ------------------------------------------------------------------ the herald's country
+/** Where polylines run between two heights: the x range of each piece. */
+export function spansAt(lines: Point[][], y0: number, y1: number): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const pts of lines) for (let i = 1; i < pts.length; i++) {
+    let a = pts[i - 1], z = pts[i];
+    if (a.y > z.y) [a, z] = [z, a];
+    if (z.y < y0 || a.y > y1) continue;
+    const dx = (z.x - a.x) / (z.y - a.y || 1);
+    const p = a.x + dx * Math.max(0, y0 - a.y), q = z.x - dx * Math.max(0, z.y - y1);
+    spans.push([Math.min(p, q), Math.max(p, q)]);
+  }
+  return spans;
+}
+
+/** An island that needs a place for its board: its land from west to east and the foot of the board on its
+ * north coast. `sizes`: of the board, widest first (all world px). */
+export interface BoardSite { x: number; w: number; y: number; sizes: { w: number; h: number }[] }
+
+/**
+ * Where on its north coast the board of every island stands, as near to the west end as the fibres in the sea
+ * allow (`sea` = the part of the map in view when all of it is): 0 = its west end on the west end of the land,
+ * 1 = east on east. A board keeps its size on the screen, so on the map it only gets smaller than this when the
+ * camera comes closer: its place stays good at every zoom. No free place at all = the west end.
+ */
+export function pinBoards(sites: BoardSite[], fibres: Point[][], sea: { x: number; w: number }, pad = 0): number[] {
+  return sites.map((s) => {
+    for (const { w, h } of s.sizes) {
+      const east = s.x + s.w - w;
+      const lo = Math.max(Math.min(s.x, east), sea.x), hi = Math.min(Math.max(s.x, east), sea.x + sea.w - w);
+      if (hi < lo) continue;
+      const taken = spansAt(fibres, s.y - h - pad, s.y + pad).map(([a, z]) => [a - pad - w, z + pad]);
+      const home = Math.max(lo, Math.min(hi, s.x));
+      const [x] = [home, lo, hi, ...taken.flat()]
+        .filter((v) => v >= lo && v <= hi && !taken.some(([a, z]) => v > a && v < z))
+        .sort((a, b) => Math.abs(a - home) - Math.abs(b - home));
+      if (x !== undefined) return Math.abs(s.w - w) < 1 ? 0 : (x - s.x) / (s.w - w);
+    }
+    return 0;
+  });
+}
+
 export const FOCUS_QUIET_MS = 30 * 1000; // the auto-picked country is kept while it had news this recently
 
 /**

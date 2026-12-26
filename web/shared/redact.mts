@@ -64,6 +64,8 @@ export function redactText(input: unknown): string {
   return s;
 }
 
+/** Room for the whole name of an agent (the longest real ones have about 50 letters). */
+export const NAME_MAX = 64;
 /** Redact, collapse whitespace and cut to `max` characters. */
 export function short(input: unknown, max = 40): string {
   let s = redact(input).replace(/\s+/g, ' ').trim();

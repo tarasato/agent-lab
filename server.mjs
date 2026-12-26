@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
-import { JournalCache, sessionAgents, startEvent, agentFinished, recentSessions, runName } from './lib/workflow.mjs';
+import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, recentSessions, runName, runPhases } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { RateCache } from './lib/tokrate.mjs';
@@ -376,9 +376,12 @@ export function createLabServer(opts) {
 
   // Sub-agents from the files (read-only): start the ones still running that the lab does not know
   // (after a restart, or workflow agents whose SubagentStart hook never came) and stop the ones whose
-  // workflow journal / run / transcript says they finished. Plain sub-agents are backfilled once per
-  // session; afterwards their hooks drive them.
+  // workflow journal / run / transcript says they finished. An unknown agent that has already finished
+  // comes in too while its run goes on, because the board of a run shows every agent of every step.
+  // Plain sub-agents are backfilled once per session; afterwards their hooks drive them.
   function sync(now = Date.now()) {
+    // country names come first (agent-name / custom-title can change)
+    try { const names = countryEvents(now); if (names.length) publish(names); } catch { /* best effort */ }
     const out = [];
     for (const ses of Object.values(state.sessions)) {
       const tp = countryFile(ses.id);
@@ -386,31 +389,37 @@ export function createLabServer(opts) {
       const first = transcripts.has(ses.id) && !synced.has(ses.id);
       synced.add(ses.id);
       const announced = new Set();
+      const stop = (rec, ts) => out.push({ ts, sid: ses.id, aid: rec.aid, type: 'agent_stop', ...(rec.failed ? { ok: false } : {}) });
       for (const rec of sessionAgents(path.dirname(tp), ses.id, { journals, idleMs: AGENT_IDLE_MS, now, plain: first })) {
         const a = ses.agents[rec.aid];
-        if (!a) { if (!rec.done && !rec.stale) out.push(startEvent(ses.id, rec, Math.min(now, rec.birth))); }
-        else {
-          if (rec.done && (a.status !== 'done' || (rec.failed && a.outcome !== 'failed'))) {
-            out.push({ ts: a.endedAt ?? now, sid: ses.id, aid: rec.aid, type: 'agent_stop', ...(rec.failed ? { ok: false } : {}) });
-          }
+        if (!a) {
+          const back = rec.done && rec.runState === 'running' && !(ses.retired || []).some((r) => r.id === rec.aid);
+          const born = Math.min(now, rec.birth);
+          if (back || (!rec.done && !rec.stale)) out.push(startEvent(ses.id, rec, born));
+          if (back) stop(rec, Math.max(born, Math.min(now, rec.mtime)));
+        } else {
+          if (rec.done && (a.status !== 'done' || (rec.failed && a.outcome !== 'failed'))) stop(rec, a.endedAt ?? now);
           if (a.batch && rec.run && !announced.has(a.batch)) {
             announced.add(a.batch);
-            const rows = (ses.workflow || []).filter((e) => e.batch === a.batch);
-            const label = rows.some((e) => e.label) ? '' : runName(path.join(path.dirname(tp), ses.id), rec.run);
+            const rows = (ses.workflow || []).filter((e) => e.batch === a.batch), dir = path.join(path.dirname(tp), ses.id);
+            const label = rows.some((e) => e.label) ? '' : runName(dir, rec.run);
             const runState = rows.findLast((e) => e.runState)?.runState === rec.runState ? '' : rec.runState;
-            if (label || runState) out.push({ ts: now, sid: ses.id, aid: 'main', type: 'workflow', batch: a.batch, ...(label && { label }), ...(runState && { runState }) });
+            // the steps still to come, so that the map can show them waiting: one event each
+            const [phase, ...later] = rec.runState !== 'running' || rows.some((e) => e.phase) ? [] : runPhases(dir, rec.run);
+            const run = { ts: now, sid: ses.id, aid: 'main', type: 'workflow', batch: a.batch };
+            if (label || runState || phase) out.push({ ...run, ...(label && { label }), ...(phase && { phase }), ...(runState && { runState }) });
+            for (const p of later) out.push({ ...run, phase: p });
           }
         }
       }
     }
     if (synced.size > 200) synced.clear();
     if (out.length) publish(out.sort((x, y) => x.ts - y.ts));
-    // country names (agent-name / custom-title can change) + messages appended since the last tick
+    // messages appended since the last tick
     let extra = [];
     try {
-      extra = countryEvents(now);
       const list = Object.keys(state.sessions).map((sid) => ({ sid, file: transcripts.get(sid) })).filter((x) => x.file);
-      extra = extra.concat(scanner.scan(list));
+      extra = scanner.scan(list);
     } catch { /* best effort */ }
     // token rates of the session heads and of the sub-agents at work (files that grew since the last tick)
     try {
@@ -429,15 +438,16 @@ export function createLabServer(opts) {
     return out.length;
   }
 
-  // Close researchers whose stop event was missed (e.g. they started before the lab ran).
+  // Close researchers whose stop event was missed (e.g. they started before the lab ran). One that is
+  // still at work but has sent no event since a restart is known by its growing transcript.
   function sweep(now = Date.now()) {
     const out = [];
     for (const ses of Object.values(state.sessions)) {
       for (const a of Object.values(ses.agents)) {
         if (a.id === 'main' || a.status === 'done') continue;
-        const tp = transcripts.get(ses.id);
-        const finished = !!tp && agentFinished(path.dirname(tp), ses.id, a.id, { journals });
-        if (finished || now - a.lastAt > AGENT_IDLE_MS) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop', silent: !finished });
+        const tp = transcripts.get(ses.id), dir = tp ? path.dirname(tp) : '';
+        const finished = agentFinished(dir, ses.id, a.id, { journals });
+        if (finished || (now - a.lastAt > AGENT_IDLE_MS && now - lastWrite(dir, ses.id, a.id) > AGENT_IDLE_MS)) out.push({ ts: now, sid: ses.id, aid: a.id, type: 'agent_stop', silent: !finished });
       }
     }
     if (out.length) publish(out);
@@ -446,7 +456,7 @@ export function createLabServer(opts) {
   const sweeper = setInterval(sweep, 10000);
   const syncer = opts.demo ? null : setInterval(sync, opts.syncMs || 5000);
 
-  // After a restart: rebuild recent sessions (head + running sub-agents) from the transcript files,
+  // After a restart: rebuild recent sessions (head, running sub-agents, runs) from the transcript files,
   // so the lab does not show just an idle head until the next hook arrives. Read-only.
   function backfill(now = Date.now(), skipProject = null) {
     const found = [];

@@ -5,7 +5,7 @@
 mod common;
 
 use agent_lab::workflow::{
-    agent_finished, is_end_record, recent_sessions, session_agents, transcript_ended, JournalCache,
+    agent_finished, is_end_record, recent_sessions, script_phases, session_agents, transcript_ended, JournalCache,
     TRANSCRIPT_END_BYTES,
 };
 use common::AgentState::*;
@@ -48,6 +48,49 @@ fn journal_cache_run_status_and_transcript_end_markers() {
 }
 
 #[test]
+fn run_left_without_a_run_file_is_stopped_once_its_agents_went_quiet() {
+    let f = fixture(&[("a1", "Build", "build", Running), ("a2", "Build", "docs", Running)]);
+    let look = || -> Vec<&str> {
+        let recs = session_agents(&f.dir, &f.sid, &mut JournalCache::new(), 1000.0, NOW, true);
+        recs.iter().map(|r| r.run_state).collect()
+    };
+    set_mtime(&f.wf.join("agent-a1.jsonl"), NOW - 5000.0);
+    assert_eq!(look(), ["running", "running"], "one is still at work");
+    set_mtime(&f.wf.join("agent-a2.jsonl"), NOW - 5000.0);
+    assert_eq!(look(), ["stopped", "stopped"]);
+    set_mtime(&f.wf.join("agent-a2.jsonl"), NOW);
+    assert_eq!(look(), ["running", "running"], "and goes on when one writes again");
+}
+
+#[test]
+fn steps_of_a_workflow_script_are_read_never_run() {
+    let titles: [(&str, &[&str]); 10] = [
+        ("", &[]),
+        (r#"export const metal = { phases: [{ title: "no" }] }"#, &[]),
+        (
+            "export const meta = { name: 'x', phases: [{ title: 'Build' }, { title: 'Read', detail: 'title: no, {[' }] }",
+            &["Build", "Read"],
+        ),
+        (
+            "const meta = {\n  // phases: [{ title: \"old\" }],\n  \"phases\": [ /* ] } */ { model: `m`, \"title\": \"It\\'s, {2}: \\\"A\\\"\" }, // {\n    { title: `งาน` },\n  ],\n}",
+            &["It's, {2}: \"A\"", "งาน"],
+        ),
+        (
+            "const meta = { title: 'run', more: { phases: [{ title: 'deep' }] }, phases: [{ steps: [{ title: 'deeper' }], title: 'A' }] }\nconst x = { phases: [{ title: 'later' }] }",
+            &["A"],
+        ),
+        ("const meta = { phases: [{ title: make('B') }, { title: 'C' }, { title: 'cut", &["B", "C", "cut"]),
+        ("const meta = { phases: [{ title: 'D' } /* open", &["D"]),
+        ("// const meta: see below\nexport const meta={phases:[{title:'E'}]}", &["E"]),
+        ("const meta", &[]),
+        ("const meta =", &[]),
+    ];
+    for (src, want) in titles {
+        assert_eq!(script_phases(src), want, "{src}");
+    }
+}
+
+#[test]
 fn journal_cache_partial_lines_and_truncation() {
     let tmp = TempDir::new("agentlab-jc-");
     let j = tmp.path().join("journal.jsonl");
@@ -61,6 +104,10 @@ fn journal_cache_partial_lines_and_truncation() {
     let mut f = std::fs::OpenOptions::new().append(true).open(&j).unwrap();
     std::io::Write::write_all(&mut f, &[tail, b"\n"].concat()).unwrap();
     assert_eq!(jc.read(&j).started["a1"].label, "héllo");
+    // the whole name of an agent is kept (43 letters, a real one)
+    let name = "write:leaver-file-write-fails-state-dropped";
+    std::fs::write(&j, l(json!({ "type": "started", "agentId": "a1", "label": name })) + "\n").unwrap();
+    assert_eq!(jc.read(&j).started["a1"].label, name);
     // truncated file: read again from 0
     std::fs::write(&j, l(json!({ "type": "result", "agentId": "b1" })) + "\n").unwrap();
     let r = jc.read(&j);

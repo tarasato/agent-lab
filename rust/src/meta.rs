@@ -5,7 +5,7 @@
 //! Workflow sub-agents: `<project>/<sid>/subagents/workflows/wf_<runId>/agent-<id>.meta.json`
 
 use crate::js::{js_string, mtime_ms, truthy};
-use crate::redact::short;
+use crate::redact::{short, NAME_MAX};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -75,7 +75,7 @@ pub fn read_agent_meta(file: &Path, batch: &str) -> Option<AgentMeta> {
     }
     let g = |k: &str| m.as_object().and_then(|o| o.get(k));
     Some(AgentMeta {
-        description: short_or_empty(g("description"), 40),
+        description: short_or_empty(g("description"), NAME_MAX),
         agent_type: short_or_empty(g("agentType"), 30),
         tool_use_id: g("toolUseId").and_then(Value::as_str).map(str::to_string),
         finished: g("finished") == Some(&Value::Bool(true)),

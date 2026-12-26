@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX, sessionPriority } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack, spansAt, pinBoards } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -378,4 +378,33 @@ test('datacenter at the centre: the island is the exact middle of the world, cou
   }
   const r = radialPack({ w: 100, h: 60 }, [{ w: 40, h: 40 }, { w: 40, h: 40 }], { sea: 10, aspect: 16 / 9 });
   assert.equal(r.hub.x + 50, r.w / 2); assert.equal(r.hub.y + 30, r.h / 2);
+});
+
+test('spansAt: where lines run between two heights', () => {
+  const slope = [{ x: 0, y: 100 }, { x: 100, y: 0 }], level = [{ x: 10, y: 50 }, { x: 90, y: 50 }];
+  assert.deepEqual(spansAt([slope], 40, 60), [[40, 60]]);
+  assert.deepEqual(spansAt([slope.toReversed()], 40, 60), [[40, 60]]);
+  assert.deepEqual(spansAt([level, [{ x: 5, y: 0 }, { x: 5, y: 100 }]], 40, 60), [[10, 90], [5, 5]]);
+  assert.deepEqual(spansAt([level], 60, 80), []);
+});
+
+test('pinBoards: a board stands on the west end of its coast, else as near to it as the fibres and the picture allow', () => {
+  const fibre = (x, y0 = 0, y1 = 400) => [{ x, y: y0 }, { x, y: y1 }];
+  const site = (extra) => ({ x: 100, w: 400, y: 200, sizes: [{ w: 150, h: 60 }], ...extra });
+  /** The west end of the board, `f` times as wide as in the overview. */
+  const west = (s, fibres = [], f = 1, w = s.sizes[0].w) => s.x + pinBoards([s], fibres, { x: 0, w: 1000 }, 5)[0] * (s.w - w * f);
+  assert.equal(west(site()), 100);
+  assert.equal(west(site(), [fibre(400), fibre(160, 210), fibre(160, 0, 130)]), 100, 'fibres beside, below and above it');
+  assert.equal(west(site(), [fibre(160)]), 165, 'just east of a fibre');
+  for (const f of [0.7, 0.4, 0.1]) {
+    const x = west(site(), [fibre(160)], f);
+    assert.ok(x > 160, `closer up (${f}) it is still clear of it`);
+    assert.ok(x + 150 * f <= 500, 'and on its coast');
+  }
+  assert.equal(west(site(), [fibre(160), fibre(300), fibre(440)]), 100, 'no place that is free: the west end');
+  assert.equal(west(site({ sizes: [{ w: 380, h: 60 }, { w: 90, h: 30 }] }), [fibre(300)], 1, 90), 100, 'a full board has no room: the place of its banner');
+  // wider than its land, at the edge of the map: all of it stays in the overview
+  const small = site({ x: 900, w: 80 });
+  assert.ok(Math.abs(west(small) - 850) < 1e-9);
+  assert.equal(west(site({ x: 300, w: 80 })), 300);
 });
