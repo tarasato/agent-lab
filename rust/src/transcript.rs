@@ -485,11 +485,13 @@ pub struct Follower {
     pub buf: Vec<u8>,
     pub last_grow: f64,
     pub skip_first: bool,
+    /// last write of the file, as of the last poll (NaN before it)
+    pub mtime: f64,
 }
 
 impl Follower {
     pub fn new(file: PathBuf, offset: u64, now: f64) -> Self {
-        Self { file, pos: offset, buf: Vec::new(), last_grow: now, skip_first: offset > 0 }
+        Self { file, pos: offset, buf: Vec::new(), last_grow: now, skip_first: offset > 0, mtime: f64::NAN }
     }
     /// Where the next complete line starts.
     pub fn committed(&self) -> FilePos {
@@ -499,6 +501,7 @@ impl Follower {
     /// Divergence: `pos` moves by the bytes actually read (JS adds the requested length).
     pub fn poll(&mut self, now: f64, on_obj: &mut dyn FnMut(Value)) {
         let Ok(st) = std::fs::metadata(&self.file) else { return };
+        self.mtime = mtime_ms(&st);
         let size = st.len();
         if size < self.pos {
             self.pos = 0;
@@ -621,12 +624,12 @@ fn resume_pos(p: Option<&Value>) -> Option<(u64, bool)> {
     Some((pos as u64, field(p, "skip") == Some(&Value::Bool(true))))
 }
 
-/// `workflowDone(rec)`: a journal result, or the whole run ended.
-fn workflow_done(journals: &mut JournalCache, rec: &AgentFile) -> bool {
+/// `workflowDone(rec, mtime)`: a journal result, or the whole run ended. `mtime`: last write of its transcript.
+fn workflow_done(journals: &mut JournalCache, rec: &AgentFile, mtime: f64) -> bool {
     if rec.batch.is_empty() {
         return false;
     }
-    if journals.run_ended(&rec.session_dir, &rec.batch) {
+    if journals.run_ended(&rec.session_dir, &rec.batch, mtime) {
         return true;
     }
     journals.read(&rec.journal).results.contains(&rec.aid)
@@ -702,7 +705,7 @@ impl Tailer {
             let now = clock.now_ms();
             let idle = self.opts.agent_idle_ms;
             for rec in self.agents.values_mut() {
-                let last_grow = rec.follower.as_ref().map_or(f64::NAN, |f| f.last_grow);
+                let (last_grow, mtime) = rec.follower.as_ref().map_or((f64::NAN, f64::NAN), |f| (f.last_grow, f.mtime));
                 if rec.done {
                     // stop watching a finished plain sub-agent once its transcript has been quiet for agentIdleMs
                     if rec.revivable && now - last_grow > idle {
@@ -711,7 +714,7 @@ impl Tailer {
                     continue;
                 }
                 let finished = read_agent_meta(&rec.meta_file, "").is_some_and(|m| m.finished);
-                if finished || rec.end_seen || workflow_done(&mut self.journals, rec) || now - last_grow > idle {
+                if finished || rec.end_seen || workflow_done(&mut self.journals, rec, mtime) || now - last_grow > idle {
                     rec.done = true;
                     // only an end record of a plain sub-agent can be followed by a resume
                     rec.revivable = rec.batch.is_empty() && rec.end_seen && !finished && now - last_grow <= idle;
@@ -843,7 +846,8 @@ impl Tailer {
             // Already finished (or long silent) when first seen: never walk in. A plain sub-agent whose
             // transcript just ends with an end record may still be resumed (SendMessage keeps writing to
             // the same file): it stays out but is watched from the end.
-            if now - mtime_ms(&st) > self.opts.agent_idle_ms || finished || workflow_done(&mut self.journals, &rec) {
+            let mtime = mtime_ms(&st);
+            if now - mtime > self.opts.agent_idle_ms || finished || workflow_done(&mut self.journals, &rec, mtime) {
                 self.agents.insert(key, AgentFile::placeholder());
                 continue;
             }

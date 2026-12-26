@@ -2,7 +2,8 @@
 //!
 //! Workflow runs: `<project>/<sid>/subagents/workflows/wf_<run>/journal.jsonl`
 //! (`{"type":"started","agentId",...}` ... `{"type":"result","agentId",...}`) and
-//! `<project>/<sid>/workflows/wf_<run>.json` (written when the run ends).
+//! `<project>/<sid>/workflows/wf_<run>.json` (written when the run ends). A stopped run can be
+//! resumed under the same id: the old run file stays until the run ends again.
 //! Transcripts: a finished sub-agent's last real record is a tool_result with `"toolEndsTurn": true`;
 //! older plain sub-agents end with an `end_turn` reply.
 
@@ -17,6 +18,9 @@ use std::path::{Path, PathBuf};
 
 pub const JOURNAL_MAX_FILES: usize = 200;
 const RUN_CACHE_MAX: usize = 500;
+/// The last records of a stopped agent land about 0.1 s after the run file. An agent that writes
+/// later than this belongs to a resumed run.
+const RUN_LATE_WRITE_MS: f64 = 2000.0;
 /// Most bytes read from a growing file per call (8 MiB, as the JS readers).
 pub(crate) const READ_CHUNK_MAX: u64 = 8 * 1024 * 1024;
 
@@ -38,13 +42,33 @@ pub struct JournalRec {
     pub failed: IndexSet<String>,
 }
 
+/// The run file `<sessionDir>/workflows/<run>.json` (default: there is none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunFile {
+    pub mtime: f64,
+    pub size: u64,
+    /// `""`, `running`, or how the run ended: `done` / `failed` / `stopped`
+    pub state: &'static str,
+}
+
+impl RunFile {
+    fn is_final(&self) -> bool {
+        !matches!(self.state, "" | "running")
+    }
+
+    /// Was the run resumed after its file was written? (`mtime`: last write of one of its transcripts.)
+    fn is_resumed(&self, mtime: f64) -> bool {
+        self.is_final() && mtime > self.mtime + RUN_LATE_WRITE_MS
+    }
+}
+
 /// `JournalCache`: only appended bytes are read per call; at most JOURNAL_MAX_FILES (oldest dropped).
 /// Also holds the `runEnded` cache (module-level `runCache` in JS).
 #[derive(Debug, Default)]
 pub struct JournalCache {
     pub files: IndexMap<PathBuf, JournalRec>,
-    /// run json path → (mtimeMs, size, state)
-    pub runs: IndexMap<PathBuf, (f64, u64, &'static str)>,
+    /// run json path → its state
+    pub runs: IndexMap<PathBuf, RunFile>,
 }
 
 /// Read `[pos, pos + min(size - pos, 8 MiB))` of `file`. None on any error.
@@ -133,22 +157,23 @@ impl JournalCache {
         rec
     }
 
-    /// `runEnded(sessionDir, run)`: `<sessionDir>/workflows/<run>.json` exists with a final status.
-    pub fn run_ended(&mut self, session_dir: &Path, run: &str) -> bool {
-        !matches!(self.run_state(session_dir, run), "" | "running")
+    /// `runEnded(sessionDir, run, mtime)`: `<sessionDir>/workflows/<run>.json` exists with a final status.
+    /// `mtime`: last write of the agent asked about (NaN when unknown). The file does not end an agent
+    /// of a resumed run.
+    pub fn run_ended(&mut self, session_dir: &Path, run: &str, mtime: f64) -> bool {
+        let r = self.run_file(session_dir, run);
+        r.is_final() && !r.is_resumed(mtime)
     }
 
-    fn run_state(&mut self, session_dir: &Path, run: &str) -> &'static str {
+    fn run_file(&mut self, session_dir: &Path, run: &str) -> RunFile {
         if !safe_id(run) {
-            return "";
+            return RunFile::default();
         }
         let f = session_dir.join("workflows").join(format!("{run}.json"));
-        let Ok(st) = std::fs::metadata(&f) else { return "" };
+        let Ok(st) = std::fs::metadata(&f) else { return RunFile::default() };
         let (mtime, size) = (mtime_ms(&st), st.len());
-        if let Some(&(m, s, state)) = self.runs.get(&f) {
-            if m == mtime && s == size {
-                return state;
-            }
+        if let Some(r) = self.runs.get(&f).filter(|r| r.mtime == mtime && r.size == size) {
+            return *r;
         }
         let state = match read_json(&f) {
             Some(j) => {
@@ -157,17 +182,18 @@ impl JournalCache {
                     "" => "",
                     "running" | "pending" | "started" | "queued" => "running",
                     "failed" | "error" => "failed",
-                    "stopped" | "aborted" | "canceled" | "cancelled" | "interrupted" => "stopped",
+                    "stopped" | "killed" | "aborted" | "canceled" | "cancelled" | "interrupted" => "stopped",
                     _ => "done",
                 }
             }
             None => "",
         };
-        self.runs.insert(f, (mtime, size, state));
+        let r = RunFile { mtime, size, state };
+        self.runs.insert(f, r);
         if self.runs.len() > RUN_CACHE_MAX {
             self.runs.shift_remove_index(0);
         }
-        state
+        r
     }
 }
 
@@ -246,6 +272,7 @@ pub struct AgentRec {
     pub done: bool,
     pub stale: bool,
     pub failed: bool,
+    /// state of the agent's workflow run; `running` again once a stopped run was resumed
     pub run_state: &'static str,
     pub started: Option<Started>,
 }
@@ -283,7 +310,8 @@ pub fn session_agents(
     let session_dir = project_dir.join(sid);
     let sub = session_dir.join("subagents");
     let mut out = Vec::new();
-    let look = |out: &mut Vec<AgentRec>, dir: &Path, run: &str, journal: Option<&JournalRec>, state: &'static str| {
+    let look = |out: &mut Vec<AgentRec>, dir: &Path, run: &str, journal: Option<&JournalRec>, run_file: RunFile| {
+        let from = out.len();
         for f in safe_readdir(dir) {
             let Some(aid) = agent_file_id(&f, 128) else { continue };
             let file = dir.join(&f);
@@ -299,12 +327,12 @@ pub fn session_agents(
                 birth: birth_or_mtime(&st),
                 done: false,
                 stale: now - mtime > idle_ms,
-                run_state: state,
+                run_state: run_file.state,
                 failed: journal.is_some_and(|j| j.failed.contains(aid)),
                 started: journal.and_then(|j| j.started.get(aid).cloned()),
             };
-            if !run.is_empty() && (!matches!(state, "" | "running") || journal.is_some_and(|j| j.results.contains(aid)))
-            {
+            let run_ended = run_file.is_final() && !run_file.is_resumed(mtime);
+            if !run.is_empty() && (run_ended || journal.is_some_and(|j| j.results.contains(aid))) {
                 rec.done = true;
             } else if !rec.stale {
                 let meta = read_agent_meta(&rec.meta_file, run);
@@ -315,14 +343,17 @@ pub fn session_agents(
             }
             out.push(rec);
         }
+        if out[from..].iter().any(|r| run_file.is_resumed(r.mtime)) {
+            out[from..].iter_mut().for_each(|r| r.run_state = "running");
+        }
     };
     if plain {
-        look(&mut out, &sub, "", None, "");
+        look(&mut out, &sub, "", None, RunFile::default());
     }
     for w in workflow_dirs(&sub) {
-        let state = journals.run_state(&session_dir, &w.name);
+        let run_file = journals.run_file(&session_dir, &w.name);
         let jr = journals.read(&w.dir.join("journal.jsonl"));
-        look(&mut out, &w.dir, &w.name, Some(jr), state);
+        look(&mut out, &w.dir, &w.name, Some(jr), run_file);
     }
     out
 }
@@ -390,7 +421,8 @@ pub fn agent_finished(project_dir: &Path, sid: &str, aid: &str, journals: &mut J
         if !w.dir.join(&jsonl).exists() && !w.dir.join(&meta).exists() {
             continue;
         }
-        if journals.run_ended(&session_dir, &w.name) {
+        let mtime = std::fs::metadata(w.dir.join(&jsonl)).map_or(f64::NAN, |st| mtime_ms(&st));
+        if journals.run_ended(&session_dir, &w.name, mtime) {
             return true;
         }
         if journals.read(&w.dir.join("journal.jsonl")).results.contains(aid) {

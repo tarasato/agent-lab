@@ -202,7 +202,7 @@ Reads `~/.claude/projects/<project>/<session>.jsonl`, `<session>/subagents/agent
 Sub-agent status is also read from the files Claude Code keeps (read-only), in every mode:
 
 - **Workflow journal** `<session>/subagents/workflows/wf_<run>/journal.jsonl`: an agent with a `result` line is done; one with only `started` is still working.
-- **Whole run ended**: `<session>/workflows/wf_<run>.json` exists with a final `status` (e.g. `completed`) → every agent of that run is done. Only the `status` field is used.
+- **Whole run ended**: `<session>/workflows/wf_<run>.json` exists with a final `status` (e.g. `completed`) → every agent of that run is done. Only the `status` field is used. A stopped run can be resumed under the same id while the old file is still there: an agent that writes more than 2 seconds after the file is at work, and the run is running again.
 - **Transcript end**: the last record of a finished sub-agent is a tool result with `toolEndsTurn: true` (StructuredOutput / SubagentHandback); plain sub-agents may also end with an `end_turn` reply.
 - Still: a sub-agent whose transcript has not grown for 15–20 minutes is closed.
 
