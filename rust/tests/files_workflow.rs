@@ -25,14 +25,14 @@ fn journal_cache_run_status_and_transcript_end_markers() {
     assert_eq!(j.results.iter().collect::<Vec<_>>(), ["a1"]);
     append(&f.journal(), &(l(json!({ "type": "result", "agentId": "a2" })) + "\n"));
     assert_eq!(jc.read(&f.journal()).results.iter().collect::<Vec<_>>(), ["a1", "a2"], "appended result is seen");
-    assert!(!jc.run_ended(&f.session_dir, &f.run), "no run file yet");
+    assert!(!jc.run_ended(&f.session_dir, &f.run, NOW), "no run file yet");
     f.end_run("running");
-    assert!(!jc.run_ended(&f.session_dir, &f.run));
+    assert!(!jc.run_ended(&f.session_dir, &f.run, NOW));
     write(
         &f.session_dir.join("workflows").join(format!("{}.json", f.run)),
         &l(json!({ "status": "completed", "extra": "x" })),
     );
-    assert!(jc.run_ended(&f.session_dir, &f.run));
+    assert!(jc.run_ended(&f.session_dir, &f.run, NOW));
     assert!(transcript_ended(&f.wf.join("agent-a1.jsonl"), false, TRANSCRIPT_END_BYTES), "toolEndsTurn record ends it");
     assert!(!transcript_ended(&f.wf.join("agent-a2.jsonl"), false, TRANSCRIPT_END_BYTES));
     // plain sub-agent ending with an end_turn reply
@@ -99,6 +99,35 @@ fn session_agents_and_agent_finished() {
         "run ended -> every agent done"
     );
     assert!(agent_finished(&f.dir, &f.sid, "v1", &mut jc));
+}
+
+/// A stopped run goes on under the same id and its old run file is still there.
+#[test]
+fn resumed_run_is_running_until_its_file_is_written_again() {
+    let f = fixture(&[("k1", "Check", "check one", Running), ("k2", "Check", "check two", Running)]);
+    let mut jc = JournalCache::new();
+    let mut look = || -> BTreeMap<String, (bool, &'static str, bool)> {
+        session_agents(&f.dir, &f.sid, &mut jc, IDLE, NOW, true)
+            .into_iter()
+            .map(|r| {
+                let finished = agent_finished(&f.dir, &f.sid, &r.aid, &mut jc);
+                (r.aid, (r.done, r.run_state, finished))
+            })
+            .collect()
+    };
+    f.end_run("killed");
+    // the last records of a stopped agent land just after the run file
+    set_mtime(&f.wf.join("agent-k1.jsonl"), NOW + 109.0);
+    let out = (true, "stopped", true);
+    assert_eq!(look(), BTreeMap::from([("k1".into(), out), ("k2".into(), out)]));
+    // resumed: k2 goes on in its old transcript, n1 is new, k1 does not come back
+    f.work_at("k2", "check two", "Check", NOW + 60e3);
+    f.work_at("n1", "check three", "Check", NOW + 60e3);
+    let (gone, at_work) = ((true, "running", true), (false, "running", false));
+    assert_eq!(look(), BTreeMap::from([("k1".into(), gone), ("k2".into(), at_work), ("n1".into(), at_work)]));
+    f.end_run_at("completed", NOW + 120e3);
+    let out = (true, "done", true);
+    assert_eq!(look(), BTreeMap::from([("k1".into(), out), ("k2".into(), out), ("n1".into(), out)]));
 }
 
 #[test]
@@ -169,6 +198,27 @@ fn tail_finished_workflow_agents_never_walk_in_live_ones_leave() {
     rounds(&mut t, 1);
     t.stop();
     assert_eq!(stopped(), ["i1", "n1", "v1", "x1"]);
+}
+
+#[test]
+fn tail_new_agents_of_a_resumed_run_walk_in() {
+    let f = fixture(&[("k1", "Check", "check one", Running)]);
+    let (_vc, clock) = clock();
+    let (mut t, got) = tailer(&f.dir, clock);
+    t.start(None);
+    let started = || aids(&got.lock().unwrap(), "agent_start");
+    let stopped = || aids(&got.lock().unwrap(), "agent_stop");
+    f.end_run("killed");
+    rounds(&mut t, 1);
+    assert_eq!((started(), stopped()), (vec!["k1".to_string()], vec!["k1".to_string()]));
+    // resumed under the same id, the old run file is still there
+    f.work_at("n1", "check two", "Check", NOW + 60e3);
+    rounds(&mut t, 2);
+    assert_eq!((started(), stopped()), (vec!["k1".to_string(), "n1".to_string()], vec!["k1".to_string()]));
+    f.end_run_at("completed", NOW + 120e3);
+    rounds(&mut t, 1);
+    t.stop();
+    assert_eq!(stopped(), ["k1", "n1"]);
 }
 
 #[test]

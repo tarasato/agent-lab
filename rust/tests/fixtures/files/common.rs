@@ -144,10 +144,23 @@ impl Fixture {
     }
     /// `<sessionDir>/workflows/<run>.json` with this status.
     pub fn end_run(&self, status: &str) {
+        self.end_run_at(status, NOW);
+    }
+    /// The same, written at `ms`.
+    pub fn end_run_at(&self, status: &str, ms: f64) {
+        let p = self.session_dir.join("workflows").join(format!("{}.json", self.run));
+        write(&p, &l(serde_json::json!({ "status": status })));
+        set_mtime(&p, ms);
+    }
+    /// A workflow agent at work whose transcript was last written at `ms`.
+    pub fn work_at(&self, aid: &str, label: &str, phase: &str, ms: f64) {
         write(
-            &self.session_dir.join("workflows").join(format!("{}.json", self.run)),
-            &l(serde_json::json!({ "status": status })),
+            &self.wf.join(format!("agent-{aid}.meta.json")),
+            &l(serde_json::json!({ "description": label, "workflowPhase": phase })),
         );
+        let p = self.wf.join(format!("agent-{aid}.jsonl"));
+        append(&p, &(working(aid) + "\n"));
+        set_mtime(&p, ms);
     }
 }
 

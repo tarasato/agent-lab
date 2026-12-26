@@ -225,6 +225,13 @@ const wfFs = {
     L({ type: 'system', timestamp: iso(c.epoch + 4200), subtype: 'compact_boundary' }),
   ].join('\n') + '\n'),
   r3Done: (c) => fs.writeFileSync(path.join(c.wf.ses, 'workflows', 'wf_r3.json'), L({ status: 'Completed' })),
+  // wf_r3 goes on under the same id: the run file stays, a new agent works later than the file
+  r3Resumed: (c) => {
+    const r3 = path.join(c.wf.sub, 'workflows', 'wf_r3');
+    c.wf.agent(r3, 'w8', c.wf.wmeta('Fix tests', 'Fix'), [c.wf.work('w8a', c.epoch + 5000, 'Bash', { command: 'npm test' })]);
+    const later = fs.statSync(path.join(c.wf.ses, 'workflows', 'wf_r3.json')).mtimeMs / 1000 + 60;
+    fs.utimesSync(path.join(r3, 'agent-w8.jsonl'), later, later);
+  },
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -748,6 +755,7 @@ const SCENARIOS = [
       { name: 'new run wf_r3 (sync starts w5, w6)', fs: wfFs.newRun, advance: 5000 },
       { name: 'hook from w5 with transcriptPath', http: [hook([ev(E, { sid: SID_W, aid: 'w5', type: 'tool_start', tool: 'Grep', summary: 'any', phase: 'Fix', batch: 'wf_r3', dt: 16000 })], { transcriptPath: ctx.transcript })], fs: wfFs.w5Works, advance: 5000 },
       { name: 'run wf_r3 ends', fs: wfFs.r3Done, advance: 10000 },
+      { name: 'run wf_r3 resumed (sync starts w8)', fs: wfFs.r3Resumed, advance: 10000 },
     ],
   },
   {
@@ -761,6 +769,7 @@ const SCENARIOS = [
       { name: 'new run wf_r3', fs: wfFs.newRun, advance: 2000 },
       { name: 'w5 works', fs: wfFs.w5Works, advance: 2000 },
       { name: 'run wf_r3 ends', fs: wfFs.r3Done, advance: 5000 },
+      { name: 'run wf_r3 resumed', fs: wfFs.r3Resumed, advance: 5000 },
       { name: 'quiet', advance: 15000 },
     ],
   },

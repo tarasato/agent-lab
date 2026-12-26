@@ -79,6 +79,73 @@ test('sessionAgents / agentFinished: journal result, transcript end, whole run e
   fs.rmSync(f.root, { recursive: true, force: true });
 });
 
+// A stopped run goes on under the same id and its old run file is still there. Times are ms after the run file.
+const writeAt = (file, ms) => fs.utimesSync(file, ms / 1000, ms / 1000);
+function resumable(agents) {
+  const f = fixture({ agents, runStatus: 'killed' });
+  const runFile = path.join(f.sessionDir, 'workflows', f.run + '.json');
+  const t0 = Math.floor(Date.now() / 1000) * 1000 - 60000;
+  for (const aid of Object.keys(agents)) writeAt(path.join(f.wf, `agent-${aid}.jsonl`), t0);
+  writeAt(runFile, t0);
+  return {
+    ...f,
+    late: (aid, ms) => writeAt(path.join(f.wf, `agent-${aid}.jsonl`), t0 + ms),
+    work: (aid, label, ms) => {
+      fs.writeFileSync(path.join(f.wf, `agent-${aid}.meta.json`), L({ description: label, workflowPhase: 'Check' }));
+      fs.appendFileSync(path.join(f.wf, `agent-${aid}.jsonl`), working(aid) + '\n');
+      writeAt(path.join(f.wf, `agent-${aid}.jsonl`), t0 + ms);
+    },
+    end: (status, ms) => { fs.writeFileSync(runFile, L({ status })); writeAt(runFile, t0 + ms); },
+  };
+}
+
+test('resumed run: running again until its file is written again, only the agents of the stopped pass stay out', (t) => {
+  const f = resumable({ k1: { phase: 'Check', label: 'check one', state: 'running' }, k2: { phase: 'Check', label: 'check two', state: 'running' } });
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  const look = () => Object.fromEntries(sessionAgents(f.dir, f.sid).map((r) => [r.aid, [r.done, r.runState, agentFinished(f.dir, f.sid, r.aid)]]));
+  f.late('k1', 109); // the last records of a stopped agent land just after the run file
+  assert.deepEqual(look(), { k1: [true, 'stopped', true], k2: [true, 'stopped', true] });
+  f.work('k2', 'check two', 30000); // goes on in its old transcript
+  f.work('n1', 'check three', 30000);
+  assert.deepEqual(look(), { k1: [true, 'running', true], k2: [false, 'running', false], n1: [false, 'running', false] });
+  f.end('completed', 50000);
+  assert.deepEqual(look(), { k1: [true, 'done', true], k2: [true, 'done', true], n1: [true, 'done', true] });
+});
+
+test('resumed run: the server shows its agents again and the run card reopens', (t) => {
+  const f = resumable({ k1: { phase: 'Check', label: 'check one', state: 'running' } });
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, projectsRoot: f.root });
+  t.after(async () => { await lab.close(); fs.rmSync(f.root, { recursive: true, force: true }); });
+  lab.transcripts.set(f.sid, path.join(f.dir, f.sid + '.jsonl'));
+  lab.publish([{ ts: Date.now(), sid: f.sid, aid: 'k1', type: 'agent_start', phase: 'Check', batch: f.run }]);
+  lab.sync();
+  const s = lab.state.sessions[f.sid];
+  assert.equal(s.agents.k1.status, 'done');
+  f.work('n1', 'check two', 30000);
+  lab.sync(); lab.sync(); lab.sweep();
+  assert.deepEqual([s.agents.n1.status, s.agents.k1.status], ['working', 'done'], 'neither sync nor sweep closes it');
+  f.end('completed', 50000);
+  lab.sync();
+  assert.equal(s.agents.n1.status, 'done');
+  assert.deepEqual(s.workflow.map((e) => e.runState), ['stopped', 'running', 'done']);
+});
+
+test('tail: new agents of a resumed run walk in', async (t) => {
+  const f = resumable({ k1: { phase: 'Check', label: 'check one', state: 'running' } });
+  const got = [];
+  const tail = new TranscriptTailer({ projectDir: f.dir, emit: (e) => got.push(...e), pollMs: 20 });
+  t.after(() => { tail.stop(); fs.rmSync(f.root, { recursive: true, force: true }); });
+  tail.start();
+  const of = (type) => got.filter((e) => e.type === type).map((e) => e.aid);
+  assert.deepEqual(of('agent_start'), [], 'the stopped pass stays out');
+  f.work('n1', 'check two', 30000);
+  await sleep(250);
+  assert.deepEqual([of('agent_start'), of('agent_stop')], [['n1'], []]);
+  f.end('completed', 50000);
+  await sleep(250);
+  assert.deepEqual(of('agent_stop'), ['n1']);
+});
+
 test('tail: finished workflow agents never walk in; live ones leave on journal result / end record / run end', async () => {
   const f = fixture({ agents: {
     b1: { phase: 'Build', label: 'build', state: 'result' },

@@ -111,6 +111,28 @@ fn backfill_rebuilds_head_and_running_workflow_agents() {
 }
 
 #[test]
+fn resumed_run_shows_its_agents_again() {
+    let f = fixture(&[("k1", "Check", "check one", Running)]);
+    let mut lab = Lab::new();
+    lab.backfill(&f.root, None);
+    f.end_run("killed");
+    lab.sync();
+    assert_eq!(lab.agent(&f.sid, "k1").status, "done");
+    // resumed under the same id, the old run file is still there
+    f.work_at("n1", "check two", "Check", NOW + 60e3);
+    lab.sync();
+    lab.sync();
+    assert!(lab.sweep().is_empty(), "neither sync nor sweep closes it");
+    assert_eq!((lab.agent(&f.sid, "n1").status.as_str(), lab.agent(&f.sid, "k1").status.as_str()), ("working", "done"));
+    f.end_run_at("completed", NOW + 120e3);
+    lab.sync();
+    assert_eq!(lab.agent(&f.sid, "n1").status, "done");
+    let states: Vec<String> =
+        lab.state.sessions.get(&f.sid).unwrap().workflow.iter().map(|e| s(e, "runState")).collect();
+    assert_eq!(states, ["stopped", "running", "done"], "the run card opens again");
+}
+
+#[test]
 fn backfill_window_skip_and_max_sessions() {
     let tmp = TempDir::new("agentlab-bf-");
     let root = tmp.path();
