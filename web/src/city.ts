@@ -71,6 +71,8 @@ export interface CityEnv {
   connState?: () => 'ok' | 'warn' | 'bad';
   controlState?: () => Record<string, boolean>;
   onFocus?: (sid: string) => void;
+  /** A trace of a computer node starts to blink: when it is lit (ms from now), and whether a call failed. */
+  onSent?: (sid: string, flashes: [on: number, off: number][], failed: boolean) => void;
   sysInfo?: () => RackInfo | null;
   /** The machine samples + who started each process, for the mainboard on the Datacenter island (and its process panel). */
   board?: () => { hist: SysHistory; info: Omit<BtopInfo, 'countries' | 't' | 'dpr'> } | null;
@@ -404,6 +406,7 @@ export function createWorld(env: CityEnv) {
       if (K.node) {
         const prev = K.node.signature;
         N.populate(K.node, st.sessions[c.sid], nowMs, c.runs?.visible);
+        if (K.node.sent && !c.sleeping) env.onSent?.(c.sid, N.FLASHES, K.node.sent === 'failed');
         K.node.names = getNames(c.sid);
         nextRemoval = Math.min(nextRemoval, K.node.next);
         if (prev !== K.node.signature) { K.staticLayer = null; K.sleepLayer = null; mini = null; }
@@ -2407,9 +2410,10 @@ export function createWorld(env: CityEnv) {
       const lead = (sid: string) => mode === 'follow' ? followKey?.startsWith(sid + '/') : mode === 'auto' && dcFly ? !sid : mode === 'auto' && flySid ? flySid === sid : undefined;
       const places: Place[] = world.dc ? [{ sid: '', kind: 'rack', ...world.dc.land, busy: cpu, lead: lead('') }] : [];
       for (const K of countries.values()) if (K.wc && K.city) {
-        const { x, y, w, h } = K.city.land;
-        places.push({ sid: K.sid, kind: K.node ? 'node' : 'city', x: K.wc.x + x, y: K.wc.y + y, w, h, lead: lead(K.sid),
-          night: K.sleeping ? 1 : K.amb?.sky.night, busy: K.sleeping ? 0 : K.amb?.hum.level });
+        const { x, y, w, h } = K.city.land, s = getSession(K.sid), left = K.wc.x;
+        const open = K.node && s && !K.sleeping ? N.running(s, now()) : null;
+        places.push({ sid: K.sid, kind: K.node ? 'node' : 'city', x: left + x, y: K.wc.y + y, w, h, lead: lead(K.sid), night: K.sleeping ? 1 : K.amb?.sky.night,
+          work: open ? N.blocks.filter(b => open.has(b.id)).map(b => ({ station: b.id, x: left + N.centre(b).x, calls: open.get(b.id)! })) : undefined });
       }
       return [cam && { x: cam.x, y: cam.y, w: cam.w, h: cam.w / aspect() }, places];
     },

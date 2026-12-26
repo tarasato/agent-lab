@@ -156,7 +156,7 @@ export function expansions(runs, top, clear = false) {
     return { list, width, height: top + (runs.length ? 86 : 0) };
 }
 export function newBoard() {
-    return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map() };
+    return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map(), sent: null };
 }
 /** Its last call failed a moment ago: its trace is red. */
 export const failed = (a, now) => !!a.result && !a.result.ok && now - a.result.at < 3000;
@@ -170,10 +170,13 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
     const next = new Map();
     const marks = new Map();
     // Something new on a board that is already up is news. A page that just opened has missed nothing.
-    const beat = (key, mark) => {
-        const old = b.marks.get(key);
-        const at = old?.mark === mark ? old.at : old || b.signature ? now : -Infinity;
+    b.sent = null;
+    const beat = (key, mark, a, shown = true) => {
+        const old = b.marks.get(key), same = old?.mark === mark;
+        const at = same ? old.at : old || b.signature ? now : -Infinity;
         marks.set(key, { mark, at });
+        if (!same && at === now && shown && b.sent !== 'failed')
+            b.sent = a && failed(a, now) ? 'failed' : 'call';
         return at;
     };
     const relay = (key, calls) => {
@@ -216,8 +219,8 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
         const spawn = a.parentToolUseId && s.spawns?.[a.parentToolUseId];
         const parent = a.parentId || (spawn && spawn.parent) || prev?.parent || 'main';
         const born = prev && !prev.end ? prev.born : b.signature || now - a.startedAt < 20000 ? now : -Infinity;
-        next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent,
-            beat: beat(a.id, doing(a)), lane: activeStation(a, a.station) || prev?.lane || null });
+        const lane = activeStation(a, a.station) || prev?.lane || null;
+        next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent, beat: beat(a.id, doing(a), a, !!prev && !!lane), lane });
     }
     b.chips = next;
     const subs = [...next.values()].filter(c => c.slot >= 0);
@@ -243,7 +246,7 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
             p.beat = beat(['step', e.run.id, p.phase.name].join('/'), [state, n, done, failed, waiting].join('/'));
             for (const c of p.chips) {
                 const a = s.agents[c.worker.id];
-                c.beat = beat(c.worker.id, a ? doing(a) : c.worker.state);
+                c.beat = beat(c.worker.id, a ? doing(a) : c.worker.state, a);
                 b.jobs.set(c.worker.id, c);
             }
             p.sent = relay(['calls', e.run.id, p.phase.name].join('/'), p.chips.map(c => c.beat));
@@ -268,6 +271,19 @@ export function activeStation(a, station) {
     if (a.status !== 'working' || station === 'coffee' || station === 'waiting')
         return null;
     return stations.find(id => id === station) || 'console';
+}
+/** A call is heard for this long at least (ms): most of them are over in no time. One that has no end after
+ * a quarter of an hour belongs to a session that was killed. */
+const HEARD = 1400, LOST = 15 * 60_000;
+/** What runs at the moment: the stations with an open call, and how many each. */
+export function running(s, now) {
+    const open = new Map();
+    for (const a of Object.values(s.agents)) {
+        const st = activeStation(a, a.station), at = a.toolAt ?? 0, most = at > (a.result?.at ?? 0) ? LOST : HEARD;
+        if (st && now - at < most)
+            open.set(st, (open.get(st) ?? 0) + 1);
+    }
+    return open;
 }
 // The run from each package to its row bus is private, the side trunks are shared.
 // The horizontal part sits in the gutter above a row, clear of pins and labels.

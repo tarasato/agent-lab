@@ -418,6 +418,40 @@ test('a call blinks all the way from the controller to the agent of a run; the l
   assert.deepEqual(look(13510), ['feed,step,b', ''], 'the step is done: such news does not wait');
 });
 
+test('a board tells once when a line starts to blink, and whether it is for a failed call', () => {
+  const state = createState(), b = N.newBoard();
+  const at = (t, id, type, more) => { event(state, id, type, { ts: ts + t, ...more }); N.populate(b, state.sessions.s, ts + t); return b.sent; };
+  const call = { tool: 'Bash', station: 'flask' };
+  assert.equal(at(0, 'main', 'tool_start', call), null, 'a page that just opened has missed nothing');
+  assert.equal(at(2000, 'main', 'tool_start', call), 'call');
+  N.populate(b, state.sessions.s, ts + 2100);
+  assert.equal(b.sent, null, 'only once');
+  assert.equal(at(3000, 'main', 'tool_end', { ...call, ok: true }), null, 'an answer does not blink');
+  assert.equal(at(4000, 'main', 'tool_end', { ...call, ok: false }), 'failed');
+  assert.equal(at(9000, 'a', 'agent_start'), null, 'a chip that just came has no line yet');
+  assert.equal(at(10000, 'a', 'tool_start', call), 'call');
+  event(state, 'main', 'tool_end', { ts: ts + 12000, ...call, ok: false });
+  assert.equal(at(12000, 'a', 'tool_start', call), 'failed', 'bad news goes first');
+  at(20000, 'main', 'workflow', { batch: 'w', phase: 'Read', runState: 'running' }); at(20000, 'w1', 'agent_start', { batch: 'w', phase: 'Read' });
+  assert.equal(at(25000, 'w1', 'tool_start', call), 'call', 'an agent of a run');
+});
+
+test('what runs at a node: the stations with an open call, each for a moment at least', () => {
+  const state = createState();
+  const at = (t, id, type, more) => event(state, id, type, { ts: ts + t, ...more }), running = t => Object.fromEntries(N.running(state.sessions.s, ts + t));
+  at(0, 'main', 'prompt');
+  assert.deepEqual(running(10), {}, 'thinking about the first call');
+  at(1000, 'main', 'tool_start', { tool: 'Bash', station: 'flask' });
+  for (const id of ['a', 'b']) { at(1000, id, 'agent_start'); at(1000, id, 'tool_start', { tool: 'Read', station: 'microscope' }); }
+  assert.deepEqual(running(1010), { flask: 1, microscope: 2 });
+  at(1100, 'a', 'tool_end', { tool: 'Read', station: 'microscope', ok: true });
+  assert.deepEqual([running(1200), running(2500)], [{ flask: 1, microscope: 2 }, { flask: 1, microscope: 1 }], 'a quick call is still heard');
+  assert.deepEqual([running(600_000), running(1_000_000)], [{ flask: 1, microscope: 1 }, {}], 'a long one as long as it takes, unless its session was killed');
+  at(600_000, 'main', 'wait', { tool: 'Bash' });
+  at(600_000, 'b', 'agent_stop');
+  assert.deepEqual(running(600_010), {}, 'waiting for approval, and done');
+});
+
 test('idle boards and fibres are still, reduced motion uses fixed directional arrows', () => {
   const state = createState(), b = N.newBoard();
   event(state, 'main', 'stop');

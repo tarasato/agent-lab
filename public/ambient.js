@@ -1,7 +1,9 @@
-// The sound of the place the camera looks at: the sea, a town by day or by night, a computer node, the
-// Datacenter. Made from noise and a few oscillators, there are no audio files. The slow movement of each
-// bed runs on the audio thread, so it goes on in a tab in the background.
-export const beds = ['sea', 'wind', 'town', 'night', 'node', 'rack'];
+// The sound of the place the camera looks at: the sea, a town by day or by night, the Datacenter. A computer
+// node is quiet until something works there: then its speaker beeps as its lines blink, and the machine for
+// that kind of work runs (machines.ts). Made from noise and a few oscillators, there are no audio files. The
+// slow movement of each bed runs on the audio thread, so it goes on in a tab in the background.
+import { machines, RATE } from './machines.js';
+export const beds = ['sea', 'wind', 'town', 'night', 'rack'];
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 /** A place is heard in full when it takes this part of the screen. */
 const FULL = 0.4;
@@ -9,7 +11,7 @@ const FULL = 0.4;
 export function hear(view, places) {
     const zero = () => Object.fromEntries(beds.map(b => [b, 0]));
     const mix = { gain: zero(), pan: zero(), busy: zero(), at: {} };
-    let land = 0, sea = 1;
+    let land = 0, sea = 1, node = 0;
     for (const p of places) {
         const left = Math.max(p.x, view.x), right = Math.min(p.x + p.w, view.x + view.w);
         const top = Math.max(p.y, view.y), bottom = Math.min(p.y + p.h, view.y + view.h);
@@ -23,15 +25,19 @@ export function hear(view, places) {
         else if (p.lead === false)
             share *= 0.3;
         land += share;
-        const pan = 0.7 * ((left + right - 2 * view.x) / view.w - 1), night = clamp(p.night ?? 0), busy = clamp(p.busy ?? 0);
-        mix.at[p.sid] = { gain: Math.sqrt(clamp(share * 2 / FULL)), pan };
+        if (p.kind === 'node')
+            node = Math.max(node, share);
+        const side = (x) => 0.7 * clamp(2 * (x - view.x) / view.w - 1, -1);
+        const pan = side((left + right) / 2), night = clamp(p.night ?? 0), busy = clamp(p.busy ?? 0);
+        mix.at[p.sid] = { gain: Math.sqrt(clamp(share * 2 / FULL)), pan, kind: p.kind,
+            work: p.work?.map(({ station, x, calls }) => ({ station, calls, pan: side(x) })) };
         const add = (bed, part) => { mix.gain[bed] += part; mix.pan[bed] += part * pan; mix.busy[bed] += part * busy; };
         if (p.kind === 'city') {
             add('town', share * (1 - night));
             add('night', share * night);
         }
-        else
-            add(p.kind, share);
+        else if (p.kind === 'rack')
+            add('rack', share);
     }
     for (const bed of beds)
         if (mix.gain[bed]) {
@@ -39,18 +45,21 @@ export function hear(view, places) {
             mix.busy[bed] /= mix.gain[bed];
             mix.gain[bed] = clamp(mix.gain[bed] / FULL);
         }
-    mix.gain.sea = sea * clamp(1 - land);
+    // Close to a computer node only its work is heard.
+    mix.gain.sea = sea * clamp(1 - land) * clamp(1 - node / FULL);
     // High up there is more wind.
     mix.gain.wind = mix.gain.sea * 0.2 * clamp(view.w / 3000 - 0.6);
     return mix;
 }
-/** Every tool has its own note of one pentatonic scale: whatever plays together fits. */
+/** The bell of each tool in a town, all of one pentatonic scale: whatever plays together fits. */
 const NOTES = {
     flask: 261.63, centrifuge: 293.66, console: 329.63, microscope: 392, computer: 440,
     rocket: 523.25, tube: 587.33, antenna: 659.26, summon: 783.99, talk: 880,
 };
 /** Seconds between two notes, at least. */
 const NOTE_GAP = 0.11;
+/** The beep of a PC that starts (Hz), and what its small speaker makes of a square wave: how loud each harmonic is. */
+const BEEP = 896, SPEAKER = [0, 0.8, 0, 0.43, 0, 0.2, 0, 0.07, 0, 0.03];
 /** Brings a bed to about -25 LUFS at full volume, so 15 dB below an alert at the volumes a new page starts with. */
 const LOUD = 1.4;
 export function createAmbience(ctx, out, level = 1, random = Math.random) {
@@ -238,24 +247,6 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
             chain(loop(field), amp(0.13), to);
             chain(loop(hiss, 0.7), filter('bandpass', 260, 0.8), amp(0.03), to);
         },
-        /** A warm hum under a chord that never stands still, and a fan that works harder in a busy one. */
-        node(to) {
-            const fan = amp(0), warm = filter('lowpass', 1100, 0.5);
-            wander(warm.frequency, 1100, 400, 0.052);
-            for (const [hz, loud] of [[55, 0.007], [110, 0.014], [110.17, 0.005]])
-                chain(tone('triangle', hz), amp(loud), warm);
-            [130.81, 164.81, 196, 261.63, 293.66, 329.63, 440].forEach((hz, i) => {
-                const voice = amp(0), pan = ctx.createStereoPanner();
-                pan.pan.value = (i % 2 ? 0.45 : -0.45) * (i / 6);
-                wander(voice.gain, 0.5, 0.5, 0.019 + 0.0043 * i);
-                for (const [cents, part] of [[0, 1], [3, 0.4]])
-                    chain(tone('triangle', hz * 2 ** (cents / 1200)), amp(0.053 * part * (130.81 / hz) ** 0.4), voice);
-                chain(voice, pan, warm);
-            });
-            chain(warm, to);
-            chain(loop(hiss, 1.1), filter('bandpass', 820, 0.5), filter('lowpass', 2400, 0.5), fan, to);
-            return (busy, seconds) => glide(fan.gain, 0.022 + 0.07 * busy, seconds);
-        },
         /** A room full of fans that spin up with the CPU. */
         rack(to) {
             const push = amp(0), fans = [];
@@ -280,7 +271,7 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
         gain.connect(pan);
         strip[bed] = { gain, pan, until: 0 };
     }
-    const goals = new Map();
+    const goals = new WeakMap();
     const glide = (param, value, seconds) => {
         if (Math.abs((goals.get(param) ?? Infinity) - value) < 0.004)
             return;
@@ -289,6 +280,57 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
         param.setTargetAtTime(value, ctx.currentTime, Math.max(0.001, seconds / 3));
     };
     let at = {}, crowd = 0, last = -1, stopped = false;
+    /** Many at once play softer, so that a busy crew is a shimmer and not a hail. */
+    const share = (fade) => { crowd = 1 + crowd * Math.exp(-(ctx.currentTime - last) / fade); last = ctx.currentTime; return Math.sqrt(crowd); };
+    // ---------------------------------------------------------- a computer node
+    let wave;
+    /** What the speaker of each node plays now. */
+    const speakers = new Map();
+    const reels = new Map();
+    /** The machines that run now, by node and station. */
+    const running = new Map();
+    function reel(station) {
+        let r = reels.get(station);
+        if (!r) {
+            const { wave, starts } = machines[station](random), buffer = ctx.createBuffer(1, wave.length, RATE);
+            buffer.getChannelData(0).set(wave);
+            reels.set(station, r = { buffer, starts });
+        }
+        return r;
+    }
+    /** Start the machines of the work that goes on, stop the others. */
+    function run() {
+        const now = ctx.currentTime, on = new Set();
+        const many = Object.values(at).reduce((n, { gain, work }) => n + gain * (work?.filter(w => machines[w.station]).length ?? 0), 0);
+        for (const [sid, place] of Object.entries(at))
+            for (const { station, pan: side, calls } of place.work ?? [])
+                if (machines[station]) {
+                    const key = sid + '/' + station;
+                    on.add(key);
+                    let m = running.get(key);
+                    if (!m) {
+                        const { buffer, starts } = reel(station), source = ctx.createBufferSource(), gain = amp(0), pan = ctx.createStereoPanner();
+                        source.buffer = buffer;
+                        source.loop = true;
+                        pan.pan.value = side;
+                        chain(source, gain, pan, master);
+                        chain(pan, amp(0.25), hall);
+                        source.start(0, starts[Math.floor(random() * starts.length)]);
+                        running.set(key, m = { gain, pan, source, since: now });
+                    }
+                    // Many machines share the room, and a long job moves into the background.
+                    const loud = place.gain * Math.min(1.6, Math.sqrt(calls)) / Math.sqrt(Math.max(1, 0.6 * many + 0.4)) * (0.55 + 0.45 * Math.exp(-(now - m.since) / 6));
+                    glide(m.gain.gain, loud, now === m.since ? 0.02 : 0.5);
+                    glide(m.pan.pan, side, 0.5);
+                }
+        for (const [key, { gain, pan, source }] of running)
+            if (!on.has(key)) {
+                running.delete(key);
+                glide(gain.gain, 0, 0.25);
+                source.stop(now + 0.6);
+                source.onended = () => { gain.disconnect(); pan.disconnect(); };
+            }
+    }
     glide(master.gain, LOUD * level, 3);
     return {
         set(mix, seconds = 2) {
@@ -315,33 +357,62 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
                 glide(s.pan.pan, mix.pan[bed], seconds);
                 s.work?.(mix.busy[bed], seconds);
             }
+            if (!stopped)
+                run();
         },
         volume(v) { glide(master.gain, LOUD * v, 0.2); },
         note(station, sid) {
             const place = at[sid], hz = NOTES[station ?? ''], now = ctx.currentTime;
-            if (stopped || !place || !hz || now - last < NOTE_GAP)
+            if (stopped || !place || place.kind === 'node' || !hz || now - last < NOTE_GAP)
                 return false;
-            // Many at once play softer, so that a busy crew is a shimmer and not a hail.
-            crowd = 1 + crowd * Math.exp(-(now - last) / 1.5);
-            last = now;
-            const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.075 * place.gain / Math.sqrt(crowd);
+            const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.075 * place.gain / share(1.5);
             pan.pan.value = place.pan;
             chain(hit, pan, master);
             chain(pan, amp(0.8), hall);
             hit.gain.setValueAtTime(0, now);
             hit.gain.linearRampToValueAtTime(loud, now + 0.006);
             hit.gain.setTargetAtTime(0, now + 0.006, 0.28);
-            for (const [partial, share, fade] of [[1, 1, 0], [2, 0.28, 0.12], [3.01, 0.07, 0.05]]) {
-                const o = ctx.createOscillator(), g = amp(share);
+            for (const [partial, part, fade] of [[1, 1, 0], [2, 0.28, 0.12], [3.01, 0.07, 0.05]]) {
+                const o = ctx.createOscillator(), g = amp(part);
                 o.frequency.value = hz * partial;
+                o.start(now);
+                o.stop(now + 1.8);
                 if (fade)
                     g.gain.setTargetAtTime(0, now, fade);
                 chain(o, g, hit);
-                o.start(now);
-                o.stop(now + 1.8);
                 if (partial === 1)
                     o.onended = () => { hit.disconnect(); pan.disconnect(); };
             }
+            return true;
+        },
+        beep(sid, flashes, failed = false) {
+            const place = at[sid], now = ctx.currentTime, before = speakers.get(sid);
+            if (stopped || place?.kind !== 'node' || before && now - before.since < NOTE_GAP && !failed)
+                return false;
+            if (before) {
+                before.hit.gain.cancelScheduledValues(now);
+                before.hit.gain.setTargetAtTime(0, now, 0.002);
+                before.tone.stop(now + 0.02);
+            }
+            const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.06 * place.gain / Math.min(4, share(4)), tone = ctx.createOscillator();
+            wave ??= ctx.createPeriodicWave(new Float32Array(SPEAKER.length), new Float32Array(SPEAKER));
+            tone.setPeriodicWave(wave);
+            tone.frequency.value = failed ? BEEP / 2 : BEEP;
+            pan.pan.value = place.pan;
+            chain(tone, hit, pan, master);
+            chain(pan, amp(0.12), hall);
+            for (const [on, off] of flashes) {
+                const from = now + on / 1000, to = now + off / 1000;
+                hit.gain.setValueAtTime(0, from);
+                hit.gain.linearRampToValueAtTime(loud, from + 0.002);
+                hit.gain.setValueAtTime(loud, to - 0.004);
+                hit.gain.linearRampToValueAtTime(0, to);
+            }
+            tone.start(now);
+            tone.stop(now + flashes[flashes.length - 1][1] / 1000 + 0.02);
+            tone.onended = () => { hit.disconnect(); pan.disconnect(); if (speakers.get(sid)?.tone === tone)
+                speakers.delete(sid); };
+            speakers.set(sid, { hit, tone, since: now });
             return true;
         },
         duck(seconds) {
@@ -355,7 +426,7 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
                 return;
             stopped = true;
             glide(master.gain, 0, 0.6);
-            for (const s of sources)
+            for (const s of [...sources, ...[...running.values()].map(m => m.source)])
                 s.stop(ctx.currentTime + 1);
             setTimeout(() => ducked.disconnect(), 1000);
         },

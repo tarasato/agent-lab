@@ -46,6 +46,7 @@ const world = createWorld({
     showTip: (text, x, y) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
     hideTip: () => hideTip(),
     onFocus: () => renderPanel(true),
+    onSent: (sid, flashes, failed) => sounds.beep(sid, flashes, failed),
     onAct: (act) => landmarkAct(act),
     openThoughts: (sid, aid) => openThoughts(sid, aid),
     // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
@@ -290,6 +291,10 @@ const stream = keepOpen(() => {
             adopt(pending);
             return;
         }
+        if (document.hidden)
+            listen(true);
+        else
+            earsAt = -1e9;
         schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
     });
     es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
@@ -314,7 +319,9 @@ view.addEventListener('contextrestored', () => { if (!$('guide').hidden)
 document.addEventListener('visibilitychange', look);
 for (const ev of ['pageshow', 'online'])
     window.addEventListener(ev, look);
-setInterval(() => { if (!document.hidden)
+setInterval(() => { if (document.hidden)
+    listen(true);
+else
     stream.check(); }, 1000);
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS)
     adopt(pending); }, 1000);
@@ -446,12 +453,18 @@ function frame(ts) {
     }
     if (ts - earsAt > 250) {
         earsAt = ts;
-        const busy = sysFresh() ? sysHist.last.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
-        const [view, places] = btopOn ? [all, [{ sid: '', kind: 'rack', ...all, busy }]] : world.ears(busy);
-        if (view)
-            sounds.place(view, places);
+        listen();
     }
     requestAnimationFrame(frame);
+}
+/** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
+function listen(step = false) {
+    if (step)
+        world.step(0);
+    const busy = sysFresh() ? sysHist.last.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
+    const [at, places] = btopOn ? [all, [{ sid: '', kind: 'rack', ...all, busy }]] : world.ears(busy);
+    if (at)
+        sounds.place(at, places);
 }
 // The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');

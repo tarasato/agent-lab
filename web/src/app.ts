@@ -55,6 +55,7 @@ const world = createWorld({
   showTip: (text: string, x: number, y: number) => showTip(text, x, y), // long-press on the canvas (touch) / hover on a control
   hideTip: () => hideTip(),
   onFocus: () => renderPanel(true),
+  onSent: (sid: string, flashes: [number, number][], failed: boolean) => sounds.beep(sid, flashes, failed),
   onAct: (act: string) => landmarkAct(act),
   openThoughts: (sid: string, aid: string) => openThoughts(sid, aid),
   // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
@@ -231,6 +232,7 @@ const stream = keepOpen(() => {
     const ids = Object.values(target.sessions).sort(sessionPriority).slice(12).map((s) => s.id);
     for (const id of ids) delete target.sessions[id];
     if (pending && sessionCount(pending)) { adopt(pending); return; }
+    if (document.hidden) listen(true); else earsAt = -1e9;
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
   es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data) as AssetVersions));
@@ -249,7 +251,7 @@ const look = () => {
 view.addEventListener('contextrestored', () => { if (!$('guide').hidden) renderGuide(); });
 document.addEventListener('visibilitychange', look);
 for (const ev of ['pageshow', 'online']) window.addEventListener(ev, look);
-setInterval(() => { if (!document.hidden) stream.check(); }, 1000);
+setInterval(() => { if (document.hidden) listen(true); else stream.check(); }, 1000);
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS) adopt(pending); }, 1000);
 
 // ------------------------------------------------------------ dev mode: live reload (npm run dev)
@@ -339,13 +341,15 @@ function frame(ts: number) {
   if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) { world.flyTo(restoreFocus); restoreFocus = null; }
   // btop covers the canvas; the world keeps walking underneath (no hidden render)
   if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else { if (ts - groupsAt > 250) { refreshGroups(); groupsAt = ts; } world.frame(dt); }
-  if (ts - earsAt > 250) {
-    earsAt = ts;
-    const busy = sysFresh() ? sysHist.last!.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
-    const [view, places] = btopOn ? [all, [{ sid: '', kind: 'rack' as const, ...all, busy }]] : world.ears(busy);
-    if (view) sounds.place(view, places);
-  }
+  if (ts - earsAt > 250) { earsAt = ts; listen(); }
   requestAnimationFrame(frame);
+}
+/** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
+function listen(step = false) {
+  if (step) world.step(0);
+  const busy = sysFresh() ? sysHist.last!.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
+  const [at, places] = btopOn ? [all, [{ sid: '', kind: 'rack' as const, ...all, busy }]] : world.ears(busy);
+  if (at) sounds.place(at, places);
 }
 
 // The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.

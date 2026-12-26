@@ -66,6 +66,7 @@ function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   const tips = [];
   const acts = [];
   const thoughts = [];
+  const sent = [];
   let hides = 0;
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
@@ -75,13 +76,14 @@ function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
     openThoughts: (sid, aid) => thoughts.push([sid, aid]), hideTip: () => { hides++; },
+    onSent: (...a) => sent.push(a),
     ...(board ? { board } : {}),
   });
   globalThis.setInterval = realSetInterval;
   const [bar, card] = wrap.children.slice(1);
   city.setActive(true);
   return {
-    city, view, card, bar, tips, acts, thoughts, state, get hides() { return hides; },
+    city, view, card, bar, tips, acts, thoughts, sent, state, get hides() { return hides; },
     /** One session on the map (replaces all others). */
     set session(s) { state.sessions = s ? { [s.id]: s } : {}; }, get session() { return Object.values(state.sessions)[0] || null; },
     set sessions(list) { state.sessions = Object.fromEntries(list.map((s) => [s.id, s])); },
@@ -169,6 +171,33 @@ test('node: no actors, paths or walkers, stable cached packages, chip, board and
   assert.ok(!K.node);
   picker.value = 'node'; picker.fire('change'); h.tick();
   assert.equal(K.actors.size, 0);
+});
+
+test('node: its lines and what runs there can be heard, a town and a sleeping node cannot', () => {
+  const h = harness({ islands: true, w: 1500, h: 940 }), sid = 'world-brimstone';
+  h.session = mkSession(sid, [agent('a', 0), agent('b', 1)]);
+  h.tick(80, 6);
+  const { a, b } = h.session.agents, work = () => h.city.ears(0.5)[1].find((p) => p.sid === sid).work;
+  /** Something happens now. */
+  const news = (f) => { h.advance(100); f(h.clock); h.session.lastAt = h.clock; h.city.frame(0.1); };
+  assert.deepEqual([h.sent, work()], [[], []], 'nothing yet');
+  news((at) => { Object.assign(a, { station: 'computer', toolAt: at }); Object.assign(b, { station: 'microscope', toolAt: at }); });
+  assert.equal(h.sent.length, 1, 'two lines that blink at once are one signal');
+  const [from, flashes, failed] = h.sent[0], K = h.city.debug.countries.get(sid), [read, edit] = ['microscope', 'computer'].map((id) => work().find((w) => w.station === id));
+  assert.deepEqual([from, failed, flashes.length, work().length, read.calls, edit.calls], [sid, false, 4, 2, 1, 1]);
+  assert.ok(K.wc.x < read.x && read.x < edit.x && edit.x < K.wc.x + K.city.w, 'each where its station is');
+  h.tick(80, 20);
+  assert.equal(h.sent.length, 1, 'once for each call');
+  news((at) => { a.result = { station: 'computer', ok: false, at }; });
+  assert.deepEqual([h.sent.length, h.sent[1][2]], [2, true]);
+  assert.deepEqual(work().map((w) => w.station), ['microscope'], 'this one is over');
+  const all = (status) => { for (const x of Object.values(h.session.agents)) x.status = status; };
+  news(() => { h.session.ended = true; all('idle'); });
+  assert.deepEqual([h.sent.length, work()], [2, undefined], 'the session ends: its lines blink, but it sleeps');
+  const picker = h.bar.children[0]; picker.value = 'city'; picker.fire('change');
+  news(() => { h.session.ended = false; all('working'); });
+  news((at) => { a.toolAt = at; });
+  assert.deepEqual([h.sent.length, work()], [2, undefined], 'a town has bells instead');
 });
 
 test('city view: a pruned agent replaced by a new one (same street size) gets the new one a house', () => {

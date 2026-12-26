@@ -545,6 +545,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       heard = hear(view, places);
       ambience?.set(heard);
     },
+    /** A trace of a computer node blinks: a beep for every flash. */
+    beep(sid: string, flashes: [on: number, off: number][], failed: boolean) { if (prefs.notes) ambience?.beep(sid, flashes, failed); },
     event(ev: LabEvent, session: Session | undefined) {
       if (ev.type === 'tool_start' && prefs.notes && events.live(ev)) ambience?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
