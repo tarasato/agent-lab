@@ -4,7 +4,7 @@ import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
 import type { Run, Phase, Worker } from '/lib/runs.mjs';
 import type { Agent, Session } from '/lib/types.mjs';
 import type { City, Point, Rect } from '/lib/city.mjs';
-import { hash, SLEEP_MS } from '/lib/world.mjs';
+import { hash } from '/lib/world.mjs';
 import type { DcLink } from '/lib/world.mjs';
 
 export type Style = 'city' | 'node';
@@ -278,13 +278,6 @@ export function parcel(b: NodeBoard, sid: string): City {
 export function activeStation(a: Agent, station: string): Station | null {
   if (a.status !== 'working' || station === 'coffee' || station === 'waiting') return null;
   return stations.find(id => id === station) || 'console';
-}
-
-/** The station whose trace is lit. A long call or a long thought sends no events, so an agent that went
- * quiet (`shown` on its coffee break) keeps the light on while its call is open, or for ten minutes. */
-export function litStation(a: Agent, shown: string, now: number) {
-  const open = (a.toolAt ?? 0) > (a.result?.at ?? 0) || now - a.lastAt < SLEEP_MS;
-  return activeStation(a, shown === 'coffee' && open ? a.station : shown);
 }
 
 // The run from each package to its row bus is private, the side trunks are shared.

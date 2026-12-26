@@ -5,6 +5,7 @@
 // it can (≈ = estimated) and shows "—" for what only Claude Code knows.
 import { sessionRepos } from './state.mjs';
 import { foreignAgent } from './agents.mjs';
+import { atWork } from './world.mjs';
 import type { AgentGroup } from './groups.mjs';
 import type { Agent, RateLimit, Session, StatusLine, TokenRate } from './types.mjs';
 
@@ -200,14 +201,13 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | n
 
 /**
  * Agents in the session that have not finished: the lab head plus sub-agents.
- * idle = coffee break (turn done, or nothing happened for idleAfterMs).
+ * idle = coffee break (turn done, or no longer atWork).
  */
-export function agentCounts(session: Pick<Session, 'agents'> | null | undefined, nowMs: number, idleAfterMs = 75 * 1000): { working: number; idle: number; total: number } {
+export function agentCounts(session: Pick<Session, 'agents'> | null | undefined, nowMs: number): { working: number; idle: number; total: number } {
   let working = 0, idle = 0;
   for (const a of Object.values<Agent>((session && session.agents) || {})) {
     if (a.status === 'done') continue;
-    const isIdle = a.status === 'idle' || (a.status === 'working' && nowMs - a.lastAt > idleAfterMs);
-    if (isIdle) idle++; else working++;
+    if (a.status === 'waiting' || atWork(a, nowMs)) working++; else idle++;
   }
   return { working, idle, total: working + idle };
 }
@@ -249,13 +249,13 @@ export interface CountryStatus {
  * its home repo, agents working / idle / waiting for approval, ultracode and the permission mode. Unknown values are null / '' (shown
  * as "—"), estimates are flagged (≈) the same way the herald board does.
  */
-export function countryStatus(s: Session | null | undefined, nowMs: number, idleAfterMs = 75 * 1000): CountryStatus {
+export function countryStatus(s: Session | null | undefined, nowMs: number): CountryStatus {
   if (!s) return { ctx: null, ctxEst: false, cost: null, costEst: false, branch: '', working: 0, idle: 0, waiting: 0, total: 0, ultra: false, perm: null };
   const head = (s.agents && s.agents.main) || null;
   const c = ctxInfo(s, head, nowMs);
   const sl = freshSl(s, nowMs), known = lastSl(s);
   const hasCost = !!(known && Number.isFinite(known.cost));
-  const n = agentCounts(s, nowMs, idleAfterMs);
+  const n = agentCounts(s, nowMs);
   let waiting = 0;
   for (const a of Object.values<Agent>(s.agents || {})) if (a.status === 'waiting') waiting++;
   const home = s.homeRepo && s.repos && s.repos[s.homeRepo];

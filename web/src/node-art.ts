@@ -8,7 +8,7 @@ import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
 import { agentCount, colors, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, litStation, BURST, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, BURST, TRAVEL } from './node.js';
 import type { Chip, FibrePath, NodeBoard, PhaseBlock, Station } from './node.js';
 
 const palettes = [
@@ -345,7 +345,7 @@ const layers = new WeakMap<NodeBoard, { cv: HTMLCanvasElement | OffscreenCanvas;
 /** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
  * waits or has just stopped keeps the trace of its last station. */
 function power(c: Chip, now: number, effective: (a: Agent) => string) {
-  const a = c.agent, waiting = a.status === 'waiting', st = litStation(a, effective(a), now);
+  const a = c.agent, waiting = a.status === 'waiting', st = activeStation(a, effective(a));
   const fail = !!a.result && !a.result.ok && now - a.result.at < 3000;
   const i = blocks.findIndex(b => b.id === (st || c.lane));
   return { st, fail, waiting, on: !!st || waiting, block: blocks[i], color: waiting ? CPAL.amber : fail ? CPAL.red : i < 0 ? '#7991aa' : accents[i] };

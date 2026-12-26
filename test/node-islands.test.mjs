@@ -418,17 +418,6 @@ test('a call blinks all the way from the controller to the agent of a run; the l
   assert.deepEqual(look(13510), ['feed,step,b', ''], 'the step is done: such news does not wait');
 });
 
-test('an agent that went quiet keeps its trace while its call is open, or for ten minutes', () => {
-  const a = { status: 'working', station: 'flask', toolAt: 100, result: { ok: true, at: 50 }, lastAt: 100 };
-  const later = 100 + 3_600_000;
-  assert.equal(N.litStation(a, 'coffee', later), 'flask', 'a call that takes an hour');
-  a.result.at = 200;
-  assert.equal(N.litStation(a, 'coffee', later), null);
-  assert.equal(N.litStation(a, 'coffee', 100 + 599_000), 'flask', 'thinks for a while');
-  assert.equal(N.litStation(a, 'computer', later), 'computer', 'what the map shows comes first');
-  assert.equal(N.litStation({ ...a, status: 'idle' }, 'coffee', 200), null);
-});
-
 test('idle boards and fibres are still, reduced motion uses fixed directional arrows', () => {
   const state = createState(), b = N.newBoard();
   event(state, 'main', 'stop');

@@ -142,8 +142,9 @@ test('busy crew → pipe hum; workflow phases colour the pulses', () => {
   assert.ok(n(1).level < n(3).level && n(3).level < n(7).level);
   assert.equal(n(7).level, 1); assert.equal(n(30).level, 1);
   assert.ok(n(7).speed > n(1).speed);
-  // idle agents (no event for 75 s) do not hum
-  assert.equal(ambience(ses({ head: { lastAt: NOW - 80_000 } }), NOW).hum.working, 0);
+  // a long thought still hums, an agent that sent nothing for ten minutes does not
+  assert.equal(ambience(ses({ head: { lastAt: NOW - 590_000 } }), NOW).hum.working, 1);
+  assert.equal(ambience(ses({ head: { lastAt: NOW - 610_000 } }), NOW).hum.working, 0);
 });
 
 test('guide: every ambience effect has an entry with text, source and levels', () => {

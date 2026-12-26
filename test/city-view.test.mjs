@@ -68,7 +68,7 @@ function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = (fn) => { intervals.push(fn); return 0; };
   const city = createWorld({
-    islands, view, T: I18N.en, now: () => clock, idleAfter: 60000,
+    islands, view, T: I18N.en, now: () => clock,
     looks: () => ({ coat: '#336699', skin: '#ffddaa', hair: '#222222', phase: 0, hairStyle: 'short', goggles: null }),
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),

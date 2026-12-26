@@ -58,7 +58,7 @@ const GLYPHS = {
 };
 const GLYPH_COLOR = { btop: '#7dff6a', guide: '#ff9bea', panel: '#3ef0ff' };
 export function createWorld(env) {
-    const { view, now, idleAfter } = env;
+    const { view, now } = env;
     const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island };
     const getState = env.getState || (() => ({ sessions: {}, links: [] }));
     // sid may be null / undefined (nothing selected): no session then
@@ -539,7 +539,7 @@ export function createWorld(env) {
             return;
         // (refreshWorld sets wc together with city)
         if (nowMs - K.ambAt > AMB_MS || nowMs < K.ambAt) {
-            K.amb = ambience(s, nowMs, { idleAfterMs: idleAfter });
+            K.amb = ambience(s, nowMs);
             K.ambAt = nowMs;
         }
         if (K.node)
@@ -1005,7 +1005,7 @@ export function createWorld(env) {
         const nowMs = now();
         boardList = world.countries.map((c) => {
             const K = countries.get(c.sid), s = getSession(c.sid);
-            const st = s ? countryStatus(s, nowMs, idleAfter) : { working: 0, idle: 0, waiting: 0 };
+            const st = s ? countryStatus(s, nowMs) : { working: 0, idle: 0, waiting: 0 };
             const sleeping = !K || K.sleeping;
             return { sid: c.sid, name: c.name, color: c.color, working: sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping };
         });
@@ -1694,7 +1694,7 @@ export function createWorld(env) {
         if (city.river && !K.sleeping && vis({ x: 0, y: city.core.y, w: city.w, h: city.h - city.core.y }, 0))
             CA.drawRiverFx(city.river.pts, t);
         if (city.amenities.length) {
-            const n = s ? agentCounts(s, nowMs, idleAfter) : { working: 0, idle: 0 };
+            const n = s ? agentCounts(s, nowMs) : { working: 0, idle: 0 };
             for (const am of city.amenities)
                 if (vis(am, 30))
                     CA.drawAmenityFx(am, t, { working: n.working, idle: n.idle, cpu: sys && sys.on ? sys.cpu ?? null : null, sleeping: K.sleeping });
@@ -1716,7 +1716,7 @@ export function createWorld(env) {
             }
         }
         // landmarks on the plaza
-        const working = s ? agentCounts(s, nowMs, idleAfter).working : 0;
+        const working = s ? agentCounts(s, nowMs).working : 0;
         for (const m of city.landmarks)
             if (vis(m, 30))
                 CA.drawLandmark(m, t, { sys, conn: connState(), alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping, working, color: K.wc && K.wc.color });
@@ -2264,7 +2264,7 @@ export function createWorld(env) {
     }
     /** A country's own status row (its banner): ctx · cost · branch · agents working / idle / waiting. */
     function statusSegs(K, nowMs) {
-        const st = countryStatus(getSession(K.sid), nowMs, idleAfter);
+        const st = countryStatus(getSession(K.sid), nowMs);
         const dash = '—', dim = '#8a93b8', sep = [' · ', '#5b6588'];
         const pc = st.ctx == null ? dim : st.ctx < 50 ? '#7dff9a' : st.ctx < 80 ? '#ffe066' : '#ff6b6b';
         // agents first (always known), then what the status line knows: unknown values are left out
@@ -2634,7 +2634,7 @@ export function createWorld(env) {
     function heraldRuns(sid) { return countries.get(sid)?.wc?.runs?.visible.slice(-4) || []; }
     function boardLines(s, nowMs) {
         const { lines: sl } = statusLines(s, s.agents.main, nowMs);
-        const n = agentCounts(s, nowMs, idleAfter);
+        const n = agentCounts(s, nowMs);
         const G = '#7dff9a', Dm = '#3f8f57';
         const agentRow = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
         const lines = [...sl, agentRow];
@@ -2929,7 +2929,7 @@ export function createWorld(env) {
                 return;
             }
             const [name, meaning] = T.city.legend[AMENITY_LEGEND[am.id] || am.id] || [am.id, ''];
-            const n = s ? agentCounts(s, now(), idleAfter) : { working: 0, idle: 0, total: 0 };
+            const n = s ? agentCounts(s, now()) : { working: 0, idle: 0, total: 0 };
             const sys = sysInfo();
             const live = am.id === 'market' ? `${T.city.amenity.lanterns}: ${Math.min(6, n.working)} (${n.working} ${T.monitor.working})`
                 : am.id === 'temple' ? `${T.city.amenity.candles}: ${Math.min(5, n.idle)} (${n.idle} ${T.monitor.idle})`
@@ -2950,7 +2950,7 @@ export function createWorld(env) {
             html = `<div class="row"><b>${esc(quarterName(K, q))}</b>${closeX()}</div>${rows}`;
         }
         else if (selected.kind === 'flag' || (selected.kind === 'landmark' && selected.act === 'fly')) {
-            const st = countryStatus(s, now(), idleAfter);
+            const st = countryStatus(s, now());
             const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${st.working} ${T.monitor.working} · ${st.idle} ${T.monitor.idle}${st.waiting ? ` · ${st.waiting} ${T.groups.waiting}` : ''}`;
             html = `<div class="row"><i class="dot" style="background:${K.wc.color}"></i> <b>${esc(K.wc.name)}</b>${K.sleeping ? `<span class="type">${esc(T.city.asleep)}</span>` : ''}${closeX()}</div>
         <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div>

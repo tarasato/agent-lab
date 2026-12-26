@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX, sessionPriority } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack, spansAt, pinBoards } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, atWork, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack, spansAt, pinBoards } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -124,6 +124,16 @@ test('world: sleeping after 10 quiet minutes or when ended, never while an agent
   applyEvent(st, ev({ sid: 'q', type: 'session_end' }));
   assert.equal(isSleeping(s, T0 + 1000), true, 'ended');
   assert.equal(countries(st, T0 + 1000)[0].sleeping, true);
+});
+
+test('an agent is at work while its call is open, however long that takes, or until it was quiet for ten minutes', () => {
+  const a = { status: 'working', toolAt: T0, result: { station: 'flask', ok: true, at: T0 - 50 }, lastAt: T0 };
+  assert.equal(atWork(a, T0 + 6 * SLEEP_MS), true, 'its call takes an hour');
+  a.result.at = T0 + 100;
+  assert.equal(atWork(a, T0 + SLEEP_MS - 1), true, 'it thinks for a while');
+  assert.equal(atWork(a, T0 + SLEEP_MS), false);
+  assert.equal(atWork({ status: 'working', result: null, lastAt: T0 }, T0 + 1000), true, 'nothing called yet');
+  for (const status of ['idle', 'waiting', 'done']) assert.equal(atWork({ ...a, status }, T0 + 1), false, status);
 });
 
 test('world: signature changes with the city layout or the repo list only', () => {

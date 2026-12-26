@@ -16,12 +16,11 @@ import * as CA from './city-art.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
-import { flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
+import { atWork, flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
 import { countryStatus, rateInfo, agentPerm, permLabel, permColor } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 
 const { PAL } = A;
-const IDLE_AFTER = 75 * 1000;
 
 // ------------------------------------------------------------ state
 const T: Strings = I18N.en;
@@ -42,7 +41,7 @@ const namesFor = (sid: string | null): Record<string, string> => displayNames(si
 const view = document.getElementById('lab') as HTMLCanvasElement;
 const vctx = view.getContext('2d')!;
 const world = createWorld({
-  islands: true, view, T, now, looks: (k: string) => looks(k), idleAfter: IDLE_AFTER,
+  islands: true, view, T, now, looks: (k: string) => looks(k),
   getState: () => state,
   getSession: (sid: string) => state.sessions[sid] || null,
   getNames: (sid: string) => namesFor(sid),
@@ -296,9 +295,8 @@ function focusId(): string | null {
 // side panel and the camera's top margin (the board's height) swapped with it, the world flickered.
 function autoFocus(): string | null { autoSid = stickyFocus(state, autoSid, now()); return autoSid; }
 function effectiveStation(agent: Agent): string {
-  if (agent.status === 'idle') return 'coffee';
   if (agent.status === 'waiting') return 'waiting';
-  if (agent.status === 'working' && now() - agent.lastAt > IDLE_AFTER && agent.station !== 'waiting') return 'coffee';
+  if (agent.status === 'idle' || agent.status === 'working' && !atWork(agent, now())) return 'coffee';
   return agent.station === 'robotarm' ? 'tube' : agent.station || 'console';
 }
 
@@ -337,7 +335,7 @@ let boardHits: BoardHit[] = [], boardLists = false, btopNvtop = false;
 function boardCountries(): BoardCountry[] {
   const nowMs = now();
   return worldCountries(state, nowMs).map((c) => {
-    const st = countryStatus(state.sessions[c.sid], nowMs, IDLE_AFTER);
+    const st = countryStatus(state.sessions[c.sid], nowMs);
     return { sid: c.sid, name: c.name, color: c.color, working: c.sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping: c.sleeping };
   });
 }

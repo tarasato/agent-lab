@@ -7,7 +7,7 @@ import type { LegendEntry } from './ambience.mjs';
 
 // What makes a station appear when it is not a tool call.
 const EVENT_TRIGGERS: Record<string, string[]> = {
-  coffee: ['Stop', 'idle 75 s'],
+  coffee: ['Stop', 'quiet 10 min'],
   waiting: ['PermissionRequest', 'Notification (permission)'],
   recycle: ['PreCompact'],
   console: ['TodoWrite', 'ToolSearch', 'Skill', '…'],
