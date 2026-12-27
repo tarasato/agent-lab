@@ -3,7 +3,7 @@
 // How the disk, the keyboard and the printer ring was measured on recordings of real ones; none is played.
 export const RATE = 32000;
 /** Add a tone that fades away (`fade`, 1/s): each sample follows from the two before it. */
-export function ring(into, hz, loud, fade = 0, turn = 0) {
+function ring(into, hz, loud, fade = 0, turn = 0) {
     const step = 2 * Math.PI * hz / RATE, less = Math.exp(-fade / RATE), k = 2 * less * Math.cos(step), l = less * less;
     let a = loud * Math.sin(turn - step) / less, b = loud * Math.sin(turn);
     for (let i = 0; i < into.length; i++) {

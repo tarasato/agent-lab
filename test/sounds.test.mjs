@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadTake, pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
-import { chime, chimes } from '../public/chimes.js';
-import { builtIn, takesOf } from '../public/presets.js';
+import { pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
 import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
@@ -11,18 +9,6 @@ const phrase = (...files) => ({ phrase: 'Test tone', files });
 
 test('the menu has the same texts in every language', () => {
   for (const lang of Object.values(I18N)) assert.deepEqual(Object.keys(lang.sound).sort(), Object.keys(I18N.en.sound).sort());
-});
-
-test('the built-in sounds are heard at once, never clip and have faded away at their end', () => {
-  assert.deepEqual(Object.keys(chimes), ['main', 'sub', 'failed']);
-  for (const kind of Object.keys(chimes)) {
-    const wave = chime(kind), peak = (part) => part.reduce((most, v) => Math.max(most, Math.abs(v)), 0);
-    assert.ok(wave.length > 0.5 * 32000 && wave.length < 3 * 32000, kind);
-    assert.ok(peak(wave.subarray(0, 640)) > 0.1, `${kind} starts within 20 ms`);
-    assert.ok(peak(wave) > 0.5 && peak(wave) < 0.95, `${kind}: ${peak(wave)}`);
-    assert.ok(peak(wave.subarray(-320)) < 0.01, `${kind} ends without a click`);
-    assert.deepEqual(chime(kind), wave, 'always the same');
-  }
 });
 
 test('pick a phrase first, then a take, excluding the previous file across phrases', () => {
@@ -268,39 +254,41 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    preset: null, quota: true, session: true, spawn: true, ambient: false, notes: true, ambientVolume: 50 });
-  stored.getItem = () => JSON.stringify({ preset: '', quota: false, session: 'no' });
-  assert.deepEqual(readSettings(), { ...defaults, preset: '', quota: false }, 'the built-in sounds were chosen');
+    preset: '', quota: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50 });
+  stored.getItem = () => JSON.stringify({ preset: 'Studio', quota: false, session: 'no' });
+  assert.deepEqual(readSettings(), { ...defaults, preset: 'Studio', quota: false });
   stored.getItem = () => JSON.stringify({ preset: 7 });
   assert.deepEqual(readSettings(), defaults);
-  stored.getItem = () => JSON.stringify({ ambient: true, notes: false, ambientVolume: -3 });
-  assert.deepEqual(readSettings(), { ...defaults, ambient: true, notes: false, ambientVolume: 0 });
-  stored.getItem = () => JSON.stringify({ ambient: 'yes', ambientVolume: '80' });
+  stored.getItem = () => JSON.stringify({ ambient: true, ambientVolume: -3, calls: false, callsVolume: 80 });
+  assert.deepEqual(readSettings(), { ...defaults, ambient: true, ambientVolume: 0, callsVolume: 80 });
+  stored.getItem = () => JSON.stringify({ ambient: 'yes', ambientVolume: '80', calls: 1, callsVolume: null });
   assert.deepEqual(readSettings(), defaults);
 });
 
+test('settings from the time when the tool calls were a part of the ambient sound: what was heard is heard', (t) => {
+  t.after(() => { delete globalThis.localStorage; });
+  const read = (saved) => {
+    globalThis.localStorage = { getItem: () => JSON.stringify(saved) };
+    const { ambient, ambientVolume, calls, callsVolume } = readSettings();
+    return [ambient, ambientVolume, calls, callsVolume];
+  };
+  assert.deepEqual(read({ ambient: true, notes: true, ambientVolume: 30 }), [true, 30, true, 30]);
+  assert.deepEqual(read({ ambient: true, notes: false, ambientVolume: 30 }), [true, 30, false, 30]);
+  assert.deepEqual(read({ ambient: true, ambientVolume: 30 }), [true, 30, true, 30], 'the bells were on at first');
+  assert.deepEqual(read({ ambient: false, notes: true, ambientVolume: 30 }), [false, 30, false, 30]);
+  assert.deepEqual(read({ volume: 65 }), [false, 50, false, 50]);
+  assert.deepEqual(read({ ambient: true, notes: true, ambientVolume: 30, calls: false, callsVolume: 70 }), [true, 30, false, 70]);
+});
+
 test('every take of an alert is heard about as often, none twice in a row', () => {
-  const own = { id: 'p', name: 'P', sounds: { main: [phrase(builtIn), phrase('a.wav'), phrase('b.wav')] } };
-  const heard = {};
+  const takes = ['a.wav', 'b.wav', 'c.wav'], heard = {};
   let previous, seed = 7;
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   for (let i = 0; i < 3000; i++) {
-    const take = pickTake(takesOf(own, 'main'), previous, random);
+    const take = pickTake(takes.map(take => phrase(take)), previous, random);
     assert.notEqual(take, previous);
     heard[take] = (heard[take] ?? 0) + 1;
     previous = take;
   }
-  for (const take of [builtIn, 'a.wav', 'b.wav']) assert.ok(heard[take] > 900, `${take}: ${heard[take]}`);
-});
-
-test('when a file cannot be played, the built-in sound steps in, if the alert has one', async () => {
-  let fell = 0;
-  const load = (take) => { if (take !== builtIn) throw Error('gone'); return take; };
-  assert.equal(await loadTake('main', 'a.wav', async (take) => take, () => fell++), 'a.wav');
-  assert.equal(await loadTake('main', builtIn, load, () => fell++), builtIn);
-  assert.equal(fell, 0);
-  assert.equal(await loadTake('main', 'a.wav', load, () => fell++), builtIn);
-  assert.equal(fell, 1);
-  await assert.rejects(loadTake('spawn', 'a.wav', load, () => fell++), /gone/);
-  assert.equal(fell, 1);
+  for (const take of takes) assert.ok(heard[take] > 900, `${take}: ${heard[take]}`);
 });

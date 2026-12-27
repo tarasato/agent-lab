@@ -1,8 +1,9 @@
-// The ambient sound: what is heard at a place on the map, and the audio graph that plays it
+// The sounds of the map: what is heard at a place, and the audio graphs of the ambient sound and of the tool calls
 // (on a stand-in for the Web Audio API that records what is connected, started and stopped).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { beds, createAmbience, hear } from '../public/ambient.js';
+import { createCalls } from '../public/calls.js';
 import { machines, RATE } from '../public/machines.js';
 import { stationFor } from '../lib/mapping.mjs';
 
@@ -104,17 +105,19 @@ class Context {
     return { duration: length / rate, getChannelData: (c) => data[c] };
   }
 }
-const start = (level) => {
+const start = (create, level) => {
   const ctx = new Context(), out = new Node(ctx, 'out');
-  return { ctx, out, ambience: createAmbience(ctx, out, level), playing: () => ctx.sources.filter((s) => s.reaches(out)) };
+  return { ctx, out, layer: create(ctx, out, level), playing: () => ctx.sources.filter((s) => s.reaches(out)) };
 };
+/** The nodes through which everything reaches `out`. */
+const waysOut = (ctx, out) => [...new Set(ctx.sources.flatMap(function up(n) { return [...n.to].flatMap((m) => (m === out ? [n] : m instanceof Node ? up(m) : [])); }))];
 const only = (...on) => {
   const each = (f) => Object.fromEntries(beds.map((b) => [b, f(b)]));
   return { gain: each((b) => (on.includes(b) ? 1 : 0)), pan: each(() => 0), busy: each(() => 0), at: { here: { gain: 1, pan: -0.5 } } };
 };
 
 test('ambience: only what is heard is connected, a place that was left is dropped after it faded out', () => {
-  const { ctx, ambience, playing } = start();
+  const { ctx, layer: ambience, playing } = start(createAmbience);
   assert.equal(playing().length, 0);
   ambience.set(only('sea'));
   assert.ok(playing().length && playing().every((s) => s.kind !== 'tone'), 'the sea is noise');
@@ -133,39 +136,39 @@ const calls = [['Read'], ['Edit'], ['Bash', { command: 'ls' }], ['Bash', { comma
   ['WebFetch'], ['mcp__docs__find'], ['TodoWrite'], ['Agent'], ['SendMessage']];
 const place = (kind, more) => ({ ...only(), at: { here: { gain: 1, pan: -0.5, kind, ...more } } });
 
-test('ambience: in a town every tool has a bell of its own, rung from the side of its session', () => {
-  const { ctx, ambience } = start(), pitches = new Set();
-  assert.equal(ambience.note('computer', 'here'), false, 'nobody is on the screen yet');
-  ambience.set(place('city'));
+test('calls: in a town every tool has a bell of its own, rung from the side of its session', () => {
+  const { ctx, layer } = start(createCalls), pitches = new Set();
+  assert.equal(layer.note('computer', 'here'), false, 'nobody is on the screen yet');
+  layer.set(place('city'));
   for (const [tool, input] of calls) {
     ctx.currentTime += 1;
     const before = ctx.sources.length;
-    assert.equal(ambience.note(stationFor(tool, input), 'here'), true, tool);
+    assert.equal(layer.note(stationFor(tool, input), 'here'), true, tool);
     const [first] = ctx.sources.slice(before), pan = [...[...first.to][0].to][0];
     pitches.add(first.frequency.value);
     assert.equal([...pan.to].find((n) => n.kind === 'pan').pan.value, -0.5);
   }
   assert.equal(pitches.size, calls.length);
   ctx.currentTime += 1;
-  assert.equal(ambience.note('computer', 'elsewhere'), false);
-  assert.equal(ambience.note('nowhere', 'here'), false);
-  assert.equal(ambience.note(undefined, 'here'), false);
-  ambience.set(place('node'));
-  assert.equal(ambience.note('computer', 'here'), false, 'a computer node has no bells');
+  assert.equal(layer.note('computer', 'elsewhere'), false);
+  assert.equal(layer.note('nowhere', 'here'), false);
+  assert.equal(layer.note(undefined, 'here'), false);
+  layer.set(place('node'));
+  assert.equal(layer.note('computer', 'here'), false, 'a computer node has no bells');
 });
 
-test('ambience: the speaker of a computer node beeps once for every flash of a line, an octave lower after a failure', () => {
-  const { ctx, out, ambience } = start(), flashes = [[0, 130], [240, 400], [510, 640], [750, 950]];
+test('calls: the speaker of a computer node beeps once for every flash of a line, an octave lower after a failure', () => {
+  const { ctx, out, layer } = start(createCalls), flashes = [[0, 130], [240, 400], [510, 640], [750, 950]];
   const beep = (failed) => {
-    if (!ambience.beep('here', flashes, failed)) return null;
+    if (!layer.beep('here', flashes, failed)) return null;
     const tone = ctx.sources.at(-1), [hit] = tone.to, from = ctx.currentTime;
     const on = hit.gain.plan.filter(([v], i, all) => v && all[i + 1]?.[0] === v).map(([, at]) => at - from), off = hit.gain.plan.filter(([v], i) => !v && i % 4 === 3).map(([, at]) => at - from);
     return { tone, hit, times: on.map((t, i) => [t, off[i]].map((s) => Math.round(s * 1000))) };
   };
   assert.equal(beep(), null, 'nobody is on the screen yet');
-  ambience.set(place('city'));
+  layer.set(place('city'));
   assert.equal(beep(), null, 'towns have bells');
-  ambience.set(place('node'));
+  layer.set(place('node'));
   ctx.currentTime = 5;
   const call = beep();
   assert.deepEqual(call.times, flashes.map(([on, off]) => [on + 2, off]), 'as long as the line is lit');
@@ -181,25 +184,25 @@ test('ambience: the speaker of a computer node beeps once for every flash of a l
   assert.ok(loud.every((v, i) => !i || v < loud[i - 1]), 'a busy crew beeps softer: ' + loud);
 });
 
-test('ambience: at a computer node the machine for that kind of work runs while the call is open', () => {
-  const { ctx, out, ambience } = start(), work = (...on) => place('node', { work: on.map(([station, count = 1, pan = 0.2]) => ({ station, calls: count, pan })) });
+test('calls: at a computer node the machine for that kind of work runs while the call is open', () => {
+  const { ctx, out, layer } = start(createCalls), work = (...on) => place('node', { work: on.map(([station, count = 1, pan = 0.2]) => ({ station, calls: count, pan })) });
   const running = () => ctx.sources.filter((s) => s.kind === 'loop' && s.reaches(out) && !s.end), goal = (s) => [...s.to][0].gain.plan.at(-1)[0];
-  ambience.set(work());
+  layer.set(work());
   assert.equal(running().length, 0, 'quiet');
-  ambience.set(work(['microscope'], ['console']));
+  layer.set(work(['microscope'], ['console']));
   assert.equal(running().length, 1, 'thinking makes no noise');
   const [disk] = running(), before = goal(disk);
   assert.equal([...[...disk.to][0].to][0].pan.value, 0.2);
-  ctx.currentTime = 0.25; ambience.set(work(['microscope', 3]));
+  ctx.currentTime = 0.25; layer.set(work(['microscope', 3]));
   assert.deepEqual(running(), [disk], 'it goes on');
   assert.ok(goal(disk) > before, 'three at once are louder');
-  ctx.currentTime = 30; ambience.set(work(['microscope', 3]));
+  ctx.currentTime = 30; layer.set(work(['microscope', 3]));
   assert.ok(goal(disk) < before, 'a long job moves into the background');
-  ambience.set(work(['computer']));
+  layer.set(work(['computer']));
   assert.deepEqual([running().length, running()[0] === disk, goal(disk), disk.end], [1, false, 0, 30.6], 'another kind of work, another machine');
   disk.onended();
   assert.ok(!disk.reaches(out));
-  ambience.set(only());
+  layer.set(only());
   assert.equal(running().length, 0, 'the camera left');
 });
 
@@ -216,13 +219,13 @@ test('machines: one for each kind of work, about as loud as the others, a loop t
   }
 });
 
-test('ambience: a burst of calls is thinned out and gets softer, and a note cleans up after itself', () => {
-  const { ctx, out, ambience } = start();
-  ambience.set(only());
+test('calls: a burst is thinned out and gets softer, and a note cleans up after itself', () => {
+  const { ctx, out, layer } = start(createCalls);
+  layer.set(only());
   const loud = [];
   for (let i = 0; i < 40; i++) {
     ctx.currentTime = 5 + i * 0.05;
-    if (ambience.note('flask', 'here')) loud.push(Math.max(...[...[...ctx.sources.at(-3).to][0].to][0].gain.plan.map(([v]) => v)));
+    if (layer.note('flask', 'here')) loud.push(Math.max(...[...[...ctx.sources.at(-3).to][0].to][0].gain.plan.map(([v]) => v)));
   }
   assert.ok(loud.length >= 10 && loud.length <= 20, `${loud.length} of 40`);
   assert.ok(loud.every((v, i) => !i || v < loud[i - 1]), String(loud));
@@ -233,20 +236,32 @@ test('ambience: a burst of calls is thinned out and gets softer, and a note clea
   assert.ok(!notes.some((s) => s.reaches(out)));
 });
 
-test('ambience: it steps back for an alert, and off means off', (t) => {
+test('the ambient sound and the tool calls are apart: each plays without the other', () => {
+  const busy = { ...place('node', { work: [{ station: 'microscope', calls: 1, pan: 0 }] }), ...{ gain: only('sea', 'rack').gain } };
+  const ambience = start(createAmbience), calls = start(createCalls);
+  ambience.layer.set(busy); calls.layer.set(busy);
+  assert.ok(ambience.playing().length > 10);
+  assert.equal(calls.playing().length, 1, 'only the machine');
+  assert.equal(calls.layer.beep('here', [[0, 100]]), true);
+  assert.equal(calls.playing().length, 2);
+  for (const { ctx, out } of [ambience, calls]) assert.equal(waysOut(ctx, out).length, 1);
+});
+
+test('both step back for an alert, and off means off', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { ctx, out, ambience, playing } = start(0.5);
-  ambience.set(only(...beds));
-  assert.ok(playing().length > 10);
-  const last = [...new Set(ctx.sources.flatMap(function up(n) { return [...n.to].flatMap((m) => (m === out ? [n] : m instanceof Node ? up(m) : [])); }))];
-  assert.equal(last.length, 1, 'one way out');
-  ctx.currentTime = 3; ambience.duck(2);
-  assert.deepEqual(last[0].gain.plan, [[0.3, 3], [1, 5]]);
-  const all = [...ctx.sources];
-  ambience.stop(); ambience.stop();
-  assert.ok(all.every((s) => s.end > 3 && s.end <= 4), 'every source ends');
-  assert.equal(ambience.note('flask', 'here'), false);
-  assert.ok(playing().length, 'it fades');
-  t.mock.timers.tick(1000);
-  assert.equal(playing().length, 0);
+  for (const create of [createAmbience, createCalls]) {
+    const { ctx, out, layer, playing } = start(create, 0.5);
+    layer.set({ ...only(...beds), at: { here: { gain: 1, pan: 0, kind: 'node', work: [{ station: 'computer', calls: 1, pan: 0 }] } } });
+    const all = [...ctx.sources], [last, ...others] = waysOut(ctx, out);
+    assert.ok(playing().length);
+    assert.equal(others.length, 0, 'one way out');
+    ctx.currentTime = 3; layer.duck(2);
+    assert.deepEqual(last.gain.plan, [[0.3, 3], [1, 5]]);
+    layer.stop();
+    assert.ok(all.every((s) => s.end > 3 && s.end <= 4), 'every source ends');
+    assert.equal(layer.note?.('flask', 'here') || layer.beep?.('here', [[0, 100]]) || false, false);
+    assert.ok(playing().length, 'it fades');
+    t.mock.timers.tick(1000);
+    assert.equal(playing().length, 0);
+  }
 });

@@ -1,8 +1,8 @@
-// The sound of the place the camera looks at: the sea, a town by day or by night, the Datacenter. A computer
-// node is quiet until something works there: then its speaker beeps as its lines blink, and the machine for
-// that kind of work runs (machines.ts). Made from noise and a few oscillators, there are no audio files. The
-// slow movement of each bed runs on the audio thread, so it goes on in a tab in the background.
-import { machines, RATE, type Reel } from './machines.js';
+// The ambient sound of the place the camera looks at: the sea, a town by day or by night, the Datacenter. A
+// computer node has none, there only its work is heard (calls.ts). Made from noise and a few oscillators, there
+// are no audio files. The slow movement of each bed runs on the audio thread, so it goes on in a tab in the
+// background.
+import { layer, type Layer } from './layer.js';
 
 /** Something on the map that can be heard. */
 export interface Place {
@@ -62,49 +62,12 @@ export function hear(view: View, places: Place[]): Mix {
   return mix;
 }
 
-/** The bell of each tool in a town, all of one pentatonic scale: whatever plays together fits. */
-const NOTES: Record<string, number> = {
-  flask: 261.63, centrifuge: 293.66, console: 329.63, microscope: 392, computer: 440,
-  rocket: 523.25, tube: 587.33, antenna: 659.26, summon: 783.99, talk: 880,
-};
-/** Seconds between two notes, at least. */
-const NOTE_GAP = 0.11;
-/** The beep of a PC that starts (Hz), and what its small speaker makes of a square wave: how loud each harmonic is. */
-const BEEP = 896, SPEAKER = [0, 0.8, 0, 0.43, 0, 0.2, 0, 0.07, 0, 0.03];
-/** Brings a bed to about -25 LUFS at full volume, so 15 dB below an alert at the volumes a new page starts with. */
-const LOUD = 1.4;
-
 type Work = (busy: number, seconds: number) => void;
-export interface Ambience {
-  set(mix: Mix, seconds?: number): void;
-  volume(level: number): void;
-  /** The bell of a tool, from the town where it was called. False = not heard (too soon, or off the screen). */
-  note(station: string | undefined, sid: string): boolean;
-  /**
-   * The speaker of a computer node: a beep for every flash of a line (when it is lit, ms from now), an
-   * octave lower if the call failed. It has one voice: a line that starts to blink takes over from the last.
-   */
-  beep(sid: string, flashes: [on: number, off: number][], failed?: boolean): boolean;
-  /** Step back while an alert plays. */
-  duck(seconds: number): void;
-  stop(): void;
-}
 
-export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1, random: () => number = Math.random): Ambience {
+export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1, random: () => number = Math.random): Layer {
+  const { amp, filter, chain, glide, texture, master, volume, duck, end } = layer(ctx, out, level, 3);
   const rate = ctx.sampleRate, sources: AudioScheduledSourceNode[] = [];
   const between = (lo: number, hi: number) => lo + random() * (hi - lo);
-  const amp = (value: number) => { const g = ctx.createGain(); g.gain.value = value; return g; };
-  const filter = (type: BiquadFilterType, hz: number, q = 0.7, db = 0) => {
-    const f = ctx.createBiquadFilter();
-    f.type = type; f.frequency.value = hz; f.Q.value = q; f.gain.value = db;
-    f.frequency.automationRate = 'k-rate'; // they only move slowly
-    return f;
-  };
-  /** Connect in a row and return the last one. */
-  const chain = <T extends AudioNode>(...nodes: [...AudioNode[], T]): T => {
-    nodes.reduce((a, b) => { a.connect(b); return b; });
-    return nodes[nodes.length - 1] as T;
-  };
   const tone = (type: OscillatorType, hz: number) => {
     const o = ctx.createOscillator();
     o.type = type; o.frequency.value = hz; o.start(); sources.push(o);
@@ -134,15 +97,6 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
     for (const [speed, share] of [[1, 0.6], [1.618, 0.4]]) chain(cycle(hz * speed, at => Math.sin(2 * Math.PI * at)).wave, amp(depth * share)).connect(param);
   };
 
-  /** A stereo loop, painted once. What runs over its end goes on at its start. */
-  function texture(seconds: number, hz: number, paint: (add: (at: number, length: number, pan: number, wave: (t: number) => number) => void) => void) {
-    const n = Math.round(seconds * hz), buffer = ctx.createBuffer(2, n, hz), left = buffer.getChannelData(0), right = buffer.getChannelData(1);
-    paint((at, length, pan, wave) => {
-      const l = Math.cos((pan + 1) * Math.PI / 4), r = Math.sin((pan + 1) * Math.PI / 4), from = Math.round(at * hz);
-      for (let i = 0, end = length * hz; i < end; i++) { const v = wave(i / hz), j = (from + i) % n; left[j] += v * l; right[j] += v * r; }
-    });
-    return buffer;
-  }
   /** Pink noise, different on both sides, its end faded into its start. */
   function noise(seconds: number) {
     const n = Math.round(seconds * rate), fade = Math.round(0.2 * rate), buffer = ctx.createBuffer(2, n, rate);
@@ -159,12 +113,6 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
     }
     return buffer;
   }
-
-  const master = amp(0), ducked = amp(1);
-  chain(master, filter('highpass', 48, 0.6), ducked, out);
-  const hall = ctx.createConvolver();
-  hall.buffer = texture(1.9, rate, add => { for (const side of [-1, 1]) { let v = 0; add(0, 1.88, side, t => { v += (random() * 2 - 1 - v) * (0.5 - 0.22 * t); return v * Math.exp(-t * 3.4); }); } });
-  chain(hall, amp(0.5), master);
 
   const hiss = noise(9.7);
 
@@ -263,63 +211,8 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
     strip[bed] = { gain, pan, until: 0 };
   }
 
-  const goals = new WeakMap<AudioParam, number>();
-  const glide = (param: AudioParam, value: number, seconds: number) => {
-    if (Math.abs((goals.get(param) ?? Infinity) - value) < 0.004) return;
-    goals.set(param, value);
-    param.cancelScheduledValues(ctx.currentTime);
-    param.setTargetAtTime(value, ctx.currentTime, Math.max(0.001, seconds / 3));
-  };
-  let at: Mix['at'] = {}, crowd = 0, last = -1, stopped = false;
-  /** Many at once play softer, so that a busy crew is a shimmer and not a hail. */
-  const share = (fade: number) => { crowd = 1 + crowd * Math.exp(-(ctx.currentTime - last) / fade); last = ctx.currentTime; return Math.sqrt(crowd); };
-
-  // ---------------------------------------------------------- a computer node
-  let wave: PeriodicWave | undefined;
-  /** What the speaker of each node plays now. */
-  const speakers = new Map<string, { hit: GainNode; tone: OscillatorNode; since: number }>();
-  const reels = new Map<string, { buffer: AudioBuffer; starts: number[] }>();
-  /** The machines that run now, by node and station. */
-  const running = new Map<string, { gain: GainNode; pan: StereoPannerNode; source: AudioBufferSourceNode; since: number }>();
-  function reel(station: string) {
-    let r = reels.get(station);
-    if (!r) {
-      const { wave, starts }: Reel = machines[station](random), buffer = ctx.createBuffer(1, wave.length, RATE);
-      buffer.getChannelData(0).set(wave);
-      reels.set(station, r = { buffer, starts });
-    }
-    return r;
-  }
-  /** Start the machines of the work that goes on, stop the others. */
-  function run() {
-    const now = ctx.currentTime, on = new Set<string>();
-    const many = Object.values(at).reduce((n, { gain, work }) => n + gain * (work?.filter(w => machines[w.station]).length ?? 0), 0);
-    for (const [sid, place] of Object.entries(at)) for (const { station, pan: side, calls } of place.work ?? []) if (machines[station]) {
-      const key = sid + '/' + station;
-      on.add(key);
-      let m = running.get(key);
-      if (!m) {
-        const { buffer, starts } = reel(station), source = ctx.createBufferSource(), gain = amp(0), pan = ctx.createStereoPanner();
-        source.buffer = buffer; source.loop = true; pan.pan.value = side;
-        chain(source, gain, pan, master); chain(pan, amp(0.25), hall);
-        source.start(0, starts[Math.floor(random() * starts.length)]);
-        running.set(key, m = { gain, pan, source, since: now });
-      }
-      // Many machines share the room, and a long job moves into the background.
-      const loud = place.gain * Math.min(1.6, Math.sqrt(calls)) / Math.sqrt(Math.max(1, 0.6 * many + 0.4)) * (0.55 + 0.45 * Math.exp(-(now - m.since) / 6));
-      glide(m.gain.gain, loud, now === m.since ? 0.02 : 0.5); glide(m.pan.pan, side, 0.5);
-    }
-    for (const [key, { gain, pan, source }] of running) if (!on.has(key)) {
-      running.delete(key);
-      glide(gain.gain, 0, 0.25);
-      source.stop(now + 0.6); source.onended = () => { gain.disconnect(); pan.disconnect(); };
-    }
-  }
-  glide(master.gain, LOUD * level, 3);
-
   return {
     set(mix, seconds = 2) {
-      at = mix.at;
       for (const bed of beds) {
         const s = strip[bed], loud = mix.gain[bed];
         if (loud > 0.004) {
@@ -333,56 +226,8 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
         glide(s.gain.gain, loud, seconds); glide(s.pan.pan, mix.pan[bed], seconds);
         s.work?.(mix.busy[bed], seconds);
       }
-      if (!stopped) run();
     },
-    volume(v) { glide(master.gain, LOUD * v, 0.2); },
-    note(station, sid) {
-      const place = at[sid], hz = NOTES[station ?? ''], now = ctx.currentTime;
-      if (stopped || !place || place.kind === 'node' || !hz || now - last < NOTE_GAP) return false;
-      const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.075 * place.gain / share(1.5);
-      pan.pan.value = place.pan;
-      chain(hit, pan, master); chain(pan, amp(0.8), hall);
-      hit.gain.setValueAtTime(0, now); hit.gain.linearRampToValueAtTime(loud, now + 0.006); hit.gain.setTargetAtTime(0, now + 0.006, 0.28);
-      for (const [partial, part, fade] of [[1, 1, 0], [2, 0.28, 0.12], [3.01, 0.07, 0.05]]) {
-        const o = ctx.createOscillator(), g = amp(part);
-        o.frequency.value = hz * partial; o.start(now); o.stop(now + 1.8);
-        if (fade) g.gain.setTargetAtTime(0, now, fade);
-        chain(o, g, hit);
-        if (partial === 1) o.onended = () => { hit.disconnect(); pan.disconnect(); };
-      }
-      return true;
-    },
-    beep(sid, flashes, failed = false) {
-      const place = at[sid], now = ctx.currentTime, before = speakers.get(sid);
-      if (stopped || place?.kind !== 'node' || before && now - before.since < NOTE_GAP && !failed) return false;
-      if (before) { before.hit.gain.cancelScheduledValues(now); before.hit.gain.setTargetAtTime(0, now, 0.002); before.tone.stop(now + 0.02); }
-      const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.06 * place.gain / Math.min(4, share(4)), tone = ctx.createOscillator();
-      wave ??= ctx.createPeriodicWave(new Float32Array(SPEAKER.length), new Float32Array(SPEAKER));
-      tone.setPeriodicWave(wave); tone.frequency.value = failed ? BEEP / 2 : BEEP;
-      pan.pan.value = place.pan;
-      chain(tone, hit, pan, master); chain(pan, amp(0.12), hall);
-      for (const [on, off] of flashes) {
-        const from = now + on / 1000, to = now + off / 1000;
-        hit.gain.setValueAtTime(0, from); hit.gain.linearRampToValueAtTime(loud, from + 0.002);
-        hit.gain.setValueAtTime(loud, to - 0.004); hit.gain.linearRampToValueAtTime(0, to);
-      }
-      tone.start(now); tone.stop(now + flashes[flashes.length - 1][1] / 1000 + 0.02);
-      tone.onended = () => { hit.disconnect(); pan.disconnect(); if (speakers.get(sid)?.tone === tone) speakers.delete(sid); };
-      speakers.set(sid, { hit, tone, since: now });
-      return true;
-    },
-    duck(seconds) {
-      const now = ctx.currentTime;
-      ducked.gain.cancelScheduledValues(now);
-      ducked.gain.setTargetAtTime(0.3, now, 0.05);
-      ducked.gain.setTargetAtTime(1, now + seconds, 0.5);
-    },
-    stop() {
-      if (stopped) return;
-      stopped = true;
-      glide(master.gain, 0, 0.6);
-      for (const s of [...sources, ...[...running.values()].map(m => m.source)]) s.stop(ctx.currentTime + 1);
-      setTimeout(() => ducked.disconnect(), 1000);
-    },
+    volume, duck,
+    stop() { end(sources); },
   };
 }

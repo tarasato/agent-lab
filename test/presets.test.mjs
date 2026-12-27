@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLabServer } from '../server.mjs';
-import { builtIn, deletePreset, deleteSound, newPreset, openPreset, packPreset, parsePreset, readPresets, savePreset,
-  takesOf, withBuiltIn, withSounds, without } from '../public/presets.js';
+import { deletePreset, deleteSound, newPreset, openPreset, packPreset, parsePreset, readPresets, savePreset, takesOf, withSounds,
+  without } from '../public/presets.js';
 import { zip } from '../public/zip.js';
 
 const any = (name) => name;
@@ -26,13 +26,13 @@ async function lab(t) {
 }
 
 test('a preset.json: short and long entries, and what cannot be read is left out', () => {
-  const take = (name) => name.endsWith('.wav') || name === builtIn ? name : undefined;
+  const take = (name) => name.endsWith('.wav') ? name : undefined;
   const read = (value) => parsePreset('folder', value, take);
   assert.deepEqual(read({ name: ' Studio ', sounds: {
-    main: ['done.wav', builtIn], failed: [{ phrase: 'Lost', files: ['a.wav', 'b.exe', 7] }, { files: ['c.wav'] }, { phrase: 'x' }, null, 3],
+    main: ['done.wav', 'again.wav'], failed: [{ phrase: 'Lost', files: ['a.wav', 'b.exe', 7] }, { files: ['c.wav'] }, { phrase: 'x' }, null, 3],
     sub: [], quota: 'q.wav', typo: ['x.wav'], spawn: ['x.exe'],
   } }), { id: 'folder', name: 'Studio', sounds: {
-    main: [{ phrase: '', files: ['done.wav'] }, { phrase: '', files: [builtIn] }],
+    main: [{ phrase: '', files: ['done.wav'] }, { phrase: '', files: ['again.wav'] }],
     failed: [{ phrase: 'Lost', files: ['a.wav'] }, { phrase: '', files: ['c.wav'] }],
   } });
   assert.equal(read({ sounds: {} }).name, 'folder', 'without a name: that of the folder');
@@ -40,21 +40,18 @@ test('a preset.json: short and long entries, and what cannot be read is left out
   for (const bad of [null, [], 'x', {}, { sounds: [] }, { name: 'x' }]) assert.equal(read(bad), null, JSON.stringify(bad));
 });
 
-test('an alert without sounds of its own has the built-in one, if there is one', () => {
-  const own = preset({ main: ['done.wav'] });
-  assert.deepEqual(takesOf(own, 'main'), [{ phrase: '', files: ['done.wav'] }]);
-  assert.deepEqual(takesOf(own, 'sub'), [{ phrase: '', files: [builtIn] }]);
-  assert.deepEqual(takesOf(undefined, 'failed'), [{ phrase: '', files: [builtIn] }]);
-  assert.deepEqual(takesOf(own, 'spawn'), []);
-  const both = withBuiltIn(own, 'main');
-  assert.deepEqual(both.sounds.main.map((p) => p.files[0]), [builtIn, 'done.wav']);
-  assert.deepEqual(without(both, 'main', builtIn), own);
-  assert.deepEqual(without(own, 'main', 'done.wav').sounds, {}, 'the last one: the built-in one is back');
+test('an alert plays only sounds of the preset, without any it is silent', () => {
+  const own = preset({ main: ['done.wav', { phrase: 'Done', files: ['a.wav', 'b.wav'] }] });
+  assert.deepEqual(takesOf(own, 'main').map((p) => p.files), [['done.wav'], ['a.wav', 'b.wav']]);
+  assert.deepEqual([takesOf(own, 'sub'), takesOf(undefined, 'failed')], [[], []]);
+  const less = without(own, 'main', 'a.wav');
+  assert.deepEqual(less.sounds.main.map((p) => p.files), [['done.wav'], ['b.wav']]);
+  assert.deepEqual(without(without(less, 'main', 'b.wav'), 'main', 'done.wav').sounds, {}, 'the last one is gone');
 });
 
 test('new sounds stand beside what plays now, under names that every system can keep', () => {
   const add = (base, ...names) => { const [next, added] = withSounds(base, 'main', names.map((n) => sound(n))); return [takesOf(next, 'main').flatMap((p) => p.files), [...added.keys()]]; };
-  assert.deepEqual(add(preset({}), 'ding.wav'), [[builtIn, 'ding.wav'], ['ding.wav']]);
+  assert.deepEqual(add(preset({}), 'ding.wav'), [['ding.wav'], ['ding.wav']]);
   assert.deepEqual(add(preset({ main: ['ding.wav'], quota: ['Dong.ogg'] }), 'Ding.WAV', 'dong.ogg', 'ding.wav'),
     [['ding.wav', 'Ding-2.WAV', 'dong-2.ogg', 'ding-3.wav'], ['Ding-2.WAV', 'dong-2.ogg', 'ding-3.wav']]);
   const [, names] = add(preset({}), 'เสียงดี 1.wav', 'a/b:c?.mp3', '..hidden .ogg', 'CON.wav', 'cafe\u0301.wav', `${'ก'.repeat(99)}.wav`, '.wav');
@@ -75,7 +72,6 @@ test('sounds that are added become a folder on the server, and go with it', asyn
   "name": "เสียง 1",
   "sounds": {
     "main": [
-      "built-in",
       "ding.wav",
       "dong 50%.mp3"
     ]
@@ -94,11 +90,13 @@ test('sounds that are added become a folder on the server, and go with it', asyn
   assert.ok(files().includes('เสียง 1/ding.wav'), 'another alert plays it');
   [now] = await list();
   await deleteSound(now, 'failed', 'ding.wav');
-  await deleteSound(now, 'main', builtIn);
   assert.deepEqual(files(), ['เสียง 1/ding-2.wav', 'เสียง 1/dong 50%.mp3', 'เสียง 1/preset.json']);
   await deletePreset(now);
   assert.deepEqual([files(), await list()], [[], []]);
   await deletePreset(now); // gone already
+
+  await savePreset(newPreset('Empty', []), undefined, true);
+  assert.deepEqual(await list(), [{ id: 'Empty', name: 'Empty', sounds: {} }], 'a new one starts without a sound');
 });
 
 test('a preset.json with a mistake in it is not lost: new sounds go to another folder', async (t) => {
@@ -128,7 +126,7 @@ test('when something cannot be kept, the server has what it had before', async (
 
 test('a preset goes out as a zip and comes in again beside the first', async (t) => {
   const { files, read, list } = await lab(t);
-  const sounds = { main: [builtIn, 'done 1.wav'], failed: [{ phrase: 'Oh no', files: ['no-1.wav', 'no-2.ogg'] }], quota: ['done 1.wav'] };
+  const sounds = { main: ['done 1.wav'], failed: [{ phrase: 'Oh no', files: ['no-1.wav', 'no-2.ogg'] }], quota: ['done 1.wav'] };
   const own = preset(sounds, 'Studio: เล็ก', 'studio');
   await savePreset(own, new Map(['done 1.wav', 'no-1.wav', 'no-2.ogg'].map((n) => [n, new Blob([n])])));
   const file = await packPreset(own);

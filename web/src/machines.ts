@@ -10,7 +10,7 @@ type Random = () => number;
 type Ring = [hz: number, fade: number, loud: number];
 
 /** Add a tone that fades away (`fade`, 1/s): each sample follows from the two before it. */
-export function ring(into: Float32Array, hz: number, loud: number, fade = 0, turn = 0) {
+function ring(into: Float32Array, hz: number, loud: number, fade = 0, turn = 0) {
   const step = 2 * Math.PI * hz / RATE, less = Math.exp(-fade / RATE), k = 2 * less * Math.cos(step), l = less * less;
   let a = loud * Math.sin(turn - step) / less, b = loud * Math.sin(turn);
   for (let i = 0; i < into.length; i++) { into[i] += b; const next = k * b - l * a; a = b; b = next; }

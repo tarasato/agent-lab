@@ -16,13 +16,13 @@ export const I18N = {
         },
         title: 'Agent Lab', subtitle: 'A live world of coding agents',
         sound: {
-            preset: 'Preset', builtInAll: 'Built-in sounds', builtIn: 'Built-in sound', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
+            preset: 'Preset', fresh: 'New', newPreset: 'New preset', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
+            none: 'No sounds yet. Add them with ▸ beside an alert.',
             quota: 'Usage limit reached', session: 'New session',
             title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
             sub: 'Sub-agent done', spawn: 'Sub-agent created', failed: 'Work failed', volume: 'Volume', play: 'Play',
-            ambient: 'Ambient sound', notes: 'A sound for every tool call', ambientVolume: 'Ambient volume',
+            ambient: 'Ambient sound', calls: 'A sound for every tool call',
             blocked: 'Sound is blocked. Tap Play to enable it.', error: 'Could not play this sound. Try again.',
-            fellBack: 'This sound could not load. Playing the built-in one.',
             files: 'Sound files', add: 'Add sound files', remove: 'Delete', sure: 'Delete?', importZip: 'Import .zip', exportZip: 'Export .zip',
             hint: 'Your sounds are kept in the folder sounds of Agent Lab, one folder per preset.',
             onlyHere: 'Sounds can be changed on the computer that runs Agent Lab, at', unread: 'preset.json cannot be read',
@@ -139,13 +139,13 @@ export const I18N = {
     // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
     th: {
         sound: {
-            preset: 'Preset', builtInAll: 'เสียงในตัว', builtIn: 'เสียงในตัว', name: 'ชื่อ', mine: 'เสียงของฉัน', deletePreset: 'ลบ preset นี้',
+            preset: 'Preset', fresh: 'ใหม่', newPreset: 'สร้าง preset ใหม่', name: 'ชื่อ', mine: 'เสียงของฉัน', deletePreset: 'ลบ preset นี้',
+            none: 'ยังไม่มีเสียง เพิ่มได้ด้วย ▸ ข้างการแจ้งเตือน',
             quota: 'ใช้โควตาครบแล้ว', session: 'เริ่มเซสชันใหม่',
             title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
             sub: 'งานย่อยเสร็จแล้ว', spawn: 'สร้าง Sub-agent เพิ่ม', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
-            ambient: 'เสียงบรรยากาศ', notes: 'เสียงทุกครั้งที่เรียกเครื่องมือ', ambientVolume: 'ระดับเสียงบรรยากาศ',
+            ambient: 'เสียงบรรยากาศ', calls: 'เสียงทุกครั้งที่เรียกเครื่องมือ',
             blocked: 'เบราว์เซอร์บล็อกเสียงอยู่ แตะลองฟังเพื่อเปิดเสียง', error: 'เล่นเสียงนี้ไม่ได้ โปรดลองอีกครั้ง',
-            fellBack: 'โหลดเสียงนี้ไม่ได้ เล่นเสียงในตัวแทน',
             files: 'ไฟล์เสียง', add: 'เพิ่มไฟล์เสียง', remove: 'ลบ', sure: 'ลบเลย?', importZip: 'Import .zip', exportZip: 'Export .zip',
             hint: 'เสียงของคุณเก็บในโฟลเดอร์ sounds ของ Agent Lab แยกหนึ่งโฟลเดอร์ต่อ preset',
             onlyHere: 'แก้เสียงได้บนเครื่องที่รัน Agent Lab ที่', unread: 'อ่าน preset.json ไม่ได้',

@@ -1,20 +1,15 @@
 // The user's own sounds. A preset is a folder below sounds/ of the server: preset.json says which files belong to
 // which alert, the files lie beside it. Audio is kept before preset.json names it and goes after preset.json has
 // dropped it, so that a preset never names a file that is not there.
-import { chimes } from './chimes.js';
 import { unzip, zip, type Packed } from './zip.js';
 
 export const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'session'] as const;
 export type Kind = typeof kinds[number];
-/** One thing to say, in one or more takes: files of the preset, or `builtIn`. */
+/** One thing to say, in one or more takes: files of the preset. */
 export type Phrase = { phrase: string; files: string[] };
 export type Preset = { id: string; name: string; sounds: Partial<Record<Kind, Phrase[]>> };
 /** New files of a preset, by their name in its folder. */
 export type Files = Map<string, Blob>;
-
-/** The take that is no file: the sound that Agent Lab has of its own. */
-export const builtIn = 'built-in';
-export const hasBuiltIn = (kind: Kind) => kind in chimes;
 
 export const maxBytes = 10 * 1024 * 1024;
 export const isAudio = (name: string) => /\.(?:wav|mp3|ogg)$/i.test(name);
@@ -32,7 +27,7 @@ export class Refused extends Error {
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** Read a preset.json. `take` gives the file that a name in it stands for; a name without one is left out. */
-export function parsePreset(id: string, value: unknown, take: (name: string, kind: Kind) => string | undefined): Preset | null {
+export function parsePreset(id: string, value: unknown, take: (name: string) => string | undefined): Preset | null {
   if (!record(value) || !record(value.sounds)) return null;
   const preset: Preset = { id, name: (typeof value.name === 'string' && value.name.trim().slice(0, 80)) || id, sounds: {} };
   for (const kind of kinds) {
@@ -40,7 +35,7 @@ export function parsePreset(id: string, value: unknown, take: (name: string, kin
     if (!Array.isArray(phrases)) continue;
     const kept = phrases.flatMap((entry): Phrase[] => {
       const { phrase, files } = record(entry) ? entry : { phrase: '', files: [entry] };
-      const takes = (Array.isArray(files) ? files : []).flatMap(name => (typeof name === 'string' && take(name, kind)) || []);
+      const takes = (Array.isArray(files) ? files : []).flatMap(name => (typeof name === 'string' && take(name)) || []);
       return takes.length ? [{ phrase: typeof phrase === 'string' ? phrase.slice(0, 200) : '', files: takes }] : [];
     });
     if (kept.length) preset.sounds[kind] = kept;
@@ -54,11 +49,10 @@ function written({ name, sounds }: Preset): string {
   return JSON.stringify({ name, sounds: Object.fromEntries(kinds.flatMap(k => sounds[k] ? [[k, sounds[k].map(short)]] : [])) }, null, 2) + '\n';
 }
 
-/** The takes of an alert. Without any of its own it has the built-in sound. */
-export const takesOf = (preset: Preset | null | undefined, kind: Kind): Phrase[] =>
-  preset?.sounds[kind] ?? (hasBuiltIn(kind) ? [{ phrase: '', files: [builtIn] }] : []);
+/** What an alert can play. Without a sound it is silent. */
+export const takesOf = (preset: Preset | undefined, kind: Kind): Phrase[] => preset?.sounds[kind] ?? [];
 
-const filesOf = (preset: Preset) => new Set(kinds.flatMap(k => preset.sounds[k] ?? []).flatMap(p => p.files).filter(f => f !== builtIn));
+const filesOf = (preset: Preset) => new Set(kinds.flatMap(k => takesOf(preset, k)).flatMap(p => p.files));
 
 /** `name`, or the first of "name 2", "name 3" … that is not taken (also not in other letters: Windows). */
 function free(name: string, taken: Iterable<string>, gap = ' ', end = ''): string {
@@ -98,11 +92,7 @@ export function withSounds(preset: Preset, kind: Kind, chosen: File[]): [Preset,
   return [{ ...preset, sounds: { ...preset.sounds, [kind]: [...takesOf(preset, kind), ...more] } }, added];
 }
 
-/** The same preset, where the built-in sound of an alert plays too. */
-export const withBuiltIn = (preset: Preset, kind: Kind): Preset =>
-  ({ ...preset, sounds: { ...preset.sounds, [kind]: [{ phrase: '', files: [builtIn] }, ...preset.sounds[kind] ?? []] } });
-
-/** The preset without this take in an alert. An alert without takes has its built-in sound again. */
+/** The preset without this take in an alert. */
 export function without(preset: Preset, kind: Kind, take: string): Preset {
   const { [kind]: phrases = [], ...sounds } = preset.sounds;
   const left = phrases.map(p => ({ ...p, files: p.files.filter(f => f !== take) })).filter(p => p.files.length);
@@ -124,8 +114,7 @@ export async function readPresets(): Promise<{ edit: boolean; presets: Preset[];
   const answer = await fetch('/api/sounds');
   if (!answer.ok) return { edit: false, presets: [], unread: [] };
   const { edit, presets } = await answer.json() as { edit: boolean; presets: { id: string; preset: unknown }[] };
-  const take = (name: string, kind: Kind) => (name === builtIn ? hasBuiltIn(kind) : isAudio(name)) ? name : undefined;
-  const read = presets.map(({ id, preset }) => parsePreset(id, preset, take) ?? id);
+  const read = presets.map(({ id, preset }) => parsePreset(id, preset, name => isAudio(name) ? name : undefined) ?? id);
   return { edit, presets: read.filter(p => typeof p !== 'string'), unread: read.filter(p => typeof p === 'string') };
 }
 
@@ -147,7 +136,7 @@ export async function deleteSound(preset: Preset, kind: Kind, take: string) {
   const next = without(preset, kind, take);
   await savePreset(next);
   // Whatever becomes of the file, the alert has dropped it.
-  if (take !== builtIn && !filesOf(next).has(take)) await send('DELETE', preset.id, take).catch(() => {});
+  if (!filesOf(next).has(take)) await send('DELETE', preset.id, take).catch(() => {});
 }
 
 /** A preset as a zip: its folder, with preset.json and every sound that it names. */
@@ -173,8 +162,7 @@ export async function openPreset(packed: Blob, others: Preset[], unread?: string
     const json = lists.find(f => same(last(f.name), list)) ?? (lists.length === 1 ? lists[0] : null);
     if (json && json.size <= 128 * 1024) {
       const folder = json.name.slice(0, -last(json.name).length), text = new TextDecoder().decode(await json.read());
-      preset = parsePreset('', JSON.parse(text), (name, kind) => {
-        if (name === builtIn) return hasBuiltIn(kind) ? name : undefined;
+      preset = parsePreset('', JSON.parse(text), name => {
         // Where the name points to, or the only file that is called so.
         const path = name.replaceAll('\\', '/').replace(/^(?:\.\/)+/, ''), alike = all.filter(f => same(last(f.name), last(path)));
         const file = all.find(f => same(f.name, folder + path)) ?? (alike.length === 1 ? alike[0] : null);

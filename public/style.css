@@ -261,25 +261,24 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   border: 1px solid #6657a5; background: rgba(15,22,42,.98); box-shadow: 0 8px 30px #03051199;
   padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan); color-scheme: dark;
 }
-#sound-panel header, #sound-panel label, .sound-row, .preset-name { display: flex; align-items: center; gap: 10px; }
+#sound-panel header, #sound-panel label, .sound-row, .preset-row { display: flex; align-items: center; gap: 10px; }
 #sound-panel [hidden] { display: none; }
 #sound-panel select, #sound-panel input[type=text] { min-width: 0; flex: 1; min-height: 36px; border-color: #4b5079; font-size: 13px; }
 #sound-panel select { max-width: none; cursor: pointer; }
-#sound-panel .preset-name label { min-width: 0; }
-#sound-panel .preset-name button { min-height: 36px; }
+#sound-panel .preset-row label { min-width: 0; }
+#sound-panel .preset-row button { min-height: 36px; min-width: 62px; }
 #sound-panel header, .sound-row { justify-content: space-between; }
 #sound-panel h2 { margin: 0; }
 #sound-panel [role=status]:not(:empty) { position: sticky; top: -6px; z-index: 1; background: #0f162a; color: var(--amber); font-size: 13px; padding: 6px 0; overflow-wrap: anywhere; }
 #sound-panel label { cursor: pointer; min-height: 46px; flex: 1; }
 #sound-panel .mute { border-block: 1px solid #303959; margin: 4px 0; font-weight: 600; }
-#sound-panel .ambient { border-top: 1px solid #303959; margin-top: 4px; padding-top: 4px; font-weight: 600; }
+#sound-panel .layer { border-top: 1px solid #303959; margin-top: 4px; padding-top: 4px; font-weight: 600; }
 #sound-panel input[role=switch] {
   appearance: none; margin: 0; background: #414c6d; width: 34px; height: 20px; border-radius: 20px; cursor: pointer;
 }
 #sound-panel input[role=switch]::before { content: ''; display: block; margin: 3px; width: 14px; height: 14px; border-radius: 50%; background: white; }
 #sound-panel input:checked { background: var(--cyan); }
 #sound-panel input:checked::before { transform: translateX(14px); background: var(--bg); }
-#sound-panel .volume { border-top: 1px solid #303959; margin-top: 4px; padding-top: 6px; }
 #sound-panel input[type=range] { flex: 1; min-width: 0; height: 32px; margin: 0; cursor: pointer; }
 #sound-panel output { width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 #sound-panel button[data-play] { min-height: 32px; border-color: #4b5079; }
@@ -294,18 +293,18 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 .sound-files span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sound-files small { display: block; color: var(--dim); }
 .sound-files button { min-width: 28px; min-height: 28px; border-color: #4b5079; }
+.sound-files > button { margin-top: 4px; }
 .sound-import { display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid #303959; margin-top: 4px; padding-top: 8px; }
 .sound-import p { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--dim); }
+.sound-none { margin: 6px 0 10px; font-size: 13px; color: var(--dim); }
 @media (max-width: 600px), (pointer: coarse) {
   .city-bar #sound-button, #sound-panel button { min-width: 44px; min-height: 44px; }
-  #sound-panel button[data-play] { min-height: 44px; }
+  #sound-panel button[data-play], #sound-panel .preset-row button { min-height: 44px; }
   #sound-panel select { min-height: 44px; }
   #sound-panel { top: 58px; max-height: calc(100% - 66px); }
   .sound-row { min-height: 50px; }
 }
 @media (max-width: 600px) {
   /* The extra controls can exceed the stage above the phone's bottom sheet. */
-  #sound-panel:has(label:not([hidden]) > select) {
-    position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px);
-  }
+  #sound-panel { position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px); }
 }

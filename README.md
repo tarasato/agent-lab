@@ -75,8 +75,10 @@ The page has no header bar: the world takes the whole window. The controls live 
 
 - **Landmarks on every plaza:** the uplink mast (like the Datacenter island itself) flies to the **Datacenter board** (B; again = its full view), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The uplink's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
 - **Holo-compass** (top left, 44 px targets): the same three controls from any camera position.
-- **Sounds** (speaker beside Overview, top right) lets you mute all alerts, switch main completions, sub-agent completions, new sub-agents, usage limits, new sessions and failures on or off independently, and set the volume. Main completions, sub-agent completions and failures have a built-in sound; the others are silent until you [add one](#your-own-sounds). **Play** previews each sound at the selected volume even when alerts are muted. Escape closes the menu. Settings are saved in this browser when local storage is available.
-- **Ambient sound** (in the same menu, off at first) sounds like the place the camera looks at: waves on the open sea (with more wind from high up), a brook and birds in a town, crickets when it is night there or its session sleeps, and fans in the Datacenter that spin up with the CPU. A computer node is quiet until something works there. Then it sounds like an old machine for that kind of work, for as long as the call runs: a hard disk for *Read*, a keyboard for *Edit*, relays for *Run*, a dot-matrix printer for *Test*, a modem for *Web*, a floppy disk drive for *MCP*, a reel of tape for *Ship*. Every tool call also makes a sound from the side of its session: a bell in a town, each kind of work at its own pitch; at a computer node a PC speaker, one beep for every flash of a line, an octave lower if the call failed. **A sound for every tool call** turns that off. It has its own volume, steps back while an alert plays and goes on in a background tab (a phone that is put away goes quiet). It is all made in the browser, there are no audio files.
+- **Sounds** (speaker beside Overview, top right) lets you mute all alerts, switch main completions, sub-agent completions, new sub-agents, usage limits, new sessions and failures on or off independently, and set the volume. An alert is silent until you [add a sound](#your-own-sounds) to it. **Play** previews each sound at the selected volume even when alerts are muted. Escape closes the menu. Settings are saved in this browser when local storage is available.
+- **Ambient sound** (in the same menu, off at first) sounds like the place the camera looks at: waves on the open sea (with more wind from high up), a brook and birds in a town, crickets when it is night there or its session sleeps, and fans in the Datacenter that spin up with the CPU. A computer node has none.
+- **A sound for every tool call** (a switch of its own, off at first) comes from the side of the session. A town rings a bell, each kind of work at its own pitch. A computer node has a PC speaker, one beep for every flash of a line, an octave lower if the call failed; and for as long as the call runs it sounds like an old machine for that kind of work: a hard disk for *Read*, a keyboard for *Edit*, relays for *Run*, a dot-matrix printer for *Test*, a modem for *Web*, a floppy disk drive for *MCP*, a reel of tape for *Ship*.
+- Both have a volume of their own, step back while an alert plays and go on in a background tab (a phone that is put away goes quiet). They are made in the browser, there are no audio files.
 - Click, tap or use the keyboard once to enable audio. The menu shows a message if the browser still blocks it. Only live events play, and simultaneous finishes share one alert. A watch (`Monitor`) that runs out and is only set again plays nothing: the agent still waits, no work is finished. Failed turns (including Claude Code's `StopFailure` hook), failed delegations and aborted Codex turns use the failure sound. A shell command returning a nonzero exit code stays in the log without playing an alert.
 - Keyboard / screen-reader users get visually hidden buttons (`#btop-btn`, `#guide-btn`, `#log-toggle`, `#log-show`) that show up when focused. Keys: **B**, **L**, Escape; in the world **F** follow, **0** / Home overview, `+` `−` zoom.
 - **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. One finger zooms too: double-tap, hold, and slide down (closer) or up (further away); a plain double-tap comes a step closer. That is why a tap on the map waits 0.28 s before it counts; buttons and boards answer at once. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
@@ -84,7 +86,7 @@ The page has no header bar: the world takes the whole window. The controls live 
 
 ### Your own sounds
 
-In the speaker menu, **▸** beside an alert lists what it plays. **+ Add sound files** there takes WAV, MP3 or OGG files of up to 10 MB each. An alert with several sounds picks one at random, never the same twice in a row. The built-in sound stays one of them until you switch it off.
+In the speaker menu, **▸** beside an alert lists what it plays. **+ Add sound files** there takes WAV, MP3 or OGG files of up to 10 MB each. An alert with several sounds picks one at random, never the same twice in a row. Without any it is silent.
 
 What you add is kept as a **preset**: a folder of its own in `sounds/` of this repo. Git ignores that folder, so your sounds are never committed.
 
@@ -99,7 +101,7 @@ sounds/
 
 - **✕** deletes a sound, with its file unless another alert plays it. **Delete** beside the name of a preset deletes its folder with all its sounds. Both ask once more first.
 - **Export .zip** saves a preset with its sounds in one file. **Import .zip** adds such a file as a new preset. If a sound is missing in it or cannot be played, nothing changes and the menu names it.
-- To start another preset, choose **Built-in sounds** and add a sound.
+- **New** starts another preset, without a sound at first.
 - Only a browser on the computer that runs Agent Lab can change sounds. With `--lan`, other devices play and export them.
 - `--sounds <dir>` keeps the presets in another folder.
 
@@ -109,13 +111,13 @@ A preset can also be made by hand, as a folder in `sounds/` or as a zip to impor
 {
   "name": "My sounds",
   "sounds": {
-    "main": ["built-in", "ding.wav"],
+    "main": ["ding.wav"],
     "failed": [{ "phrase": "Oh no", "files": ["oh-no-1.wav", "oh-no-2.wav"] }]
   }
 }
 ```
 
-The alerts are `main`, `sub`, `spawn`, `failed`, `quota` (a 5-hour or 7-day limit reached 100%) and `session`. `built-in` is the built-in sound of `main`, `sub` or `failed`; one of these that is not listed plays it alone. Recordings of the same words can share a `phrase`: first a phrase is picked, then one of its files.
+The alerts are `main`, `sub`, `spawn`, `failed`, `quota` (a 5-hour or 7-day limit reached 100%) and `session`; one that is not listed is silent. Recordings of the same words can share a `phrase`: first a phrase is picked, then one of its files.
 
 Only add audio that you have the right to use.
 
@@ -376,9 +378,10 @@ rust/src/agents/            the other coding agents: Codex, Copilot, Hermes, Her
 public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, magic.js = the light of a push and the magic circle,
                             btop.js = the mainboard renderer (in the world + full view),
-                            thoughts.js = the thought-log panel, sounds.js = the alerts and their menu, chimes.js = the built-in
-                            sounds, presets.js + zip.js = the user's own, ambient.js = the ambient sound,
-                            machines.js = the old machines that are heard at a computer node,
+                            thoughts.js = the thought-log panel, sounds.js = the alerts and the sound menu,
+                            presets.js + zip.js = the user's own sounds, ambient.js = the ambient sound, calls.js = the
+                            sounds of the tool calls, machines.js = the old machines at a computer node,
+                            layer.js = what ambient.js and calls.js share,
                             i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the herald board
