@@ -293,11 +293,35 @@ export const marks = {
     failed: ['1100011', '1110111', '0111110', '0011100', '0111110', '1110111', '1100011'],
     stopped: ['1111111', '1111111', '1111111', '1111111', '1111111', '1111111', '1111111'],
 };
-/** Whole runs of dots that overlap a little, so that no seams show at any zoom. */
+/** Whole runs of dots that overlap a little, so that no seams show at any zoom. One shape: it may be see-through. */
 export function mark(g, rows, x, y, dot, color) {
     g.fillStyle = color;
+    g.beginPath();
     rows.forEach((row, j) => { for (const m of row.matchAll(/1+/g))
-        g.fillRect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
+        g.rect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
+    g.fill();
+}
+const LAP = 800, RELAY = 0.1;
+/**
+ * The mark of a state, and the one of something that runs does run: it always goes ahead with its shadow
+ * behind it, `far` dots to either side of its place, and the next one is there before it is gone.
+ */
+export function stateMark(g, state, x, y, dot, color, now, still, far = 2) {
+    if (state !== 'running' || still) {
+        mark(g, marks[state], x, y, dot, color);
+        return;
+    }
+    const lap = now / LAP % 1, before = g.globalAlpha;
+    for (const u of [lap, lap + 1]) {
+        const seen = Math.min(1, u / RELAY, (1 + RELAY - u) / RELAY), at = x + (u / (1 + RELAY) * 2 - 1) * far * dot;
+        if (seen <= 0)
+            continue;
+        for (const [back, a] of [[2, 0.16], [1, 0.3], [0, 1]]) {
+            g.globalAlpha = before * seen * a;
+            mark(g, marks.running, at - back * dot, y, dot, color);
+        }
+    }
+    g.globalAlpha = before;
 }
 const backs = { running: '#08304a', done: '#0b2b20', coming: '#0d1a2b', waiting: '#38290a', failed: '#3a121d', stopped: '#1e1a34' };
 const busy = ['coming', 'done', 'stopped', 'failed', 'waiting', 'running'];
@@ -330,7 +354,7 @@ export function drawExpansions(g, b, t, now, still, asleep) {
         const rows = marks[a.state], tone = coming ? '#b9c9e0' : '#04121f', word = String(i + 1).padStart(2, '0') + '  ' + t[a.state];
         face(g, 21);
         const left = rows[0].length * 3 + 9, wide = Math.min(w - 20 - left, g.measureText(word)?.width || 0), x0 = cx - (left + wide) / 2;
-        mark(g, rows, x0, y + 6, 3, tone);
+        stateMark(g, a.state, x0, y + 6, 3, tone, now, still || !active);
         text(g, word, x0 + left + wide / 2, y + 17, w - 20 - left, 21, tone);
         label(g, fit(g, a.name || t.other, w - 16, 27, 23), cx, y + 51, w - 16, coming ? '#a9b9d2' : white);
         if (!a.count)
@@ -345,7 +369,7 @@ export function drawExpansions(g, b, t, now, still, asleep) {
         const counts = [['done', a.done], ['running', a.working], ['waiting', a.waiting], ['failed', a.failed]].filter(([, n]) => n);
         counts.forEach(([k, n], j) => {
             const px = cx + (j - (counts.length - 1) / 2) * 45;
-            mark(g, marks[k], px - 19, y + 100, 2, colors[k]);
+            stateMark(g, k, px - 19, y + 100, 2, colors[k], now, still || !active, 1.5);
             text(g, String(n), px + 10, y + 107.5, 24, 17, colors[k]);
         });
     };
@@ -453,7 +477,7 @@ export function drawBay(g, bay, t, who, now, still, hot) {
         if (still || flicker(now - beat) !== false)
             fill(g, r.x, r.y, 52, r.h, color);
         const rows = marks[job.state], dot = 4;
-        mark(g, rows, r.x + 26 - rows[0].length * dot / 2, r.y + r.h / 2 - rows.length * dot / 2, dot, '#04121f');
+        stateMark(g, job.state, r.x + 26 - rows[0].length * dot / 2, r.y + r.h / 2 - rows.length * dot / 2, dot, '#04121f', now, still);
         g.textAlign = 'right';
         const time = lasted(job, now), note = [...(wide && job.aid !== 'main' ? [who(job.aid)] : []), jobNote(job, now, t)].join('  ·  ');
         text(g, time, end, r.y + 21, 130, 24, live ? white : '#c4d6ea');

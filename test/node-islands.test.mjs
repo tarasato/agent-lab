@@ -328,6 +328,31 @@ test('the state of a step is a mark, a word and a colour; only a step at work ha
   assert.deepEqual(paint(ts + 19000), paint(ts + 19200), 'between two steps nothing moves');
 });
 
+test('the mark of something that runs does run: always ahead and never gone; every other mark stands still, and so does this one with reduced motion', () => {
+  /** What is drawn at this moment: the left edge of each shape, and how much of it can be seen. */
+  const paint = (state, now, still = false) => {
+    const out = [];
+    let left = 0;
+    const g = { globalAlpha: 1, beginPath() { left = Infinity; }, rect(x) { left = Math.min(left, x); }, fill() { out.push([left, g.globalAlpha]); } };
+    art.stateMark(g, state, 100, 0, 3, '#04121f', now, still);
+    assert.equal(g.globalAlpha, 1, 'left as it was');
+    return out;
+  };
+  for (const state of Object.keys(art.marks)) {
+    assert.deepEqual(paint(state, ts, true), paint(state, ts + 300, true), state);
+    if (state !== 'running') assert.deepEqual(paint(state, ts), paint(state, ts + 300), state);
+  }
+  let before = 0;
+  for (let ms = 0; ms < 3000; ms += 20) {
+    const shapes = paint('running', ts + ms), marks = shapes.filter((_, i) => i % 3 === 2); // two shadows come before each
+    assert.ok(Math.abs(marks.reduce((sum, [, seen]) => sum + seen, 0) - 1) < 0.01, 'one goes while the next one comes');
+    assert.ok(shapes.every(([x]) => x >= 100 - 4 * 3 && x <= 100 + 2 * 3), 'it stays at its place');
+    const [x] = marks.sort((a, b) => b[1] - a[1])[0];
+    assert.ok(x > before || (x < 100 && before > 100), 'ahead, or the next one from the left');
+    before = x;
+  }
+});
+
 test('the agents of a step stand well below its card, each with room for its whole name', () => {
   const name = 'review:the longest name that a run can give to it';
   const plain = s => s.replaceAll(' ', '');
@@ -497,7 +522,7 @@ test('the feed of the background board blinks when a job starts or ends, not for
   const job = (sec, id, runState, more = {}) => event(state, 'main', 'background', { ts: ts + sec * 1000, station: 'flask', runState, label: 'Job ' + id, bg: { id, ...more } });
   const look = (ms, still = false) => { N.populate(b, state.sessions.s, ts + ms); const sent = b.sent; return [sent, blinking(g => art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, still, () => false), { feed: b.bay.feed })[0]]; };
   const paint = ms => { const calls = [], g = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); return k === 'measureText' ? { width: String(a[0]).length * 10 } : g; } }); art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, false, () => false); return calls; };
-  const words = ms => paint(ms).filter(([k]) => k === 'fillText').map(([, s]) => s);
+  const words = ms => paint(ms).filter(([k]) => k === 'fillText').map(([, s]) => s), bars = ms => paint(ms).filter(([k]) => k === 'fillRect'), signs = ms => paint(ms).filter(([k]) => k === 'rect');
   event(state, 'main', 'prompt');
   job(0, 'a', 'running');
   assert.deepEqual(look(10), [null, ''], 'a page that just opened');
@@ -508,14 +533,16 @@ test('the feed of the background board blinks when a job starts or ends, not for
   job(33, 'b', 'running', { n: 4, of: 12 });
   assert.deepEqual(look(33_010), [null, ''], 'getting further is no news');
   assert.ok(['Background   ·   2 running', 'Job a', 'Job b', '0:33', '0:03', 'no output yet', '4/12'].every(s => words(33_010).includes(s)), words(33_010).join(' | '));
-  assert.notDeepEqual(paint(33_010), paint(33_410), 'the bar of a job that does not say how far it is');
+  assert.notDeepEqual(bars(33_010), bars(33_410), 'the bar of a job that does not say how far it is');
   job(40, 'a', 'done');
   assert.deepEqual(look(40_010), ['call', 'feed']);
-  assert.deepEqual(paint(42_100), paint(42_500), 'a bar with numbers stands still');
+  assert.deepEqual(bars(42_100), bars(42_500), 'a bar with numbers stands still');
+  assert.notDeepEqual(signs(42_100), signs(42_500), 'but its mark runs');
   job(50, 'b', 'failed', { n: 9, of: 12 });
   assert.deepEqual(look(50_010), ['failed', 'feed']);
   assert.deepEqual(look(50_020, true), [null, ''], 'reduced motion');
   assert.ok(['Background   ·   nothing running · 1 done · 1 failed', 'failed · 9/12'].every(s => words(52_000).includes(s)));
+  assert.deepEqual(paint(52_100), paint(52_500), 'nothing runs, nothing moves');
   job(55, 'old', 'running');
   assert.deepEqual(look(120_000), [null, ''], 'the lab learned late of a job that started a minute ago');
   event(state, 'x', 'background', { ts: ts + 121_000, station: 'flask', runState: 'running', bg: { id: 'c' } });
