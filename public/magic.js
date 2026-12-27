@@ -268,3 +268,45 @@ export function rising(fx, p, spread, colors, speed) {
     fx.spawn('ember', p.x + (Math.random() - 0.5) * spread * 2, p.y + (Math.random() - 0.5) * spread * 0.5, { vy: -speed * (0.6 + Math.random() * 0.8), color: colors[Math.floor(Math.random() * colors.length)], size: Math.random() < 0.35 ? 2 : 1 });
 }
 export const BEAM_SPARKS = ['#ffffff', PALE, GOLD], CIRCLE_SPARKS = ['#ffffff', GLOW, ARCANE];
+/**
+ * The line from the crystal on the mast of a village to its port on the Datacenter: a thread of light in the colour of
+ * the country, in the sky over all the islands. A comet runs down it for every agent at work, faster with the load of
+ * this machine. A pale spark comes back while the network receives. Dim and still while the village sleeps.
+ */
+export function drawLeyLine(g, { pts, length, at }, seconds, l, still) {
+    const { color } = l, t = still ? 0 : seconds, unit = Math.min(l.unit, Math.max(1, length / 220)); // a comet takes a ninth of a short line at most
+    g.save();
+    g.lineJoin = 'round';
+    g.beginPath();
+    for (const p of pts)
+        g.lineTo(p.x, p.y);
+    const thread = (w, c, a) => { g.strokeStyle = hexA(c, l.sleeping ? a * 0.4 : a); g.lineWidth = w * unit; g.stroke(); };
+    thread(15, DUSK, 0.07);
+    thread(9, DUSK, 0.12); // dusk around it, so that it shows over a meadow by day too
+    thread(5, color, 0.28);
+    g.setLineDash([6 * unit, 4 * unit]);
+    g.lineDashOffset = l.sleeping ? 0 : -t * 12 * unit;
+    thread(2, color, 1);
+    if (!l.sleeping)
+        thread(0.8, '#ffffff', 0.6);
+    g.restore();
+    if (l.sleeping)
+        return;
+    /** A white head and a tail that fades, `u` of the way along. */
+    const comet = (u, c, back = false, size = 5) => {
+        const head = at(u * length);
+        pool(g, head.x, head.y, size * 2.4 * unit, size * 2.4 * unit, c, 0.8);
+        for (let j = 7; j >= 0; j--) {
+            const p = at(u * length + (back ? j : -j) * 3 * unit), s = size * (1 - j * 0.1) * unit;
+            g.fillStyle = hexA(j > 1 ? c : '#ffffff', 1 - j * 0.12);
+            g.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+        }
+    };
+    const n = Math.min(6, l.working), speed = 0.12 + 0.35 * clamp(l.cpu);
+    for (let i = 0; i < n; i++)
+        comet((t * speed + i / n + l.phase) % 1, color);
+    if (l.down > 0.05)
+        comet(1 - (t * (0.15 + 0.3 * l.down) + l.phase * 1.7) % 1, '#9fe8ff', true, 3.5);
+    for (const m of l.messages)
+        comet(still ? (m.inbound ? 0.75 : 0.2) : m.u, GOLD, m.inbound, 6);
+}

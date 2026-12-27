@@ -585,6 +585,17 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       const L = iconLayer || (iconLayer = CA.buildCityStatic(c0, 2048));
       sc.drawImage(L as CanvasImageSource, focus.x - 60, focus.y - 48, 120, 96, 0, 0, 120, 96);
       if (id === 'river' && c0.river) { sc.translate(-(focus.x - 60), -(focus.y - 48)); CA.drawRiverFx(CA.riverFlow(c0), t); }
+    } else if (id === 'datacenter') {
+      // the board on its island: cores, memory, a fan, and in the rim the plug of a computer node and the crystal of a city
+      sc.fillStyle = '#16466c'; sc.fillRect(0, 0, 120, 96); sc.fillStyle = '#e2cd96'; sc.fillRect(8, 10, 104, 76); sc.fillStyle = '#0f4a34'; sc.fillRect(12, 14, 96, 68);
+      sc.fillStyle = '#071512'; sc.fillRect(22, 22, 76, 52);
+      for (let i = 0; i < 12; i++) { sc.fillStyle = ['#4fd16a', '#2c7a44', '#ffc247', '#2c7a44', '#4fd16a'][(i * 3) % 5]; sc.fillRect(29 + (i % 4) * 9, 28 + Math.floor(i / 4) * 9, 7, 7); }
+      for (let i = 0; i < 4; i++) { sc.fillStyle = '#39445a'; sc.fillRect(72 + i * 6, 28, 4, 25); sc.fillStyle = '#ffc247'; sc.fillRect(72 + i * 6, [32, 40, 36, 46][i], 4, 53 - [32, 40, 36, 46][i]); }
+      sc.fillStyle = '#39445a'; sc.fillRect(29, 59, 62, 9); sc.fillStyle = '#7ff6ff'; sc.fillRect(33, 61, 5, 5); sc.fillRect(42, 63, 30, 2);
+      sc.fillStyle = '#528bff'; sc.fillRect(0, 60, 18, 4); sc.fillStyle = '#dfe9f5'; sc.fillRect(16, 57, 8, 10);
+      const gem = (r: number, color: string) => { sc.fillStyle = color; sc.beginPath(); sc.moveTo(104 - r, 40); sc.lineTo(104, 40 - r * 0.6); sc.lineTo(104 + r, 40); sc.lineTo(104, 40 + r * 0.6); sc.fill(); };
+      sc.strokeStyle = '#ff9b63'; sc.lineWidth = 2; sc.setLineDash([4, 3]); sc.beginPath(); sc.moveTo(110, 39); sc.lineTo(120, 32); sc.stroke(); sc.setLineDash([]);
+      gem(12, '#ffd479'); gem(9, '#ff9b63'); gem(4, '#ffffff');
     } else if (id === 'status') {
       sc.fillStyle = 'rgba(8,11,24,0.9)'; sc.fillRect(6, 30, 108, 36); sc.strokeStyle = '#3ef0ff'; sc.lineWidth = 2; sc.strokeRect(6, 30, 108, 36);
       sc.fillStyle = '#3ef0ff'; sc.fillRect(9, 34, 3, 28);

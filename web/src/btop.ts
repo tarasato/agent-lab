@@ -1,6 +1,6 @@
 // The Datacenter view (key B, or tap the Datacenter island / an uplink mast): this machine as a giant
 // motherboard seen from above (CPU socket, VRM, DIMMs, M.2, NIC, PCIe GPU, PCH), connected to every
-// country by its optical ports, drawn crisp over the world, plus btop-style lists of the
+// country by a port in its rim, drawn crisp over the world, plus btop-style lists of the
 // processes the crew started and the top processes.
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
@@ -85,8 +85,8 @@ function mix(a: string, b: string, k: number): string {
 const HEAT = Array.from({ length: 101 }, (_, v) => (v < 50 ? mix('#4fd16a', '#ffd23f', v / 50) : mix('#ffd23f', '#ff4d5e', (v - 50) / 50)));
 
 // ------------------------------------------------------------------ the mainboard
-/** A country as the mainboard shows it: one optical port each (drawBtop info.countries). */
-export interface BoardCountry { sid: string; name: string; color: string; working: number; idle: number; waiting: number; sleeping: boolean }
+/** A country as the mainboard shows it (drawBtop info.countries): one port each on the map. `ley`: it is a city with a ley-line, else a computer node with a fibre. */
+export interface BoardCountry { sid: string; name: string; color: string; working: number; idle: number; waiting: number; sleeping: boolean; ley?: boolean }
 /** Something on the drawn mainboard a tap can act on (canvas px). */
 export interface BoardHit { id: 'pch' | 'header' | 'lists' | 'gpu' | 'nvtop' | 'nvclose'; sid?: string; x: number; y: number; w: number; h: number }
 /** drawBtop() result: the tappable parts and whether the lists panel is on screen. */
@@ -774,30 +774,9 @@ function drawBoard(c: CanvasRenderingContext2D, L: Layout, hist: SysHistory, cou
     // Local +x points out to sea. Draw outside the bitmap cache so the boot is never clipped.
     const { x, y, normal: n, pitch } = port;
     c.save(); c.translate(x, y); c.rotate(Math.atan2(n.y, n.x));
-    const ink = '#030d1c', steel = '#8297ae', shine = '#e4f4ff';
-    // Stamped steel cage, folded rails, recessed black mouth and link window.
-    R(-19, -25, 44, 50, ink);
-    R(-17, -23, 40, 46, steel);
-    R(-17, -23, 39, 4, shine);
-    R(-17, -19, 5, 38, '#b8ccdd');
-    R(-17, 19, 40, 4, '#405776');
-    for (const dy of [-16, -8, 0]) R(-13, dy, 7, 4, '#3e5367');
-    R(-4, -20, 28, 40, '#425773');
-    R(-1, -17, 26, 34, ink);
-    R(-16, 6, 14, 13, ink);
-    R(-14, 8, 10, 9, led);
-    if (!k.sleeping) glowAt(-9, 12, 17, led, 0.6);
-    // Ceramic ferrule, keyed LC shell, spring latch and ribbed strain relief.
-    R(4, -9, 20, 18, '#9aaabd'); R(4, -9, 20, 6, shine);
-    R(12, -14, 34, 28, ink); R(15, -12, 28, 24, k.color);
-    R(15, -12, 28, 4, '#ffffff99'); R(15, 7, 28, 5, '#00000066');
-    R(18, -5, 23, 10, ink); R(20, -3, 23, 5, shine);
-    R(27, -6, 8, 4, steel);
-    R(43, -12, 16, 24, ink); R(59, -9, 13, 18, ink);
-    for (let j = 0; j < 4; j++) {
-      const a = 46 + j * 6, b = 10 - j;
-      R(a, -b, 5, b * 2, k.color); R(a, -b, 5, 3, '#ffffff80'); R(a, b - 3, 5, 3, '#00000066');
-    }
+    const lamp = () => { R(-16, 6, 14, 13, PORT_INK); R(-14, 8, 10, 9, led); if (!k.sleeping) glowAt(-9, 12, 17, led, 0.6); };
+    if (k.ley) crystalPort(c, R, glowAt, lamp, k, info.reduced ? 0 : t);
+    else opticalPort(R, lamp, k.color);
     c.restore();
     if (!P.show(13)) return;
     const side = !!n.x;
@@ -815,9 +794,50 @@ function drawBoard(c: CanvasRenderingContext2D, L: Layout, hist: SysHistory, cou
   if (DY && !d) text('waiting for the first sample…', L.cpu.x + L.cpu.w / 2, L.cpu.y + L.cpu.h / 2, 16, SILK_D, 'center');
 }
 
+const PORT_INK = '#030d1c';
+/** The port of a computer node with the plug of its fibre in it. */
+function opticalPort(R: RectFn, lamp: () => void, color: string): void {
+  const steel = '#8297ae', shine = '#e4f4ff';
+  // Stamped steel cage, folded rails, recessed black mouth and link window.
+  R(-19, -25, 44, 50, PORT_INK);
+  R(-17, -23, 40, 46, steel);
+  R(-17, -23, 39, 4, shine);
+  R(-17, -19, 5, 38, '#b8ccdd');
+  R(-17, 19, 40, 4, '#405776');
+  for (const dy of [-16, -8, 0]) R(-13, dy, 7, 4, '#3e5367');
+  R(-4, -20, 28, 40, '#425773');
+  R(-1, -17, 26, 34, PORT_INK);
+  lamp();
+  // Ceramic ferrule, keyed LC shell, spring latch and ribbed strain relief.
+  R(4, -9, 20, 18, '#9aaabd'); R(4, -9, 20, 6, shine);
+  R(12, -14, 34, 28, PORT_INK); R(15, -12, 28, 24, color);
+  R(15, -12, 28, 4, '#ffffff99'); R(15, 7, 28, 5, '#00000066');
+  R(18, -5, 23, 10, PORT_INK); R(20, -3, 23, 5, shine);
+  R(27, -6, 8, 4, steel);
+  R(43, -12, 16, 24, PORT_INK); R(59, -9, 13, 18, PORT_INK);
+  for (let j = 0; j < 4; j++) {
+    const a = 46 + j * 6, b = 10 - j;
+    R(a, -b, 5, b * 2, color); R(a, -b, 5, 3, '#ffffff80'); R(a, b - 3, 5, 3, '#00000066');
+  }
+}
+/** The port of a city: the crystal in which its ley-line ends, set in gold. It breathes while agents work, and is dull while the city sleeps. */
+function crystalPort(c: CanvasRenderingContext2D, R: RectFn, glowAt: GlowFn, lamp: () => void, k: BoardCountry, t: number): void {
+  const shard = (from: number, half: number, to: number, col: string) => {
+    c.fillStyle = col; c.beginPath(); c.moveTo(from, 0); c.lineTo(14, -half); c.lineTo(to, 0); c.lineTo(14, half); c.fill();
+  };
+  R(-19, -25, 38, 50, PORT_INK); R(-17, -23, 34, 46, '#b8862e'); R(-17, -23, 34, 3, '#ffe9b0'); R(-17, 20, 34, 3, '#6b4a12');
+  R(-13, -19, 30, 38, '#1c0636');
+  lamp();
+  if (!k.sleeping) glowAt(22, 0, k.working ? 62 : 40, k.color, k.working ? 0.55 + 0.2 * Math.sin(t * 4) : 0.4);
+  shard(-8, 19, 60, PORT_INK); shard(-4, 16, 55, k.sleeping ? '#5d6b80' : k.color);
+  shard(2, 9, 44, k.sleeping ? '#8593a8' : '#ffffff80'); shard(7, 4, 30, k.sleeping ? '#a9b5c6' : '#ffffff');
+  for (const y of [-21, 13]) { R(5, y, 14, 8, PORT_INK); R(6, y + 1, 12, 6, '#ffd479'); } // the claws
+}
+
 type TextFn = (s0: string, x: number, y: number, u: number, col: string, align?: CanvasTextAlign, w?: number) => void;
 type FitFn = (s0: string, u: number, w: number, wt?: number) => string;
 type RectFn = (x: number, y: number, w: number, h: number, col: string) => void;
+type GlowFn = (x: number, y: number, rad: number, col: string, a: number) => void;
 
 /** The RAM categories, in the order the rows show them (parseMemParts keys), with their colours. */
 export const RAM_CATS: { k: keyof MemParts; label: string; col: string; note: string }[] = [

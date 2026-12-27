@@ -486,6 +486,52 @@ test('the light of a push is one steady picture with reduced motion; who is call
   assert.ok(Math.max(...way) > 1.02 && Math.max(...way) < 1.12);
 });
 
+test('ley-line: a comet for every agent at work, faster with the load, one back for the network; dim and still asleep', () => {
+  const path = { pts: [{ x: 0, y: 0 }, { x: 1000, y: 0 }], length: 1000, connector: 0, at: (d) => ({ x: d, y: 0 }) };
+  /** The picture, how far along the white heads are, and the widest stroke. */
+  const paint = (seconds, extra, still = false, line = path) => {
+    const calls = [], heads = [], s = {};
+    const g = new Proxy({}, { set: (_, k, v) => { s[k] = v; return true; }, get: (_, k) => (...a) => {
+      if (k === 'fillRect' && s.fillStyle === 'rgba(255,255,255,1)') heads.push(Math.round(a[0] + a[2] / 2));
+      calls.push([k, ...a, String(s.strokeStyle), s.lineDashOffset]); s.widest = Math.max(s.widest || 0, s.lineWidth || 0);
+      return { addColorStop() {} };
+    } });
+    M.drawLeyLine(g, line, seconds, { color: '#336699', sleeping: false, working: 0, cpu: 0, down: 0, messages: [], phase: 0, unit: 1, ...extra }, still);
+    return { calls, heads, widest: s.widest };
+  };
+  assert.deepEqual(paint(0, {}).heads, []);
+  assert.deepEqual(paint(0, { working: 4 }).heads, [0, 250, 500, 750]);
+  assert.equal(paint(0, { working: 40 }).heads.length, 6);
+  assert.ok(paint(1, { working: 1, cpu: 1 }).heads[0] > paint(1, { working: 1 }).heads[0], 'faster under load');
+  assert.ok(paint(1, { down: 1 }).heads[0] > paint(1.5, { down: 1 }).heads[0], 'the network runs back');
+  assert.deepEqual(paint(3, { messages: [{ u: 0.3, inbound: true }] }).heads, [300]);
+  assert.equal(paint(0, { unit: 3 }).widest, 3 * paint(0, {}).widest, 'it shows from afar');
+  assert.equal(paint(0, { unit: 9 }, false, { ...path, length: 440 }).widest, 2 * paint(0, {}).widest, 'but its light never covers a short line');
+  const busy = { working: 2, down: 1, messages: [{ u: 0.3, inbound: true }] };
+  assert.notDeepEqual(paint(1, busy).calls, paint(2, busy).calls);
+  assert.deepEqual(paint(1, busy, true).calls, paint(2, busy, true).calls, 'reduced motion: one picture');
+  assert.equal(paint(1, busy, true).heads.length, 4);
+  assert.deepEqual(paint(1, { ...busy, sleeping: true }).calls, paint(2, { ...busy, sleeping: true }).calls);
+  assert.deepEqual(paint(1, { ...busy, sleeping: true }).heads, []);
+});
+
+test('a village has a ley-line that ends in a crystal of the Datacenter, a computer node a fibre with a plug; only the fibres are in the way of a board', async () => {
+  const h = harness({ islands: true, w: 2560, h: 1440 }), picker = h.bar.children[0];
+  h.sessions = ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => mkSession(id, [agent('x', 1)], { startedAt: i, country: { name: id, key: 'k' + id } }));
+  const show = (style) => { picker.value = style; picker.fire('change'); h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60); return h.city.debug.links.map((l) => l.ley); };
+  assert.deepEqual(show('node'), Array(6).fill(false));
+  assert.deepEqual(show('city'), Array(6).fill(true));
+  const { cam, countries, board } = h.city.debug, k = h.view.width / cam.w;
+  for (const { sid, wc, city } of countries.values()) assert.ok(Math.abs(h.board(sid).x - (wc.x + city.land.x - cam.x) * k) < 1.5, sid + ': on the west end of its coast, whatever crosses the sky');
+  const { renderBoardAt, createHistory } = await import('../public/btop.js');
+  const inks = (country) => {
+    const seen = new Set(), g = new Proxy({ measureText: () => ({ width: 10 }) }, { get: (o, key) => o[key] ?? (() => ({ addColorStop() {} })), set: (_, key, v) => { if (key === 'fillStyle') seen.add(v); return true; } });
+    renderBoardAt(g, { x: 0, y: 0, s: 1 }, board.L, createHistory(), { t: 1, countries: [{ sid: 'a', name: 'a', color: '#123456', working: 1, idle: 0, waiting: 0, sleeping: false, ...country }] });
+    return ['#b8862e', '#9aaabd', '#123456'].map((ink) => seen.has(ink)); // gold, steel, the colour of the country
+  };
+  assert.deepEqual([inks({ ley: true }), inks({ ley: true, sleeping: true }), inks({})], [[true, false, true], [true, false, false], [false, true, true]]);
+});
+
 test('village: a sleeping town shows the houses where something still runs, and only those', () => {
   const h = harness(), { flask, microscope } = I18N.en.island.stations;
   h.session = mkSession('s1', [agent('a', 0, { status: 'done', endedAt: 1 })], { ended: true, background: [job('b1')] });
@@ -1141,7 +1187,7 @@ test('world: the Datacenter island IS the mainboard — drawn in the world, leve
   // the full-view plate asks the app for the full-screen board
   tap(at(board.L.full));
   assert.deepEqual(h.acts, ['fullboard']);
-  // The coloured boot outside the board has the same tooltip and action as its cage.
+  // the crystal outside of the board has the same tooltip and action as its setting
   const port = board.L.ports[1];
   const boot = at({ x: port.x + port.normal.x * 61, y: port.y + port.normal.y * 61, w: 0, h: 0 });
   h.view.fire('pointermove', { type: 'pointermove', pointerId: 1, pointerType: 'mouse', clientX: boot.x, clientY: boot.y });

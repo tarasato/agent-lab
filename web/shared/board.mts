@@ -1,7 +1,7 @@
 // The mainboard (the Datacenter = this machine as a giant motherboard seen from above): its layout
 // in board units, and where it lies on the Datacenter island of the world. Pure ES module (browser
 // + Node tests): the browser draws it (public/btop.js, in the world and full screen), the world
-// (lib/world.mjs) ends every country's fibre on that country's optical port.
+// (lib/world.mjs) ends the line of every country at that country's port.
 
 export type BoardRect = { x: number; y: number; w: number; h: number };
 export type BoardPt = { x: number; y: number };

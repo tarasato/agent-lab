@@ -3,7 +3,7 @@
 // lamps, asleep). Drawn with plain rectangles in code (no image assets), reusing art.js pieces.
 // World px, 3/4 view; every function draws in its country's local coordinates.
 import { PHASE_COLORS } from '/lib/groups.mjs';
-import { valueNoise } from '/lib/world.mjs';
+import { CRYSTAL, valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
@@ -1182,7 +1182,7 @@ export function drawUplink(cx: number, by: number, t: number, info: LandmarkInfo
   // cable vault: where the line goes into the ground
   r(hx + 26, by - 5, 8, 5, lit(DAY.stoneD)); r(hx + 27, by - 4, 6, 1, sleeping ? lit('#4b5a78') : hexA(col, 0.9));
   // lattice mast
-  const mx = cx + 14, top = by - 58;
+  const mx = cx + CRYSTAL.x - 1, top = by + CRYSTAL.y;
   r(mx - 1, top + 8, 3, 50, lit('#9aa5b5')); r(mx + 1, top + 8, 1, 50, lit('#6f7a8b'));
   for (let k = 10; k < 58; k += 6) { r(mx - 4 + Math.floor(k / 12), top + k, 9 - 2 * Math.floor(k / 12) + 2, 1, lit('#6f7a8b')); }
   r(mx - 6, by - 2, 15, 2, lit(DAY.stoneD));

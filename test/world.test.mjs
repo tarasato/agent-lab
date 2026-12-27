@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, applyEvent, snapshot, LINKS_MAX, sessionPriority } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { countries, buildWorld, shelfPack, worldSignature, atWork, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack, spansAt, pinBoards } from '../lib/world.mjs';
+import { countries, buildWorld, shelfPack, worldSignature, atWork, isSleeping, COUNTRY_COLORS, SEA, SLEEP_MS, RUNES, stickyFocus, FOCUS_QUIET_MS, buildTerrain, terrainAt, coastReach, valueNoise, SEA_CELL, ISLET_CELL, DC_CELL, COAST_MIN, COAST_MAX, CRYSTAL, dcLinks, dcSlot, dcBoard, DC_W, DC_H, radialPack, spansAt, pinBoards } from '../lib/world.mjs';
 import { worldScript, WORLD_SIDS } from '../lib/demo.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -339,18 +339,18 @@ test('datacenter: one shared island, packed with the countries (1..12), never ov
       else if (inLot) assert.ok(o === SEA_CELL, `${n}: only sea around the DC island`);
     }
     assert.ok(mine > 50, `${n}: the island has land (${mine} cells)`);
-    // the mainboard lies on the island's land, one optical port per country
+    // the mainboard lies on the island's land, one port per country
     const board = dcBoard(w);
     assert.equal(board.L.headers.length, n, `${n}: a header per country`);
     assert.ok(board.x >= dc.land.x && board.y >= dc.land.y && board.x + board.w <= dc.land.x + dc.land.w + 1e-6 && board.y + board.h <= dc.land.y + dc.land.h + 1e-6, `${n}: the board stays on the land`);
-    // one ley-line per country, from its uplink mast to its own optical port
+    // one ley-line per country, from the crystal on its uplink mast to its own port
     const links = dcLinks(w);
     assert.equal(links.length, n);
     links.forEach((l, i) => {
       const c = w.bySid[l.sid];
       assert.equal(w.countries[i].sid, l.sid, 'world order');
       const up = c.city.landmarks.find((m) => m.id === 'uplink');
-      assert.equal(l.from.x, c.x + up.base.x, 'starts at the uplink mast');
+      assert.deepEqual([l.ley, l.from], [true, { x: c.x + up.base.x + CRYSTAL.x, y: c.y + up.base.y + CRYSTAL.y }]);
       const p = board.L.ports[i];
       assert.equal(l.header, i);
       assert.equal(l.to.x, board.x + p.x * board.s);

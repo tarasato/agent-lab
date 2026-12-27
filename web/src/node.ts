@@ -66,8 +66,8 @@ export function nodeOutlet(wc: Rect, socket: Rect) {
   return { from, exit };
 }
 
-/** A common distance scale from chip or mast to optical port. */
-export function fibrePath(socket: Rect | null, link: DcLink) {
+/** A common distance scale from the main chip, or from the mast of a city, to the port on the Datacenter. */
+export function linePath(socket: Rect | null, link: DcLink) {
   const lane = socket ? fibreLane(socket) : [link.from], plug = lane[0];
   const pts = lane.reverse().map(p => ({ x: link.from.x + (p.x - plug.x), y: link.from.y + (p.y - plug.y) }));
   pts.push(...link.pts.slice(1));
@@ -83,7 +83,7 @@ export function fibrePath(socket: Rect | null, link: DcLink) {
   }
   return { pts, length, at, connector: cum[lane.length - 1] };
 }
-export type FibrePath = ReturnType<typeof fibrePath>;
+export type LinePath = ReturnType<typeof linePath>;
 
 const slots = [2, 4, 6, 11, 13, 15];
 for (let row = 0; row < 3; row++) for (let col = 1; col <= 7; col++) {

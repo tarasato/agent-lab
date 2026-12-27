@@ -155,7 +155,7 @@ function intersects(a, b, c, d) {
   return turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0;
 }
 
-test('city, node and mixed fibres clear the PCB, other ports, islands and one another', () => {
+test('a fibre clears the PCB, other ports, islands and one another; a ley-line crosses the sky, but not the board', () => {
   const seen = new Set();
   for (const policy of ['city', 'node', 'mixed']) for (const n of [1, 2, 3, 6, 12]) {
     const list = Array.from({ length: n }, (_, i) => ({ sid: 'country-' + i, key: 'k' + i, quarters: [], repos: [] }));
@@ -171,17 +171,18 @@ test('city, node and mixed fibres clear the PCB, other ports, islands and one an
     assert.deepEqual(dcBoard(w).L.ports, b.L.ports);
     const prev = [];
     for (const l of links) {
-      const p = b.L.ports[l.header], a = l.pts.at(-2);
-      const dx = a.x - l.to.x, dy = a.y - l.to.y;
-      assert.ok(Math.abs(dx * p.normal.y - dy * p.normal.x) < 1e-6);
-      assert.ok(dx * p.normal.x + dy * p.normal.y > 45);
+      const p = b.L.ports[l.header], a = l.pts.at(-2), msg = policy + '/' + n + '/' + l.sid;
+      const dx = a.x - l.to.x, dy = a.y - l.to.y, out = dx * p.normal.x + dy * p.normal.y;
       seen.add(p.side);
+      const segs = l.pts.slice(1).map((q, i) => [l.pts[i], q]);
+      for (const [u, v] of segs) assert.ok(!crosses(u, v, b, -0.01), 'board ' + msg);
+      assert.equal(l.ley, !node(w.countries[l.header]));
+      if (l.ley) { assert.ok(out > Math.hypot(dx, dy) * 0.95, 'into the port ' + msg); continue; }
+      assert.ok(Math.abs(dx * p.normal.y - dy * p.normal.x) < 1e-6);
+      assert.ok(out > 45);
       const other = w.countries.filter(c => c.sid !== l.sid);
       const sockets = b.L.headers.filter((_, i) => i !== l.header).map(r => boardToWorld(b, r));
-      const segs = l.pts.slice(1).map((q, i) => [l.pts[i], q]);
       for (const [u, v] of segs) {
-        const msg = policy + '/' + n + '/' + l.sid;
-        assert.ok(!crosses(u, v, b, -0.01), 'board ' + msg);
         assert.ok(!other.some(r => crosses(u, v, r)), 'island ' + msg);
         assert.ok(!sockets.some(r => crosses(u, v, r)), 'port ' + msg);
         assert.ok(!prev.some(([a, b]) => intersects(a, b, u, v)), 'fibre ' + msg);
@@ -232,7 +233,7 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
           assert.ok(!obstacles.some(r => crosses(a, p, r, 12)), JSON.stringify({ n, workflows, a, p }));
           if (straight) assert.ok(!intersects(a, p, ...feed), 'the fibre stays on its side of the feed');
         }
-        const path = N.fibrePath(socket, { from, pts: [from, to], to });
+        const path = N.linePath(socket, { from, pts: [from, to], to });
         assert.deepEqual(path.at(0), chip);
         assert.deepEqual(path.at(path.connector), from);
         assert.deepEqual(path.at(path.length), to);
@@ -598,7 +599,7 @@ test('idle boards and fibres are still, reduced motion uses fixed directional ar
   event(state, 'main', 'stop');
   N.populate(b, state.sessions.s, ts);
   const link = { from: N.centre(N.port), ctrl: { x: 500, y: -100 }, to: { x: 700, y: -100 } };
-  const path = N.fibrePath(N.port, { ...link, pts: [link.from, link.ctrl, link.to] });
+  const path = N.linePath(N.port, { ...link, pts: [link.from, link.ctrl, link.to] });
   function paint(time, working, still, messages = []) {
     const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); return ctx; } });
     art.drawNode(ctx, b, ts + time, a => a.station, still, false);

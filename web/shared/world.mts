@@ -33,8 +33,9 @@ export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id
  * `core` = the centre of the board.
  */
 export interface DcSite { x: number; y: number; w: number; h: number; land: Rect; core: Point }
-/** One route shared by the jacket, moving signals and minimap, from island to cage. */
-export interface DcLink { sid: string; from: Point; to: Point; pts: Point[]; side: Side; header: number }
+/** The line from an island to its port on the board, shared by its drawing, the signals on it and the minimap.
+ * `ley`: the ley-line of a city, which crosses the sky. Else the fibre of a computer node, which lies in the sea. */
+export interface DcLink { sid: string; from: Point; to: Point; pts: Point[]; side: Side; header: number; ley: boolean }
 /** A country placed on the world map (buildWorld). */
 export type WorldCountry<C = Country, K extends CityShape = City> = C & { city: K; x: number; y: number; w: number; h: number; harbour: Point };
 /** buildWorld() result. */
@@ -259,14 +260,20 @@ export function dcBoard(world: LinkWorld): BoardPlace | null {
   })));
 }
 
-export interface Outlet { from: Point; exit: Point }
-function cityOutlet(c: LinkCountry, to: Point): Outlet {
+/** The tip of the crystal on the uplink mast, from the foot of its landmark. */
+export const CRYSTAL = { x: 15, y: -58 };
+function crystalOf(c: LinkCountry): Point {
   const up = c.city.landmarks?.find(m => m.id === 'uplink');
-  const from = up ? { x: c.x + up.base.x, y: c.y + up.base.y - (up.h || 40) + 4 }
+  return up ? { x: c.x + up.base.x + CRYSTAL.x, y: c.y + up.base.y + CRYSTAL.y }
     : c.harbour || { x: c.x + c.city.w / 2, y: c.y + c.city.h };
-  // The mast occupies the south-west corner. Leave through the nearer clear margin.
-  const exit = up && (to.y < from.y || to.x < c.x) ? { x: c.x - 54, y: from.y } : { x: from.x, y: c.y + c.city.h + 54 };
-  return { from, exit };
+}
+/** Up from the crystal, in an arc over whatever lies between, and into the port from outside of the board. */
+function leyLine(from: Point, to: Point, normal: Point): Point[] {
+  const far = distance(from, to), below = normal.y > 0 ? Math.max(60, (from.y - to.y) / 2) : 0;
+  const a = { x: from.x + (to.x - from.x) * 0.15, y: below ? from.y - below : Math.min(from.y, to.y) - Math.min(260, 40 + far * 0.22) };
+  const reach = below || Math.min(260, 40 + far * 0.3);
+  const b = { x: to.x + normal.x * reach, y: to.y + normal.y * reach };
+  return Array.from({ length: 49 }, (_, i) => { const u = i / 48; return mix(bezierAt(from, a, b, u), bezierAt(a, b, to, u), u); });
 }
 
 const mix = (a: Point, b: Point, u: number) => ({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
@@ -290,19 +297,32 @@ function fillet(g: Grid, pts: Point[]): Point[] {
   return out;
 }
 
-/** Route through the sea once per geometry change. Reserve the normal lead-ins first,
- * then run short links before long ones so the latter can go around intervening islands. */
+/** Where the fibre of a computer node leaves its board, and the coast. */
+export interface Outlet { from: Point; exit: Point }
+interface Run extends Outlet { sid: string; header: number; side: Side; lead: Point; to: Point }
+
+/** The line of every country, in world order: a fibre for an island with an outlet, a ley-line for a city. */
 export function dcLinks(world: LinkWorld, board = dcBoard(world),
   outlet?: (index: number, to: Point) => Outlet | undefined): DcLink[] {
   if (!board) return [];
-  const lots = world.countries.map(c => ({ x: c.x, y: c.y, w: c.city.w, h: c.city.h }));
-  const runs = world.countries.map((c, header) => {
-    const to = headerPort(board, header), { normal, side } = board.L.ports[header];
-    const lead = { x: to.x + normal.x * 94, y: to.y + normal.y * 94 };
-    const { from, exit } = outlet?.(header, to) ?? cityOutlet(c, to);
-    return { sid: c.sid, header, side, from, exit, lead, to };
+  const runs: Run[] = [], links: DcLink[] = [];
+  world.countries.forEach((c, header) => {
+    const to = headerPort(board, header), { normal, side } = board.L.ports[header], out = outlet?.(header, to);
+    if (out) runs.push({ sid: c.sid, header, side, ...out, lead: { x: to.x + normal.x * 94, y: to.y + normal.y * 94 }, to });
+    else {
+      const from = crystalOf(c);
+      links.push({ sid: c.sid, header, side, from, to, pts: leyLine(from, to, normal), ley: true });
+    }
   });
-  const byLength = (a: typeof runs[number], b: typeof runs[number]) => distance(a.exit, a.lead) - distance(b.exit, b.lead);
+  if (runs.length) links.push(...fibres(world, board, runs));
+  return links.sort((a, b) => a.header - b.header);
+}
+
+/** Route through the sea once per geometry change. Reserve the normal lead-ins first,
+ * then run short links before long ones so the latter can go around intervening islands. */
+function fibres(world: LinkWorld, board: BoardPlace, runs: Run[]): DcLink[] {
+  const lots = world.countries.map(c => ({ x: c.x, y: c.y, w: c.city.w, h: c.city.h }));
+  const byLength = (a: Run, b: Run) => distance(a.exit, a.lead) - distance(b.exit, b.lead);
   const order = runs.slice().sort(byLength);
   const left = Math.min(board.x, ...lots.map(b => b.x)) - SEA;
   const top = Math.min(board.y, ...lots.map(b => b.y)) - SEA;
@@ -342,7 +362,7 @@ export function dcLinks(world: LinkWorld, board = dcBoard(world),
     const obstacles = [board, ...lots].map(b => ({
       a: local(b), b: local({ x: b.x + b.w, y: b.y + b.h }), pad: b === board ? 47 : 16,
     }));
-    const prepare = (run: typeof runs[number], routed: Point[][], tight = false) => {
+    const prepare = (run: Run, routed: Point[][], tight = false) => {
       walk.fill(1); cost.fill(1);
       for (const box of obstacles) block(box.a, box.b, tight ? Math.max(box.pad - 10, 8) : box.pad);
       for (const other of runs) if (other !== run) {
@@ -381,11 +401,11 @@ export function dcLinks(world: LinkWorld, board = dcBoard(world),
         routed.push(curve);
         const pts = curve.map(p => ({ x: p.x + left, y: p.y + top }));
         pts[0] = from; pts[pts.length - 1] = to;
-        links[header] = { sid, header, side, from, to, pts };
+        links.push({ sid, header, side, from, to, pts, ley: false });
       }
       if (routed.length === runs.length) return links;
       // Never draw a straight fallback through occupied space for an unreachable outlet.
-      if (routed.length > best.length) best = links.filter(Boolean);
+      if (routed.length > best.length) best = links;
       if (!retry) break;
     }
   }

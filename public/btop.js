@@ -1,6 +1,6 @@
 // The Datacenter view (key B, or tap the Datacenter island / an uplink mast): this machine as a giant
 // motherboard seen from above (CPU socket, VRM, DIMMs, M.2, NIC, PCIe GPU, PCH), connected to every
-// country by its optical ports, drawn crisp over the world, plus btop-style lists of the
+// country by a port in its rim, drawn crisp over the world, plus btop-style lists of the
 // processes the crew started and the top processes.
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
@@ -954,39 +954,12 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
             c.save();
             c.translate(x, y);
             c.rotate(Math.atan2(n.y, n.x));
-            const ink = '#030d1c', steel = '#8297ae', shine = '#e4f4ff';
-            // Stamped steel cage, folded rails, recessed black mouth and link window.
-            R(-19, -25, 44, 50, ink);
-            R(-17, -23, 40, 46, steel);
-            R(-17, -23, 39, 4, shine);
-            R(-17, -19, 5, 38, '#b8ccdd');
-            R(-17, 19, 40, 4, '#405776');
-            for (const dy of [-16, -8, 0])
-                R(-13, dy, 7, 4, '#3e5367');
-            R(-4, -20, 28, 40, '#425773');
-            R(-1, -17, 26, 34, ink);
-            R(-16, 6, 14, 13, ink);
-            R(-14, 8, 10, 9, led);
-            if (!k.sleeping)
-                glowAt(-9, 12, 17, led, 0.6);
-            // Ceramic ferrule, keyed LC shell, spring latch and ribbed strain relief.
-            R(4, -9, 20, 18, '#9aaabd');
-            R(4, -9, 20, 6, shine);
-            R(12, -14, 34, 28, ink);
-            R(15, -12, 28, 24, k.color);
-            R(15, -12, 28, 4, '#ffffff99');
-            R(15, 7, 28, 5, '#00000066');
-            R(18, -5, 23, 10, ink);
-            R(20, -3, 23, 5, shine);
-            R(27, -6, 8, 4, steel);
-            R(43, -12, 16, 24, ink);
-            R(59, -9, 13, 18, ink);
-            for (let j = 0; j < 4; j++) {
-                const a = 46 + j * 6, b = 10 - j;
-                R(a, -b, 5, b * 2, k.color);
-                R(a, -b, 5, 3, '#ffffff80');
-                R(a, b - 3, 5, 3, '#00000066');
-            }
+            const lamp = () => { R(-16, 6, 14, 13, PORT_INK); R(-14, 8, 10, 9, led); if (!k.sleeping)
+                glowAt(-9, 12, 17, led, 0.6); };
+            if (k.ley)
+                crystalPort(c, R, glowAt, lamp, k, info.reduced ? 0 : t);
+            else
+                opticalPort(R, lamp, k.color);
             c.restore();
             if (!P.show(13))
                 return;
@@ -1005,6 +978,68 @@ function drawBoard(c, L, hist, countries, t, font, info, P, fullLabel) {
         text('no country connected yet', L.BW / 2, L.BH - 30, 13, SILK_D, 'center');
     if (DY && !d)
         text('waiting for the first sample…', L.cpu.x + L.cpu.w / 2, L.cpu.y + L.cpu.h / 2, 16, SILK_D, 'center');
+}
+const PORT_INK = '#030d1c';
+/** The port of a computer node with the plug of its fibre in it. */
+function opticalPort(R, lamp, color) {
+    const steel = '#8297ae', shine = '#e4f4ff';
+    // Stamped steel cage, folded rails, recessed black mouth and link window.
+    R(-19, -25, 44, 50, PORT_INK);
+    R(-17, -23, 40, 46, steel);
+    R(-17, -23, 39, 4, shine);
+    R(-17, -19, 5, 38, '#b8ccdd');
+    R(-17, 19, 40, 4, '#405776');
+    for (const dy of [-16, -8, 0])
+        R(-13, dy, 7, 4, '#3e5367');
+    R(-4, -20, 28, 40, '#425773');
+    R(-1, -17, 26, 34, PORT_INK);
+    lamp();
+    // Ceramic ferrule, keyed LC shell, spring latch and ribbed strain relief.
+    R(4, -9, 20, 18, '#9aaabd');
+    R(4, -9, 20, 6, shine);
+    R(12, -14, 34, 28, PORT_INK);
+    R(15, -12, 28, 24, color);
+    R(15, -12, 28, 4, '#ffffff99');
+    R(15, 7, 28, 5, '#00000066');
+    R(18, -5, 23, 10, PORT_INK);
+    R(20, -3, 23, 5, shine);
+    R(27, -6, 8, 4, steel);
+    R(43, -12, 16, 24, PORT_INK);
+    R(59, -9, 13, 18, PORT_INK);
+    for (let j = 0; j < 4; j++) {
+        const a = 46 + j * 6, b = 10 - j;
+        R(a, -b, 5, b * 2, color);
+        R(a, -b, 5, 3, '#ffffff80');
+        R(a, b - 3, 5, 3, '#00000066');
+    }
+}
+/** The port of a city: the crystal in which its ley-line ends, set in gold. It breathes while agents work, and is dull while the city sleeps. */
+function crystalPort(c, R, glowAt, lamp, k, t) {
+    const shard = (from, half, to, col) => {
+        c.fillStyle = col;
+        c.beginPath();
+        c.moveTo(from, 0);
+        c.lineTo(14, -half);
+        c.lineTo(to, 0);
+        c.lineTo(14, half);
+        c.fill();
+    };
+    R(-19, -25, 38, 50, PORT_INK);
+    R(-17, -23, 34, 46, '#b8862e');
+    R(-17, -23, 34, 3, '#ffe9b0');
+    R(-17, 20, 34, 3, '#6b4a12');
+    R(-13, -19, 30, 38, '#1c0636');
+    lamp();
+    if (!k.sleeping)
+        glowAt(22, 0, k.working ? 62 : 40, k.color, k.working ? 0.55 + 0.2 * Math.sin(t * 4) : 0.4);
+    shard(-8, 19, 60, PORT_INK);
+    shard(-4, 16, 55, k.sleeping ? '#5d6b80' : k.color);
+    shard(2, 9, 44, k.sleeping ? '#8593a8' : '#ffffff80');
+    shard(7, 4, 30, k.sleeping ? '#a9b5c6' : '#ffffff');
+    for (const y of [-21, 13]) {
+        R(5, y, 14, 8, PORT_INK);
+        R(6, y + 1, 12, 6, '#ffd479');
+    } // the claws
 }
 /** The RAM categories, in the order the rows show them (parseMemParts keys), with their colours. */
 export const RAM_CATS = [

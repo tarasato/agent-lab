@@ -261,7 +261,7 @@ export function createWorld(env: CityEnv) {
   let world: WorldT = W.buildWorld<W.Country>([]);
   let worldSig: string | null = null;
   let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
-  let links: (W.DcLink & { fibre: N.FibrePath })[] = [];
+  let links: (W.DcLink & { path: N.LinePath })[] = [];
   let dcB: BoardPlace | null = null;   // where the mainboard lies on the Datacenter island (world px)
   let dcFly = false;                   // the auto camera frames the mainboard (tap the island / B)
   let procsOpen = false;               // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
@@ -453,7 +453,7 @@ export function createWorld(env: CityEnv) {
         if (socket.x !== K.node.socket.x || socket.y !== K.node.socket.y) { K.staticLayer = null; K.sleepLayer = null; }
         K.node.socket = socket;
         return N.nodeOutlet(wc, socket);
-      }).map(l => ({ ...l, fibre: N.fibrePath(countries.get(l.sid)?.node?.socket ?? null, l) }));
+      }).map(l => ({ ...l, path: N.linePath(countries.get(l.sid)?.node?.socket ?? null, l) }));
       boardListAt = -1e9;
     } else {
       list.forEach((c) => {
@@ -821,8 +821,9 @@ export function createWorld(env: CityEnv) {
     if (seenLinks.size > 500) { let n = seenLinks.size - 400; for (const k of seenLinks) { if (n-- <= 0) break; seenLinks.delete(k); } }
   }
   const electronic = (m: Messenger) => countries.get(m.from.sid)?.node || countries.get(m.to.sid)?.node;
-  function fibreMessages(sid: string, nowP: number) {
-    const out: NA.FibreMessage[] = [];
+  /** What passes the line of an island to the Datacenter now, on its way from or to a computer node. */
+  function lineMessages(sid: string, nowP: number) {
+    const out: NA.LineMessage[] = [];
     for (const m of messengers) {
       if (!m.cross || !electronic(m)) continue;
       const u = (nowP - m.born) / m.dur;
@@ -968,7 +969,7 @@ export function createWorld(env: CityEnv) {
       const K = countries.get(c.sid), s = getSession(c.sid);
       const st = s ? countryStatus(s, nowMs) : { working: 0, idle: 0, waiting: 0 };
       const sleeping = !K || K.sleeping;
-      return { sid: c.sid, name: c.name, color: c.color, working: sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping };
+      return { sid: c.sid, name: c.name, color: c.color, working: sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping, ley: !K?.node };
     });
     return boardList;
   }
@@ -1559,7 +1560,17 @@ export function createWorld(env: CityEnv) {
       CA.setLight();
     }
     restBs = bs;
-    // over all the islands: what is sent off crosses the sky
+    // over all the islands, because it is in the sky: the ley-lines, and what is sent off
+    bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
+    const sys = sysInfo(), load = sys?.on ? { cpu: (sys.cpu || 0) / 100, down: sys.down || 0 } : { cpu: 0, down: 0 };
+    for (const l of links) {
+      const K = countries.get(l.sid);
+      if (!l.ley || !K?.wc || !C.inView(cam!, C.boundsOf(l.pts, 24)!, 0, aspect())) continue;
+      M.drawLeyLine(bctx, l.path, t, {
+        ...load, color: K.wc.color, sleeping: K.sleeping, working: boardCountries()[l.header]?.working ?? 0,
+        messages: lineMessages(l.sid, nowP), phase: (A.hash(l.sid) % 100) / 100, unit: Math.max(1, dpr() / k),
+      }, reduced.matches);
+    }
     for (const { K, pad, age } of beams(nowP)) {
       bctx.setTransform(bs, 0, 0, bs, K.wc.x * bs - ix, K.wc.y * bs - iy);
       M.drawBeam(bctx, pad, age, reduced.matches);
@@ -1655,13 +1666,13 @@ export function createWorld(env: CityEnv) {
     const signalTime = performance.now();
     for (const l of links) {
       const K = countries.get(l.sid);
-      if (!K?.wc || !C.inView(cam!, C.boundsOf(l.fibre.pts, 24)!, 0, aspect())) continue;
-      const messages = K.sleeping ? [] : fibreMessages(l.sid, signalTime);
+      if (l.ley || !K?.wc || !C.inView(cam!, C.boundsOf(l.path.pts, 24)!, 0, aspect())) continue;
+      const messages = K.sleeping ? [] : lineMessages(l.sid, signalTime);
       const working = boardCountries()[l.header]?.working ?? 0;
-      NA.fibre(c, l.fibre, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
+      NA.fibre(c, l.path, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
     }
     c.restore();
-    // The ferrule, latch and cage cover the end of the jacket.
+    // the plug, or the crystal of a ley-line, covers the end of the line
     drawWorldBoard(c, k, D);
     const fs = Math.max(Math.round(10 * D), Math.round(k * 3.7));
     c.textBaseline = 'middle'; c.textAlign = 'center';
@@ -2006,6 +2017,8 @@ export function createWorld(env: CityEnv) {
   /** Zoomed out this far, only banners (and the agents that need you) are worth their room. */
   const tooFar = (k: number) => countries.size > 1 && C.BLOCK_W * k < 40 * dpr();
 
+  /** The lines that lie in the sea. A board keeps clear of them, while a ley-line passes behind it. */
+  const fibres = () => links.filter((l) => !l.ley).map((l) => l.pts);
   let pins: Record<string, number> = {}, pinSig = '', worldK = 1;
   /** Where the boards stand on their coasts: settled for this world and this view, never for the camera. */
   function settleBoards(list: LiveCountry[], D: number) {
@@ -2021,7 +2034,7 @@ export function createWorld(env: CityEnv) {
       const banner = { w: Math.min(240 * D, text(L.w * worldK) + 2 * rowH + bfs * 1.4) / worldK, h: low / worldK };
       const full = { w: Math.max(banner.w, wide / open), h: Math.max(banner.h, tall / open) };
       return { x: K.wc.x + L.x, w: L.w, y: K.wc.y + L.y - 8, sizes: isFolded(K) ? [banner] : [full, banner] };
-    }), links.map((l) => l.pts), { x: all.x + (all.w - view.width / worldK) / 2, w: view.width / worldK }, (6 * D) / worldK);
+    }), fibres(), { x: all.x + (all.w - view.width / worldK) / 2, w: view.width / worldK }, (6 * D) / worldK);
     pins = Object.fromEntries(list.map((K, i) => [K.sid, found[i]]));
   }
 
@@ -2065,10 +2078,10 @@ export function createWorld(env: CityEnv) {
       box.x = off ? (K.wc.x + L.x + off[0]) * k : (K.wc.x + L.x + at * L.w) * k - at * box.w;
       box.y = (K.wc.y + L.y - 8 + (off ? off[1] : 0)) * k - box.h;
     }
-    const fibres = links.map((l) => l.pts);
+    const inSea = fibres();
     const covers = ({ x, y, w, h }: Rect) => list.some((K) => K.node && x < (K.wc.x + K.wc.w) * k && x + w > K.wc.x * k
       && y < (K.wc.y + K.wc.h - 30) * k && y + h > (K.wc.y + 60) * k)
-      || W.spansAt(fibres, y / k, (y + h) / k).some(([a, z]) => a * k < x + w && z * k > x);
+      || W.spansAt(inSea, y / k, (y + h) / k).some(([a, z]) => a * k < x + w && z * k > x);
     // the island that the camera frames (null = all of them)
     const solo = dcFly ? '' : countries.size === 1 ? list[0].sid : flySid;
     const byHand = (K: Country) => boardFold[foldKey(K)] === 'open';
@@ -2398,14 +2411,14 @@ export function createWorld(env: CityEnv) {
       g.fillStyle = CA.SEA.deep; g.fillRect(0, 0, cv.width, cv.height);
       g.drawImage(terrainOf(), 0, 0, terrain.cols * terrain.cell * sx, terrain.rows * terrain.cell * sx);
       for (const K of countries.values()) if (K.city && K.wc) g.drawImage(K.node ? layerOf(K) : villageOf(K), K.wc.x * sx, K.wc.y * sx, K.city.w * sx, K.city.h * sx);
-      // the Datacenter and its fibres
+      // the Datacenter and its lines
       if (world.dc) {
         g.lineWidth = Math.max(1, D * 0.8);
         for (const l of links) {
           const K = countries.get(l.sid);
           g.strokeStyle = K && K.wc ? A.hexA(K.wc.color, K.sleeping ? 0.3 : 0.75) : 'rgba(255,255,255,0.5)';
           g.beginPath();
-          for (const p of l.fibre.pts) g.lineTo(p.x * sx, p.y * sx);
+          for (const p of l.path.pts) g.lineTo(p.x * sx, p.y * sx);
           g.stroke();
         }
         const c0 = world.dc.core;
