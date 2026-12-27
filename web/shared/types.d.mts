@@ -300,7 +300,7 @@ export interface ZramStat { orig: number; compr: number; mem: number; algo: stri
 export type SysSwap = SwapRow & { zram: ZramStat | null };
 /** One of the processes holding the most RAM: resident set in bytes. */
 export interface MemTop { pid: number; name: string; rss: number }
-/** One memory slot (dmidecode -t memory, published by a boot service): size null = empty slot; speeds MT/s. */
+/** One memory slot (Linux: udev's database, Windows: WMI): size null = empty slot; speeds MT/s. */
 export interface Dimm {
   locator: string; bank: string | null; size: number | null; type: string | null;
   speed: number | null; conf: number | null; maker: string | null; part: string | null; rank: number | null; volt: number | null;
@@ -332,7 +332,7 @@ export interface SysSample {
   cpuHw?: { model: string | null; temp: number | null; freq: number[] };
   /** the processes holding the most RAM (Linux only) */
   memTop?: MemTop[];
-  /** the memory slots (Linux, when /run/agent-lab/dimm.txt exists; null = not available) */
+  /** the memory slots (Linux with systemd, Windows; null = not available) */
   dimms?: Dimm[] | null;
 }
 

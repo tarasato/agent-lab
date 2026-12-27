@@ -81,15 +81,11 @@ const IFACES_MAX: usize = 8;
 /// processes in the "top RAM" list
 const MEM_TOP: usize = 5;
 
-/// `dimmPath(procRoot)`: the memory-slot report a root boot service publishes (dmidecode text):
-/// the real one on the real /proc, else `<procRoot>/../run/agent-lab/dimm.txt` (fixtures).
+/// `dimmPath(procRoot)`: what udev knows of the mainboard and its memory slots, readable without
+/// root: /run/udev/… beside /proc (fixtures: beside their proc).
 pub fn dimm_path(proc_root: &Path) -> PathBuf {
     let abs = std::path::absolute(proc_root).unwrap_or_else(|_| proc_root.to_path_buf());
-    if abs == Path::new("/proc") {
-        PathBuf::from("/run/agent-lab/dimm.txt")
-    } else {
-        abs.parent().unwrap_or(Path::new("/")).join("run").join("agent-lab").join("dimm.txt")
-    }
+    abs.parent().unwrap_or(Path::new("/")).join("run").join("udev").join("data").join("+dmi:id")
 }
 
 /// pci.ids candidates: the system's on the real /sys, else `<sys_root>/pci.ids` (fixtures).
@@ -205,7 +201,7 @@ pub struct Sampler {
     cpu_model: Option<Option<String>>,
     /// the CPU's hwmon directory: None = not looked for yet
     cpu_hwmon: Option<Option<PathBuf>>,
-    /// the memory slots (dimm.txt, read until found, then kept: it changes only at boot)
+    /// the memory slots (read until found, then kept: they change only at boot)
     dimms: Option<Vec<Dimm>>,
     /// `platform === 'win32'` (and not a /proc fixture)
     pub windows: bool,

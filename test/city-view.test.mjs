@@ -1459,7 +1459,7 @@ test('detailed Datacenter: RAM rows per category, swap devices (zram packing), r
   const { parseDimms } = await import('../lib/sysparse.mjs');
   const fs = await import('node:fs');
   globalThis.performance ||= { now: () => 0 };
-  const dimms = parseDimms(fs.readFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), 'utf8'));
+  const dimms = parseDimms(fs.readFileSync(new URL('./fixtures/udev-dmi.txt', import.meta.url), 'utf8'));
   assert.deepEqual(dimms.map(dimmSlotName), ['CH A · DIMM 0', 'CH A · DIMM 1', 'CH B · DIMM 0', 'CH B · DIMM 1']);
   assert.equal(dimmAdvice(dimms), 'running 3600 of 5200 MT/s · uneven 3-stick setup (CH A 2 · CH B 1) · mixed 5200/5600 sticks');
   assert.equal(dimmAdvice(dimms.map((x) => ({ ...x, conf: x.speed }))), null, 'at the rated speed: nothing to say');

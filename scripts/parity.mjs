@@ -63,16 +63,16 @@ function fakeProc(root) {
   const proc = path.join(root, 'proc'), sys = path.join(root, 'sys');
   fs.mkdirSync(path.join(proc, 'net'), { recursive: true });
   fs.writeFileSync(path.join(proc, 'stat'), STAT_A);
-  // RAM rows: meminfo categories, a zram swap + a swap file, huge pages, the memory slots (dmidecode
-  // text a boot service publishes under <root>/run/agent-lab), CPU model / k10temp / cpufreq,
+  // RAM rows: meminfo categories, a zram swap + a swap file, huge pages, the memory slots (udev's
+  // database under <root>/run/udev), CPU model / k10temp / cpufreq,
   // interfaces with sysfs link state and Wi-Fi signal
   fs.writeFileSync(path.join(proc, 'meminfo'), 'MemTotal: 48958272 kB\nMemFree: 11136868 kB\nMemAvailable: 33693116 kB\nBuffers: 120048 kB\nCached: 24861188 kB\nSwapTotal: 4195324 kB\nSwapFree: 10000 kB\nShmem: 3265596 kB\nSReclaimable: 1438868 kB\nSUnreclaim: 537084 kB\nKernelStack: 37404 kB\nPageTables: 136768 kB\nHugePages_Total: 16\nHugePages_Free: 4\nHugepagesize: 2048 kB\n');
   fs.writeFileSync(path.join(proc, 'swaps'), 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0                              partition\t4194300\t\t4185280\t\t100\n/swap\\040file file 1024 44 -2\n');
   fs.mkdirSync(path.join(sys, 'block', 'zram0'), { recursive: true });
   fs.writeFileSync(path.join(sys, 'block', 'zram0', 'mm_stat'), '4171395072 1979971718 2010451968        0 2513215488    20593    27128   210703   454646\n');
   fs.writeFileSync(path.join(sys, 'block', 'zram0', 'comp_algorithm'), 'lzo-rle lzo lz4 lz4hc [zstd] deflate 842\n');
-  fs.mkdirSync(path.join(root, 'run', 'agent-lab'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'test', 'fixtures', 'dimm-3sticks.txt'), path.join(root, 'run', 'agent-lab', 'dimm.txt'));
+  fs.mkdirSync(path.join(root, 'run', 'udev', 'data'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'test', 'fixtures', 'udev-dmi.txt'), path.join(root, 'run', 'udev', 'data', '+dmi:id'));
   fs.writeFileSync(path.join(proc, 'cpuinfo'), 'processor\t: 0\nmodel name\t: AMD Ryzen 5 7500F 6-Core Processor\nprocessor\t: 1\nmodel name\t: AMD Ryzen 5 7500F 6-Core Processor\n');
   for (const [n, name, t] of [['hwmon0', 'nvme', '41850'], ['hwmon5', 'k10temp', '69375']]) {
     fs.mkdirSync(path.join(sys, 'class', 'hwmon', n), { recursive: true });

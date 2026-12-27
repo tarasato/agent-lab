@@ -137,7 +137,7 @@ const NV = ['0, RTX, 37, 12, 2048, 24576, 61, 123.45, 350.00, 30, 1710, 9751, 21
 const NA = ['1, /a/b, 10, 00000000:01:00.0', '2, c, [N/A], 00000000:01:00.0', '3, /x/, 5, 00000000:02:00.0', 'q, w, e, r'];
 for (let i = 0; i < 12; i++) call('nvidiaGpus', NV.filter(() => rnd() < 0.7).join('\n'), NA.filter(() => rnd() < 0.7).join('\n'), pick([1, 16]));
 
-// RAM rows: meminfo parts, swaps, zram, cpuinfo, hwmon / cpufreq numbers, per-interface net, top RAM, dmidecode slots
+// RAM rows: meminfo parts, swaps, zram, cpuinfo, hwmon / cpufreq numbers, per-interface net, top RAM, memory slots (udev)
 const MK2 = ['MemTotal', 'MemFree', 'Buffers', 'Cached', 'SReclaimable', 'Shmem', 'SUnreclaim', 'KernelStack', 'PageTables', 'HugePages_Total', 'HugePages_Free', 'Hugepagesize', 'toString', 'Bad(x)'];
 for (let i = 0; i < 50; i++) {
   const ls = [];
@@ -170,20 +170,15 @@ for (let i = 0; i < 30; i++) {
   const procs = Array.from({ length: int(12) }, () => ({ pid: 1 + int(40), comm: pick(COMM), rss: pick([0, 1, 568, 236000, 236000, null, -3]) }));
   call('memTopRows', procs, pick([1, 3, 5]));
 }
-const DK = ['Size', 'Locator', 'Bank Locator', 'Type', 'Speed', 'Configured Memory Speed', 'Configured Clock Speed', 'Manufacturer', 'Part Number', 'Rank', 'Configured Voltage', 'Serial Number', 'toString'];
-const DVAL = ['16 GiB', '8192 MB', 'No Module Installed', '1.5 TB', '512 kB', 'DIMM 0', 'P0 CHANNEL A', 'DDR5', '5200 MT/s', '3600 MHz', 'Unknown', 'Not Specified', 'Team Group Inc', 'UD5-5200      ', '1', '1.1 V', '', 'x', 'none', '  a   b  '];
+const DK = ['SIZE', 'LOCATOR', 'BANK_LOCATOR', 'TYPE', 'SPEED_MTS', 'CONFIGURED_SPEED_MTS', 'MANUFACTURER', 'PART_NUMBER', 'RANK', 'CONFIGURED_VOLTAGE', 'SERIAL_NUMBER', 'PRESENT', 'size', 'toString'];
+const DVAL = ['17179869184', '8589934592', '0', 'DIMM 0', 'P0 CHANNEL A', 'DDR5', '5200', '3600', 'Unknown', 'Not Specified', 'Team Group Inc', 'UD5-5200      ', '1', '1.1', '1.35', '2.0', '', 'x', 'none', '  a   b  ', '5200 MT/s', 'a=b', '5200\r'];
 for (let i = 0; i < 40; i++) {
-  const blocks = [];
-  for (let b = 0; b < int(5); b++) {
-    const ls = [`Handle 0x00${b}, DMI type ${pick(['16', '17'])}, 92 bytes`, pick(['Memory Device', 'Physical Memory Array', ' Memory Device ', 'memory device'])];
-    for (let j = 0; j < int(12); j++) ls.push(`${pick(['\t', '\t', '  ', '\t\t'])}${pick(DK)}:${pick([' ', '', '\t'])}${pick(DVAL)}`);
-    blocks.push(ls.join('\n'));
-  }
-  call('parseDimms', blocks.join(pick(['\n\n', '\n \n', '\n\t\n', '\n'])));
+  const ls = ['I:6209598', 'E:ID_VENDOR=x'];
+  for (let j = 0; j < int(40); j++) ls.push(`${pick(['E:', 'E:', 'E:', 'S:', ' E:', ''])}MEMORY_DEVICE_${pick(['0', '1', '2', '3', '10', '15', '16', '100', '01', 'x'])}_${pick(DK)}=${pick(DVAL)}`);
+  call('parseDimms', ls.join('\n'));
 }
-call('parseDimms', fs.readFileSync(path.join(here, '../../../../test/fixtures/dimm-3sticks.txt'), 'utf8'));
+call('parseDimms', fs.readFileSync(path.join(here, '../../../../test/fixtures/udev-dmi.txt'), 'utf8'));
 call('parseDimms', null);
-for (const t of DVAL) call('dmiSize', t);
 
 fs.writeFileSync(path.join(here, 'sysparse.json'), JSON.stringify(cases, null, 0).replace(/\},\{"fn"/g, '},\n{"fn"') + '\n');
 console.log(`${cases.length} cases`);

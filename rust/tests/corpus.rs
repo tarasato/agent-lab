@@ -299,7 +299,7 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
         "parseGpu" | "parseUevent" | "parseDpm" | "pciName" | "parseFdinfo" | "gpuProcRows" | "nvidiaGpus" | "parseDiskList"
         | "diskKind" | "diskOfDev" | "diskMount" | "diskRates" | "parseMemParts" | "parseSwaps" | "parseMmStat"
         | "parseCompAlgo" | "parseCpuModel" | "milliC" | "cpuMhz" | "parseNetList" | "netRates" | "parseWireless"
-        | "memTopRows" | "parseDimms" | "dmiSize" => {
+        | "memTopRows" | "parseDimms" => {
             sp::parity_call(f, input).unwrap_or(Value::Null)
         }
         // transcript.mjs

@@ -1194,7 +1194,7 @@ function drawRamCard(c, L, d, t, P, text, fit, R, drawn = (u) => u) {
         text(fit(note, 10, w0), x0, y + 28, 10, SILK_D);
         y += RR.swap;
     }
-    // the memory slots (dmidecode, published by a boot service): one stick per populated slot, empty sockets
+    // the memory slots: one stick per populated slot, empty sockets
     if (slots && y + RR.sub <= bottom) {
         const pop = slots.filter((x) => x.size != null), types = [...new Set(pop.map((x) => x.type).filter(Boolean))].join('/');
         text(fit(`SLOTS · ${pop.length} of ${slots.length} used · ${fmtBytes(pop.reduce((a, x) => a + (x.size || 0), 0))}${types ? ' ' + types : ''}`, 12, w0), x0, y + 12, 12, '#7fe0b0', 'left', 800);

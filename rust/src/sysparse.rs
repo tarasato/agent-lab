@@ -9,7 +9,7 @@ use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 // ------------------------------------------------------------------------------ JS coercion
@@ -446,26 +446,13 @@ pub fn cpu_mhz(text: Option<&str>) -> f64 {
     }
 }
 
-/// `dmiSize(text)`: dmidecode size → bytes (1024-based), None for "No Module Installed" etc.
-pub fn dmi_size(text: &str) -> Option<f64> {
-    static RE: LazyLock<Regex> =
-        LazyLock::new(|| js::js_regex(r"^(\d+(?:\.\d+)?)\s*(bytes|B|kB|KB|KiB|MB|MiB|GB|GiB|TB|TiB)$", ""));
-    let m = RE.captures(js_trim(text))?;
-    let k = match m[2].chars().next().unwrap_or('b').to_ascii_uppercase() {
-        'K' => 1,
-        'M' => 2,
-        'G' => 3,
-        'T' => 4,
-        _ => 0,
-    };
-    Some(js::js_round(js_to_number(&m[1]) * 1024f64.powi(k)))
-}
-
+/// A number of the firmware ("5200", "1.35").
 fn dmi_num(text: Option<&str>) -> Option<f64> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^(\d+(?:\.\d+)?)(?:\s|$)", ""));
-    RE.captures(js_trim(text.unwrap_or(""))).map(|m| js_to_number(&m[1]))
+    static RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^\d+(?:\.\d+)?$", ""));
+    text.filter(|t| RE.is_match(t)).map(js_to_number)
 }
 
+/// A text of the firmware, None when it says nothing.
 fn dmi_str(text: Option<&str>) -> Option<String> {
     static NONE_RE: LazyLock<Regex> =
         LazyLock::new(|| js::js_regex(r"^(Not Specified|Unknown|None|Not Provided|To Be Filled By O\.E\.M\.)$", "i"));
@@ -498,41 +485,33 @@ impl Dimm {
     }
 }
 
-/// `parseDimms(text)`: `dmidecode -t memory` → one entry per DMI type 17 "Memory Device" (no serials).
+/// `parseDimms(text)`: the memory slots in udev's database (`E:MEMORY_DEVICE_<n>_<FIELD>=<value>`), in
+/// slot order; no serial numbers. A voltage counts only with decimals: systemd writes 1.1 V as "1".
 pub fn parse_dimms(text: &str) -> Vec<Dimm> {
-    static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\n[ \t]*\n", ""));
-    static LINE_RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^\t([^\t:][^:]*):[ \t]*(.*)$", ""));
-    let mut out = Vec::new();
-    for block in BLOCK_RE.split(text) {
-        let lines: Vec<&str> = block.split('\n').collect();
-        if !lines.iter().any(|l| js_trim(l) == "Memory Device") {
-            continue;
-        }
-        let mut kv: IndexMap<String, String> = IndexMap::new();
-        for l in &lines {
-            if let Some(m) = LINE_RE.captures(l) {
-                kv.entry(m[1].to_string()).or_insert_with(|| m[2].to_string());
-            }
-        }
-        let g = |k: &str| kv.get(k).map(|s| s.as_str());
-        let size = g("Size").and_then(dmi_size);
-        out.push(Dimm {
-            locator: dmi_str(g("Locator")).unwrap_or_else(|| "?".into()),
-            bank: dmi_str(g("Bank Locator")),
-            size,
-            kind: if size.is_none() { None } else { dmi_str(g("Type")) },
-            speed: dmi_num(g("Speed")),
-            conf: dmi_num(g("Configured Memory Speed").or_else(|| g("Configured Clock Speed"))),
-            maker: dmi_str(g("Manufacturer")),
-            part: dmi_str(g("Part Number")),
-            rank: dmi_num(g("Rank")),
-            volt: dmi_num(g("Configured Voltage")),
-        });
-        if out.len() >= 16 {
-            break;
+    static RE: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"^E:MEMORY_DEVICE_(\d{1,2})_([A-Z_]+)=(.*)$", ""));
+    let mut slots: BTreeMap<usize, HashMap<String, String>> = BTreeMap::new();
+    for m in text.split('\n').filter_map(|l| RE.captures(l)) {
+        if let Some(n) = m[1].parse().ok().filter(|n| *n < 16) {
+            slots.entry(n).or_default().insert(m[2].to_string(), m[3].to_string());
         }
     }
-    out
+    let slot = |kv: &HashMap<String, String>| {
+        let g = |k: &str| kv.get(k).map(|s| s.as_str());
+        let size = dmi_num(g("SIZE"));
+        Dimm {
+            locator: dmi_str(g("LOCATOR")).unwrap_or_else(|| "?".into()),
+            bank: dmi_str(g("BANK_LOCATOR")),
+            size,
+            kind: size.and_then(|_| dmi_str(g("TYPE"))),
+            speed: dmi_num(g("SPEED_MTS")),
+            conf: dmi_num(g("CONFIGURED_SPEED_MTS")),
+            maker: dmi_str(g("MANUFACTURER")),
+            part: dmi_str(g("PART_NUMBER")),
+            rank: dmi_num(g("RANK")),
+            volt: dmi_num(g("CONFIGURED_VOLTAGE")).filter(|v| v % 1.0 != 0.0),
+        }
+    };
+    slots.values().map(slot).collect()
 }
 
 /// One interface's /proc/net/dev byte counters (`NetCounters`).
@@ -1697,7 +1676,6 @@ pub fn parity_call(f: &str, input: &Value) -> Option<Value> {
             .map(|(o, c, m)| json!({"orig": jn(o), "compr": jn(c), "mem": jn(m)}))
             .unwrap_or(Value::Null),
         "parseDimms" => Value::Array(parse_dimms(&text(0)).iter().map(Dimm::to_value).collect()),
-        "dmiSize" => dmi_size(&text(0)).map(jn).unwrap_or(Value::Null),
         "parseCompAlgo" => parse_comp_algo(&text(0)).map(Value::String).unwrap_or(Value::Null),
         "parseCpuModel" => parse_cpu_model(&text(0)).map(Value::String).unwrap_or(Value::Null),
         "milliC" => milli_c(Some(&text(0))).map(jn).unwrap_or(Value::Null),

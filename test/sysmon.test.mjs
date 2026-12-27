@@ -486,16 +486,17 @@ test('RAM rows: /proc/meminfo parts add up to MemTotal; swaps (zram by name, \\o
   assert.equal(parseCompAlgo('lz4'), null);
 });
 
-test('memory slots from dmidecode -t memory: populated + empty sockets, speeds, no serial numbers', async () => {
-  const { parseDimms, dmiSize } = await import('../lib/sysparse.mjs');
-  const d = parseDimms(fs.readFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), 'utf8'));
-  assert.equal(d.length, 4, 'the Physical Memory Array block is not a slot');
-  assert.deepEqual(d[0], { locator: 'DIMM 0', bank: 'P0 CHANNEL A', size: 16 * 1024 ** 3, type: 'DDR5', speed: 5200, conf: 3600, maker: 'Team Group Inc', part: 'UD5-5200', rank: 1, volt: 1.1 });
+test('memory slots from the udev database: populated + empty sockets, speeds, no serial numbers', async () => {
+  const { parseDimms } = await import('../lib/sysparse.mjs');
+  const text = fs.readFileSync(new URL('./fixtures/udev-dmi.txt', import.meta.url), 'utf8'), d = parseDimms(text);
+  assert.equal(d.length, 4, 'one entry per slot, nothing for the array');
+  assert.deepEqual(d[0], { locator: 'DIMM 0', bank: 'P0 CHANNEL A', size: 16 * 1024 ** 3, type: 'DDR5', speed: 5200, conf: 3600, maker: 'Team Group Inc', part: 'UD5-5200', rank: 1, volt: null }, 'systemd writes 1.1 V as "1": not told');
   assert.deepEqual(d[2], { locator: 'DIMM 0', bank: 'P0 CHANNEL B', size: null, type: null, speed: null, conf: null, maker: null, part: null, rank: null, volt: null }, 'empty socket');
   assert.equal(d[3].speed, 5600);
-  assert.ok(!JSON.stringify(d).includes('Serial') && !JSON.stringify(d).includes('00000000'));
-  assert.deepEqual(['8192 MB', '16 GiB', 'No Module Installed', ''].map(dmiSize), [8192 * 1024 ** 2, 16 * 1024 ** 3, null, null]);
-  assert.deepEqual(parseDimms(''), []);
+  assert.ok(/SERIAL-0000/.test(text) && !/SERIAL|ASSET/.test(JSON.stringify(d)));
+  assert.equal(parseDimms('E:MEMORY_DEVICE_0_CONFIGURED_VOLTAGE=1.35')[0].volt, 1.35);
+  assert.deepEqual(parseDimms('E:MEMORY_DEVICE_10_LOCATOR=J10\nE:MEMORY_DEVICE_2_LOCATOR=J2\nE:MEMORY_DEVICE_16_LOCATOR=J16').map((x) => x.locator), ['J2', 'J10'], 'in slot order, 16 at most');
+  assert.deepEqual(parseDimms('E:ID_VENDOR=x\n'), []);
 });
 
 test('CPU model / temperature / clocks, per-interface net, top RAM parsers', async () => {
@@ -531,8 +532,8 @@ test('sampler: RAM parts, swaps with zram numbers, memory slots, CPU temp + cloc
   fs.mkdirSync(path.join(sys, 'class', 'net', 'eth0', 'device'), { recursive: true });
   fs.writeFileSync(path.join(sys, 'class', 'net', 'eth0', 'operstate'), 'up\n');
   fs.writeFileSync(path.join(sys, 'class', 'net', 'eth0', 'speed'), '1000\n');
-  fs.mkdirSync(path.join(root, 'run', 'agent-lab'), { recursive: true });
-  fs.copyFileSync(new URL('./fixtures/dimm-3sticks.txt', import.meta.url), path.join(root, 'run', 'agent-lab', 'dimm.txt'));
+  fs.mkdirSync(path.join(root, 'run', 'udev', 'data'), { recursive: true });
+  fs.copyFileSync(new URL('./fixtures/udev-dmi.txt', import.meta.url), path.join(root, 'run', 'udev', 'data', '+dmi:id'));
   const s = createSampler({ procRoot: proc, sysRoot: sys, platform: 'linux' });
   assert.equal(s.sample(1000), null);
   fs.writeFileSync(path.join(proc, 'stat'), STAT_B);

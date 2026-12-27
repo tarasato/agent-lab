@@ -129,7 +129,7 @@ fn sampler_on_fixture_proc_and_sys() {
             "memTop", "dimms"
         ]
     );
-    assert_eq!(d["dimms"], json!(null), "no dimm.txt next to the fixture");
+    assert_eq!(d["dimms"], json!(null), "no udev record beside this /proc");
     assert_eq!(d["cpu"]["total"], json!(66.7));
     // os.cpus().length of the host, not of the fixture (Node reads the real system there too)
     assert_eq!(d["cores"], json!(agent_lab::sysmon::host_cores()));
