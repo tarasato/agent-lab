@@ -25,26 +25,65 @@ export function progress(r, t) {
     return parts.concat(failures(r, t)).join(' · ');
 }
 export const runTitle = (r, t) => r.name || r.id || t.workflow;
+/** Always the same number from 0 to 1 for the same a and b. */
+function noise(a, b = 0) {
+    let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 1, 0xc2b2ae35);
+    h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d);
+    return ((h ^ h >>> 12) >>> 0) / 2 ** 32;
+}
+/** Red is not among them: it means that something failed. */
+export const LEDS = ['#53edff', '#74ef9e', '#ffd166', '#ff8fd8', '#a98bff', '#ff9f5a', '#f4f7ff'];
+/** A light of something that runs: any of the colours or none (null), and none of them in step with another. */
+export function led(i, now) {
+    const n = noise(i, Math.floor(now / (240 + 420 * noise(i)) + noise(i, -1)));
+    return n < 0.3 ? null : LEDS[Math.floor((n - 0.3) / 0.7 * LEDS.length)];
+}
 /** A job in the background: how long it runs or ran. */
 export const lasted = (j, now) => elapsed({ start: j.at, end: j.endedAt }, now);
+const count = (j) => (j.of ? j.n + '/' + j.of : j.pct === undefined ? '' : Math.floor(j.pct) + '%');
+/** Its state in a word. */
+export const jobState = (j, t) => (j.state === 'running' && j.kind === 'watch' ? t.jobs.watching : t.runs[j.state]);
+/** When it last wrote something. */
+function ago(j, now, t) {
+    if (!j.said)
+        return '';
+    const sec = Math.max(0, Math.floor((now - j.said) / 1000));
+    return t.jobs.ago.replace('{}', sec < 60 ? sec + 's' : sec < 3600 ? Math.floor(sec / 60) + 'm' : Math.floor(sec / 3600) + 'h');
+}
+/** What a job without numbers wrote last, and the words around it. Null: it has numbers, or there is no line to show. */
+export function lastOutput(j, now, t) {
+    if (!j.last || count(j))
+        return null;
+    return j.state === 'running' ? { before: t.jobs.last, line: j.last, after: ago(j, now, t) } : { before: t.runs[j.state], line: j.last, after: '' };
+}
 /** What is known about how far it is: its own numbers, else when it last wrote something, else how it ended. */
 export function jobNote(j, now, t) {
-    const count = j.of ? j.n + '/' + j.of : j.pct === undefined ? '' : Math.floor(j.pct) + '%';
     if (j.state !== 'running')
-        return t.runs[j.state] + (count && j.state !== 'done' ? ' · ' + count : '');
-    if (count || !j.said)
-        return count || t.jobs.silent;
-    const sec = Math.max(0, Math.floor((now - j.said) / 1000));
-    return t.jobs.said.replace('{}', sec < 60 ? sec + 's' : sec < 3600 ? Math.floor(sec / 60) + 'm' : Math.floor(sec / 3600) + 'h');
+        return t.runs[j.state] + (count(j) && j.state !== 'done' ? ' · ' + count(j) : '');
+    return count(j) || (j.said ? t.jobs.last + ' ' + ago(j, now, t) : t.jobs.silent);
 }
-/** Its state and that. */
-export const jobLine = (j, now, t) => (j.state === 'running' ? (j.kind === 'watch' ? t.jobs.watching : t.runs.running) + ' · ' : '') + jobNote(j, now, t);
-/** The bar of a job in HTML (track() on the map). The page draws it anew all the time: its clock says where the stripes are. */
-export function jobBar(j, now) {
-    const far = share(j);
-    if (far === null && j.state !== 'running')
-        return '';
-    return `<div class="job-bar" style="--signal:${colors[j.state]}"><i ${far === null ? `class="open" style="animation-delay:-${Math.round(now % 1200)}ms"` : `style="width:${(far * 100).toFixed(1)}%"`}></i></div>`;
+/** All of that in one line, with what it wrote last. */
+export function jobLine(j, now, t) {
+    const out = lastOutput(j, now, t), note = out ? `${out.before} [${out.line}] ${out.after}`.trimEnd() : jobNote(j, now, t);
+    return (j.state === 'running' ? jobState(j, t) + ' · ' : '') + note;
+}
+/**
+ * A job in a list of the page: its state, then its bar, or what it wrote last (track() and drawBay() on the map). The
+ * page writes this anew all the time, so its clock says how far the lights are.
+ */
+export function jobHTML(j, now, t) {
+    const out = lastOutput(j, now, t), far = share(j), color = colors[j.state];
+    if (out)
+        return [jobState(j, t), `<div class="job-out" style="--signal:${color}">${j.state === 'running' ? `<span>${esc(out.before)}</span>` : ''}<code title="${esc(out.line)}">${esc(out.line)}</code><span class="ago">${esc(out.after)}</span></div>`];
+    let bar = '';
+    if (far !== null)
+        bar = `<div class="job-bar" style="--signal:${color}"><i style="width:${(far * 100).toFixed(1)}%"></i></div>`;
+    else if (j.state === 'running')
+        bar = '<div class="job-leds">' + Array.from({ length: 16 }, (_, i) => {
+            const lap = 3000 + Math.round(2400 * noise(i, 1));
+            return `<i style="background:${led(i, 0) ?? '#53edff26'};animation-duration:${lap}ms;animation-delay:-${Math.round(now + lap * noise(i, 2)) % lap}ms"></i>`;
+        }).join('') + '</div>';
+    return [jobLine(j, now, t), bar];
 }
 export function jobCounts(jobs, t) {
     const parts = ['running', 'done', 'failed', 'stopped'].flatMap(state => {

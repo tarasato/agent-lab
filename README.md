@@ -16,7 +16,7 @@ Open **Runs** with Tab and Enter, or tap a run or phase on the map. Each compute
 
 A run carries the name of its workflow script (`meta.name`). The answer to the launch gives it; for a run that was already going, the Lab reads it from `<session>/workflows/scripts/<name>-wf_<run>.js`, or from the run file once the run has ended. Until a name is known the map shows a number and the lists show the run id. The phases still to come are read from `meta.phases` at the top of the same script, which is never run.
 
-The strip on top of a card names the state of its phase: ✓ done is green, ▶ running is cyan, its mark runs ahead and a light passes over it, ! waiting for approval is amber, a red × marks failure and a dashed grey card is queued. Live counts cover observed agents, with retries counted once by agent ID. Without a final run status, the Lab infers the result from the agents it has seen, and a run whose agents have all been silent for 20 minutes counts as stopped. Finished runs dim for ten minutes, then move to **Recent runs** (last ten per session). Reload restores the server's in-memory history.
+The strip on top of a card names the state of its phase: ✓ done is green, running is cyan with a matrix of lights that blink in random colours and a light that passes over it, ! waiting for approval is amber, a red × marks failure and a dashed grey card is queued. Live counts cover observed agents, with retries counted once by agent ID. Without a final run status, the Lab infers the result from the agents it has seen, and a run whose agents have all been silent for 20 minutes counts as stopped. Finished runs dim for ten minutes, then move to **Recent runs** (last ten per session). Reload restores the server's in-memory history.
 
 Try `npm run demo:swarm` and choose **All computer nodes**. About a minute in, **Release** has four phases, 50 agents and one failure, alongside a completed warm-up and an active audit.
 
@@ -29,7 +29,7 @@ Claude Code can leave a command running beside the conversation: a Bash call wit
 - **City:** a plate over the house where the job runs (*Run*, *Test* or *Ship*), whose sign is lit. This is also how a sleeping country shows that something still runs there.
 - **Herald board:** `⚙2` in the banner and a row per job on the open board.
 
-A bar that fills shows numbers that the program printed itself, such as `6/12` or `45%` near the end of its output. Most programs print none. Then the bar only moves, and the card says how long ago the last output came. The Lab estimates nothing. What is over stays for a while: ten minutes in the side panel and on a node, one minute in a city.
+A bar that fills shows numbers that the program printed itself, such as `6/12` or `45%` near the end of its output. Most programs print none. Then a small terminal shows the last line of the output and how long ago it came. A row of blinking lights means that there is no line to show: the program is silent, or the page is open on another device (see *Privacy*). The Lab estimates nothing. A job that runs has a matrix of lights in random colours, some of them dark. What is over stays for a while: ten minutes in the side panel and on a node, one minute in a city.
 
 No hook reports the end of such a command, so the server follows the transcripts (`lib/bgtasks.mjs`): the launch, the notice at the end, and the last 4 KB of the output file for the numbers or the last line. A job ends with its session and with the sub-agent that started it. Try `npm run demo:world`.
 

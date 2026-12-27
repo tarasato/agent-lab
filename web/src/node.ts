@@ -196,7 +196,7 @@ function seat(old: (BackgroundJob | null)[], jobs: BackgroundJob[], now: number,
 }
 /** The last board of a node: one card alone has all of its width, more of them stand in two columns. */
 function bay({ jobs, seats, more }: ReturnType<typeof seat>, top: number, clear: boolean): Bay {
-  const y = top + 16, cols = Math.min(2, seats.length), w = (848 - 16 * (cols - 1)) / cols, h = 66, row = h + 14;
+  const y = top + 16, cols = Math.min(2, seats.length), w = (848 - 16 * (cols - 1)) / cols, h = 80, row = h + 14;
   return { jobs, more, title: { x: 76, y: y + 5, w: 848, h: 42 }, feed: feedTo(y, clear),
     box: { x: 64, y, w: 872, h: 60 + Math.ceil(seats.length / cols) * row + 4 },
     slots: seats.map((job, i) => ({ job, box: { x: 76 + (i % cols) * (w + 16), y: y + 60 + Math.floor(i / cols) * row, w, h }, beat: -Infinity })) };

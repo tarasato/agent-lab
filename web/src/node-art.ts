@@ -7,7 +7,7 @@ import type { I18N, Strings } from './i18n.js';
 import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
-import { agentCount, colors, jobCounts, jobNote, lasted, progress, elapsed, runTitle } from './runs.js';
+import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, BURST, FLASHES, TRAVEL } from './node.js';
 import type { Bay, Chip, FibrePath, NodeBoard, PhaseBlock, Station } from './node.js';
@@ -190,22 +190,34 @@ export function buildNodeStatic(city: City, board: NodeBoard) {
 }
 
 const face = (g: Ctx2D, size: number) => { g.font = 'bold ' + size + 'px "Leelawadee UI", "Segoe UI", sans-serif'; };
+const mono = (g: Ctx2D, size: number) => { g.font = '600 ' + size + 'px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace'; };
 const fits = new Map<string, { size: number; lines: string[] }>();
-/** A whole name in a box of w × h: the largest type (`max` at most) and the lines that it takes. */
-function fit(g: Ctx2D, name: string, w: number, h: number, max: number) {
-  const key = [name, w, h, max].join('|'), known = fits.get(key);
+/** A whole name in a box of w × h: the largest type (`max` at most) and the lines that it takes. The text of
+ * a program (`least`) breaks anywhere if it has to, and is cut before its type gets smaller than that. */
+function fit(g: Ctx2D, name: string, w: number, h: number, max: number, least = 0) {
+  const key = [name, w, h, max, least].join('|'), known = fits.get(key);
   if (known) return known;
-  face(g, 20);
+  (least ? mono : face)(g, 20);
   const wide = (s: string) => (g.measureText(s)?.width || 0) / 20;
+  const letters = (s: string) => s.match(/\P{M}\p{M}*/gu) || [];
   let size = max, lines = [name];
-  for (; size > 6; size -= 0.5) {
-    lines = [''];
-    // Break between words, and inside of one that is longer than a line.
-    for (const word of name.match(/[^\s/:,_-]*[\s/:,_-]*/g)!) for (const part of wide(word.trimEnd()) * size > w ? word : [word]) {
-      if (lines.at(-1) && wide((lines.at(-1) + part).trimEnd()) * size > w) lines.push('');
-      lines[lines.length - 1] += part;
+  /** Lines that end after one of these words, or inside of one that is longer than a line. Is there room for them all? */
+  const wrap = (words: string[]) => {
+    for (size = max; size > 6; size = size > least ? Math.max(least, size - 0.5) : 0) {
+      lines = [''];
+      for (const word of words) for (const part of wide(word.trimEnd()) * size > w ? letters(word) : [word]) {
+        if (lines.at(-1) && wide((lines.at(-1) + part).trimEnd()) * size > w) lines.push('');
+        lines[lines.length - 1] += part;
+      }
+      if (lines.length * size * 1.15 <= h) return true;
     }
-    if (lines.length * size * 1.15 <= h) break;
+    return false;
+  };
+  if (!wrap(name.match(/[^\s/:,_-]*[\s/:,_-]*/g)!) && least && !wrap(letters(name))) {
+    size = least; lines.length = Math.max(1, Math.floor(h / size / 1.15));
+    const last = letters(lines.pop()!);
+    while (last.length && wide(last.join('') + '…') * size > w) last.pop();
+    lines.push(last.join('').trimEnd() + '…');
   }
   if (fits.size > 5000) fits.clear();
   const best = { size, lines: lines.map(s => s.trim()) };
@@ -213,14 +225,21 @@ function fit(g: Ctx2D, name: string, w: number, h: number, max: number) {
   return best;
 }
 function text(g: Ctx2D, s: string, x: number, y: number, max: number, size: number, color: string) { label(g, { size, lines: [s] }, x, y, max, color); }
-function label(g: Ctx2D, { size, lines }: { size: number; lines: string[] }, x: number, y: number, max: number, color: string) {
-  face(g, size); g.fillStyle = color;
+function label(g: Ctx2D, { size, lines }: { size: number; lines: string[] }, x: number, y: number, max: number, color: string, type = face) {
+  type(g, size); g.fillStyle = color;
   lines.forEach((s, i) => g.fillText(s, x, y + (i - (lines.length - 1) / 2) * size * 1.15, max));
 }
 
-/** What a step is up to, for the eye that skims: a mark and a word say the same as the colour. */
-export const marks = {
-  running: ['1100000', '1111000', '1111110', '1111111', '1111110', '1111000', '1100000'],
+/** What a program wrote last, in a small terminal: in type of `max` when there is room for all of it. */
+export function terminal(g: Ctx2D, s: string, { x, y, w, h }: Rect, max: number, least: number, color: string, edge = 1) {
+  g.fillStyle = ink; g.fillRect(x, y, w, h);
+  g.strokeStyle = color + '80'; g.lineWidth = edge; g.strokeRect(x, y, w, h);
+  g.textAlign = 'left';
+  label(g, fit(g, s, Math.floor(w - max * 0.8), h - 2, max, least), x + max * 0.4, y + h / 2 + 0.5, w, '#c9ffe2', mono);
+}
+
+/** What a step is up to, for the eye that skims: a mark and a word say the same as the colour. What runs has lights(). */
+const marks = {
   done: ['000000011', '000000111', '110001110', '111011100', '011111000', '001110000', '000100000'],
   coming: ['1111111', '0100010', '0011100', '0001000', '0010100', '0111110', '1111111'],
   waiting: ['0011100', '0011100', '0011100', '0011100', '0000000', '0011100', '0011100'],
@@ -228,26 +247,26 @@ export const marks = {
   stopped: ['1111111', '1111111', '1111111', '1111111', '1111111', '1111111', '1111111'],
 };
 /** Whole runs of dots that overlap a little, so that no seams show at any zoom. One shape: it may be see-through. */
-export function mark(g: Ctx2D, rows: string[], x: number, y: number, dot: number, color: string) {
+function mark(g: Ctx2D, rows: string[], x: number, y: number, dot: number, color: string) {
   g.fillStyle = color; g.beginPath();
   rows.forEach((row, j) => { for (const m of row.matchAll(/1+/g)) g.rect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
   g.fill();
 }
-const LAP = 800, RELAY = 0.1;
-/**
- * The mark of a state, and the one of something that runs does run: it always goes ahead with its shadow
- * behind it, `far` dots to either side of its place, and the next one is there before it is gone.
- */
-export function stateMark(g: Ctx2D, state: keyof typeof marks, x: number, y: number, dot: number, color: string, now: number, still: boolean, far = 2) {
-  if (state !== 'running' || still) { mark(g, marks[state], x, y, dot, color); return; }
-  const lap = now / LAP % 1, before = g.globalAlpha;
-  for (const u of [lap, lap + 1]) {
-    const seen = Math.min(1, u / RELAY, (1 + RELAY - u) / RELAY), at = x + (u / (1 + RELAY) * 2 - 1) * far * dot;
-    if (seen <= 0) continue;
-    for (const [back, a] of [[2, 0.16], [1, 0.3], [0, 1]]) { g.globalAlpha = before * seen * a; mark(g, marks.running, at - back * dot, y, dot, color); }
+/** Something runs: a field of lights over w × h, `cols` in a row. Each goes on, off and to another colour on its own. */
+function lights(g: Ctx2D, x: number, y: number, w: number, h: number, cols: number, gap: number, now: number) {
+  const size = (w - (cols - 1) * gap) / cols, n = cols * Math.round((h + gap) / (size + gap)), seed = Math.round(x) * 7919 + Math.round(y) * 104729;
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = led(seed + i, now) ?? '#9fc4e61e';
+    g.fillRect(x + i % cols * (size + gap), y + Math.floor(i / cols) * (size + gap), size, size);
   }
-  g.globalAlpha = before;
 }
+/** The mark of a state in a field that is 7 dots high. */
+export function stateMark(g: Ctx2D, state: keyof typeof colors & keyof typeof backs, x: number, y: number, dot: number, color: string, now: number) {
+  if (state === 'running') lights(g, x, y, 7 * dot, 7 * dot, dot > 2 ? 4 : 3, 1, now);
+  else mark(g, marks[state], x, y, dot, color);
+}
+/** How wide it is, in dots. */
+export const markWidth = (state: keyof typeof backs) => (state === 'running' ? 7 : marks[state][0].length);
 const backs = { running: '#08304a', done: '#0b2b20', coming: '#0d1a2b', waiting: '#38290a', failed: '#3a121d', stopped: '#1e1a34' };
 const busy = ['coming', 'done', 'stopped', 'failed', 'waiting', 'running'];
 const atWork = (p: PhaseBlock) => p.phase.state === 'running' || p.phase.state === 'waiting';
@@ -269,10 +288,11 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
       const u = x - 40 + ((now / 1700 + i * 0.3) % 1) * (w + 40), from = Math.max(x, u), to = Math.min(x + w, u + 40);
       if (to > from) fill(g, from, y, to - from, 32, '#ffffff66');
     }
-    const rows = marks[a.state], tone = coming ? '#b9c9e0' : '#04121f', word = String(i + 1).padStart(2, '0') + '  ' + t[a.state];
+    const tone = coming ? '#b9c9e0' : '#04121f', word = String(i + 1).padStart(2, '0') + '  ' + t[a.state], tick = active && !still ? now : 0;
     face(g, 21);
-    const left = rows[0].length * 3 + 9, wide = Math.min(w - 20 - left, g.measureText(word)?.width || 0), x0 = cx - (left + wide) / 2;
-    stateMark(g, a.state, x0, y + 6, 3, tone, now, still || !active);
+    const left = markWidth(a.state) * 3 + 9, wide = Math.min(w - 20 - left, g.measureText(word)?.width || 0), x0 = cx - (left + wide) / 2;
+    if (a.state === 'running') fill(g, x0 - 3, y + 2, 27, 28, ink);
+    stateMark(g, a.state, x0, y + 5.5, 3, tone, tick);
     text(g, word, x0 + left + wide / 2, y + 17, w - 20 - left, 21, tone);
     label(g, fit(g, a.name || t.other, w - 16, 27, 23), cx, y + 51, w - 16, coming ? '#a9b9d2' : white);
     if (!a.count) return;
@@ -285,7 +305,7 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
     const counts = ([['done', a.done], ['running', a.working], ['waiting', a.waiting], ['failed', a.failed]] as const).filter(([, n]) => n);
     counts.forEach(([k, n], j) => {
       const px = cx + (j - (counts.length - 1) / 2) * 45;
-      stateMark(g, k, px - 19, y + 100, 2, colors[k], now, still || !active, 1.5); text(g, String(n), px + 10, y + 107.5, 24, 17, colors[k]);
+      stateMark(g, k, px - 19, y + 100, 2, colors[k], tick); text(g, String(n), px + 10, y + 107.5, 24, 17, colors[k]);
     });
   };
   g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -339,18 +359,13 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
   }
 }
 
-/** How far a job is. The bar of one that does not say only moves, and is gone with its end. */
+/** How far a job is. The bar of one that does not say is a row of lights, and is gone with its end. */
 export function track(g: Ctx2D, job: BackgroundJob, x: number, y: number, w: number, h: number, now: number, still: boolean) {
   const color = colors[job.state], far = share(job);
-  if (far === null && job.state !== 'running') return;
-  g.fillStyle = color + '30'; g.fillRect(x, y, w, h);
-  g.fillStyle = far === null ? color + 'a8' : color;
-  if (far !== null) { g.fillRect(x, y, w * far, h); return; }
-  const step = h * 3;
-  for (let i = still ? 0 : (now / 1200 % 1) * step - step; i < w; i += step) {
-    const from = Math.max(0, i), to = Math.min(w, i + step / 2);
-    if (to > from) g.fillRect(x + from, y, to - from, h);
-  }
+  if (far !== null) {
+    g.fillStyle = color + '30'; g.fillRect(x, y, w, h);
+    g.fillStyle = color; g.fillRect(x, y, w * far, h);
+  } else if (job.state === 'running' && w > h) lights(g, x, y, w, h, Math.max(1, Math.round(w / h / 1.8)), h * 0.3, still ? 0 : now);
 }
 /** What runs in the background, also while the agents of the node sleep. The light of a card that has news blinks with the feed. */
 export function drawBay(g: Ctx2D, bay: Bay, t: Pick<Strings, 'runs' | 'jobs'>, who: (aid: string) => string, now: number, still: boolean, hot: (id: string) => boolean) {
@@ -361,20 +376,26 @@ export function drawBay(g: Ctx2D, bay: Bay, t: Pick<Strings, 'runs' | 'jobs'>, w
   text(g, [t.jobs.title, jobCounts(bay.jobs, t), ...(bay.more ? ['+' + bay.more + ' ' + t.jobs.more] : [])].join('   ·   '), centre(title).x, centre(title).y, title.w - 58, 23, tint);
   for (const { job, box: r, beat } of bay.slots) {
     if (!job) { g.setLineDash([9, 7]); g.lineWidth = 2; g.strokeStyle = colors.coming + '50'; g.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4); g.setLineDash([]); continue; }
-    const color = colors[job.state], live = job.state === 'running', wide = r.w > 500, x = r.x + 66, end = r.x + r.w - 12;
+    const color = colors[job.state], live = job.state === 'running', x = r.x + 66, end = r.x + r.w - 12, low = r.y + 56;
+    const news = still ? null : flicker(now - beat), sizeOf = (s: string) => g.measureText(s)?.width || 0;
     fill(g, r.x, r.y, r.w, r.h, backs[job.state]);
-    if (still || flicker(now - beat) !== false) fill(g, r.x, r.y, 52, r.h, color);
-    const rows = marks[job.state], dot = 4;
-    stateMark(g, job.state, r.x + 26 - rows[0].length * dot / 2, r.y + r.h / 2 - rows.length * dot / 2, dot, '#04121f', now, still);
+    if (news ?? !live) fill(g, r.x, r.y, 52, r.h, color);
+    else if (live) fill(g, r.x, r.y, 52, r.h, ink);
+    if (!live) stateMark(g, job.state, r.x + 26 - markWidth(job.state) * 2, r.y + r.h / 2 - 14, 4, '#04121f', now);
+    else if (news === null) lights(g, r.x + 3.5, r.y + 5.5, 45, 69, 4, 3, still ? 0 : now);
     g.textAlign = 'right';
-    const time = lasted(job, now), note = [...(wide && job.aid !== 'main' ? [who(job.aid)] : []), jobNote(job, now, t)].join('  ·  ');
+    const time = lasted(job, now), out = lastOutput(job, now, t), helper = r.w > 500 && job.aid !== 'main' ? who(job.aid) + '  ·  ' : '';
     text(g, time, end, r.y + 21, 130, 24, live ? white : '#c4d6ea');
-    const left = end - (g.measureText(time)?.width || 0) - 14;
-    text(g, note, end, r.y + 49, r.w * 0.6, 19, live ? '#c4d6ea' : color);
-    const bar = end - Math.min(r.w * 0.6, g.measureText(note)?.width || 0) - 16;
+    const left = end - sizeOf(time) - 14, note = out ? out.after : helper + jobNote(job, now, t), size = out ? 16 : 19;
+    text(g, note, end, low, r.w * 0.6, size, live ? '#c4d6ea' : color);
+    const right = note ? end - Math.min(r.w * 0.6, sizeOf(note)) - 12 : end;
     g.textAlign = 'left';
     label(g, fit(g, job.label || t.jobs.title, left - x, 34, 26), x, r.y + 21, left - x, white);
-    track(g, job, x, r.y + 44, bar - x, 10, now, still);
+    if (out) {
+      text(g, helper + out.before, x, low, r.w * 0.4, size, live ? '#c4d6ea' : color);
+      const from = x + Math.min(r.w * 0.4, sizeOf(helper + out.before)) + 10;
+      terminal(g, out.line, { x: from, y: low - 18, w: right - from, h: 37 }, 18, 14, color);
+    } else track(g, job, x, low - 6, right - x, 12, now, still);
     if (live || hot(job.id)) { g.strokeStyle = hot(job.id) ? white : color; g.lineWidth = 3; g.strokeRect(r.x, r.y, r.w, r.h); }
   }
   const news = Math.max(-Infinity, ...bay.slots.map(s => s.beat));

@@ -12,7 +12,7 @@ const lib = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export function resolve(s, c, next) { return next(s.startsWith('/lib/') ? ${JSON.stringify(lib)} + s.slice(5) : s, c); }`));
 const { populate, newBoard } = await import('../public/node.js');
 const { drawExpansions } = await import('../public/node-art.js');
-const { agentCount, detailHTML, jobBar, jobCounts, jobLine, jobNote, lasted, progress, runPlaque } = await import('../public/runs.js');
+const { agentCount, colors, detailHTML, jobCounts, jobHTML, jobLine, jobNote, lasted, lastOutput, progress, runPlaque } = await import('../public/runs.js');
 
 function fixture() {
   const state = createState();
@@ -226,9 +226,26 @@ test('background jobs: what runs comes first, with its own numbers or its last o
   assert.deepEqual([all.count, all.watch, all.failed].map(j => jobLine(j, now, t)), ['running · 6/24', 'watching · last output 0s ago', 'failed · 62%']);
   assert.deepEqual([lasted(all.count, now), lasted(job('j', { at: now - 4_512_000 }), now), lasted(over('j', 'done', 5000), now + 60_000)], ['1:05', '1:15:12', '1:00']);
   assert.deepEqual([s.background, [all.done], []].map(jobs => jobCounts(jobs, t)), ['2 running · 2 done · 1 failed', 'nothing running · 1 done', 'nothing running']);
-  assert.match(jobBar(all.count, now), /width:25\.0%/);
-  assert.match(jobBar(all.quiet, now), /class="open"/);
-  assert.equal(jobBar(all.stopped, now), '', 'nothing moves when it is over');
+  // in a list: a bar, lights when there is nothing to tell, nothing at all when it is over
+  assert.match(jobHTML(all.count, now, t)[1], /width:25\.0%/);
+  assert.equal(jobHTML(all.quiet, now, t)[1].match(/<i /g).length, 16);
+  assert.deepEqual(jobHTML(all.stopped, now, t), ['stopped', '']);
+});
+
+test('background jobs: what one without numbers wrote last stands between its words', () => {
+  const now = 10_000_000, t = I18N.en, job = (more) => ({ id: 'j', aid: 'main', kind: 'shell', label: 'App', station: 'flask', at: now - 65_000, endedAt: null, state: 'running', ...more });
+  const line = 'ready <b>on</b> :3000', shows = (more) => { const o = lastOutput(job(more), now, t); return o && [o.before, o.line, o.after]; };
+  assert.deepEqual(shows({ last: line, said: now - 4000 }), ['last output', line, '4s ago']);
+  assert.deepEqual(shows({ last: line }), ['last output', line, ''], 'nobody knows since when');
+  assert.deepEqual(shows({ last: line, state: 'failed', endedAt: now, said: now - 4000 }), ['failed', line, '']);
+  assert.deepEqual([shows({ said: now }), shows({ last: line, n: 1, of: 9 }), shows({ last: line, pct: 0 })], [null, null, null], 'its own numbers say more');
+  assert.equal(jobLine(job({ last: line, said: now - 4000 }), now, t), `running · last output [${line}] 4s ago`);
+  assert.equal(jobLine(job({ last: line, state: 'done', endedAt: now }), now, t), `done [${line}]`);
+  const [state, html] = jobHTML(job({ last: line, said: now - 4000, kind: 'watch' }), now, t);
+  assert.equal(state, 'watching');
+  assert.ok(!html.includes('<b>') && html.includes('&#60;b&#62;on'), 'text of a program is never markup');
+  assert.match(html, /last output<\/span><code [\s\S]*<\/code><span class="ago">4s ago</);
+  assert.ok(html.includes(colors.running));
 });
 
 test('what is shipped: a push that runs, its end, a job in the background instead of the call that started it, and no call that was lost', () => {

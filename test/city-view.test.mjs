@@ -309,7 +309,7 @@ test('village: a job in the background stands over the house where it runs, that
   const ink = (word) => { written(h); return texts.find((t) => t.s === word || t.s.startsWith(word + ' ×'))?.ink; };
   const plain = ink(run), count = () => written(h).filter((s) => s.startsWith('Job ')).length;
   assert.equal(count(), 0);
-  h.session.background = [job('b1', { aid: 'a', n: 6, of: 24 }), job('b2', { said: h.clock - 5000 }), job('t', { station: 'centrifuge' })];
+  h.session.background = [job('b1', { aid: 'a', n: 6, of: 24 }), job('b2', { said: h.clock - 5000 }), job('t', { station: 'centrifuge', said: h.clock - 5000, last: 'map 7 of the harbour is drawn' })];
   h.session.lastAt = h.clock; h.tick(16, 2);
   assert.notEqual(ink(run), plain, 'lit, although no agent stands there');
   assert.equal(ink(run), ink(test));
@@ -324,6 +324,10 @@ test('village: a job in the background stands over the house where it runs, that
   assert.match(h.card.innerHTML, /Job b1/);
   assert.match(h.card.innerHTML, /running · 6\/24/);
   assert.match(h.card.innerHTML, /Started by Chef/);
+  const told = near('t'), text = told.slice(told.indexOf('Job t'));
+  assert.ok(['last output', 'map 7 of the harbour is drawn'].every((s) => text.includes(s)) && text.some((s) => /^\d+s ago$/.test(s)), text.join(' | '));
+  assert.match(h.card.innerHTML, /<code [^>]*>map 7 of the harbour is drawn</);
+  near('b1');
   // its end rings at the house and is told for a minute
   const { rang } = K, before = rang?.alchemy ?? -Infinity;
   Object.assign(h.session.background[0], { state: 'failed', endedAt: h.clock }); h.session.lastAt = h.clock; h.tick(16, 2);
@@ -478,12 +482,14 @@ test('village: a sleeping town shows the houses where something still runs, and 
 test('background jobs: a row each on the herald board and a card each on a node; a tap tells more', () => {
   for (const islands of [false, true]) {
     const h = harness({ islands, w: 1500, h: 940 }), sid = 'world-brimstone', tapped = (r) => { h.tap(r.x + r.w / 2, r.y + r.h / 2); return h.card.innerHTML; };
-    h.session = mkSession(sid, [agent('a', 0)], { background: [job('b1', { n: 6, of: 24 }), job('b2', { label: 'A name that is much too long for one row of the board' }), job('b3', { state: 'done', endedAt: 1_000_000 - 5000 }), job('b4', { state: 'done', endedAt: 1_000_000 - 9000 }), job('b5', { state: 'done', endedAt: 1_000_000 - 70_000 })] });
+    h.session = mkSession(sid, [agent('a', 0)], { background: [job('b1', { n: 6, of: 24 }), job('b2', { label: 'A name that is much too long for one row of the board' }), job('b3', { state: 'done', endedAt: 1_000_000 - 5000, last: 'all maps are drawn' }), job('b4', { state: 'done', endedAt: 1_000_000 - 9000 }), job('b5', { state: 'done', endedAt: 1_000_000 - 70_000 })] });
     h.tick(80, 20); h.city.onKey({ key: '0' }); h.tick(16, 40);
     const now = written(h), rows = now.filter((s) => s.startsWith('⚙ '));
     assert.deepEqual([rows.length, rows[0], rows[2]], [3, '⚙ Job b1 ', '⚙ Job b3 ']);
     assert.match(rows[1], /^⚙ A name .*… $/);
     assert.ok(now.includes(' +1'), 'one more: the one that ended over a minute ago is no longer told');
+    const last = now.indexOf('⚙ Job b3 ');
+    assert.deepEqual(now.slice(last + 2, last + 6), ['[', 'all maps are drawn', '] ', 'done']);
     const at = (word) => texts.find((t) => t.s === word), hit = (t) => ({ x: t.x + 4, y: t.y - 1, w: 2, h: 2 });
     assert.match(tapped(hit(at('⚙ Job b1 '))), /Job b1[\s\S]*running · 6\/24[\s\S]*Started by/);
     if (!islands) continue;

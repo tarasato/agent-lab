@@ -47,14 +47,20 @@ details.group > summary::before { content: '▸'; color: var(--dim); }
 details.group[open] > summary::before { content: '▾'; }
 details.group > summary b { color: var(--text); font-size: 13px; }
 details.group > ul { margin: 6px 0 0; }
-/* background jobs: a bar that fills shows the program's own numbers, moving stripes only that it runs */
+/* background jobs: a bar that fills shows the program's own numbers, a box what it wrote last, lights only that it runs */
 .job.stopped { opacity: .5; }
 .job-bar { position: relative; height: 5px; margin-top: 5px; border-radius: 3px; overflow: hidden; }
 .job-bar::before { content: ''; position: absolute; inset: 0; background: var(--signal); opacity: .2; }
 .job-bar i { position: relative; display: block; height: 100%; background: var(--signal); }
-.job-bar i.open { width: calc(100% + 18px); margin-left: -18px; background: repeating-linear-gradient(90deg, var(--signal) 0 9px, transparent 9px 18px); opacity: .65; animation: job-runs 1.2s linear infinite; }
-@keyframes job-runs { to { transform: translateX(18px); } }
-@media (prefers-reduced-motion: reduce) { .job-bar i.open { animation: none; } }
+.job-out { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--dim); }
+.job-out span { flex: none; }
+.job-out span:empty { display: none; }
+.job-out code { flex: 1; min-width: 0; padding: 0 6px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: 600 11px/1.5 Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace; color: #c9ffe2; background: #030a14; border: 1px solid var(--signal); border-radius: 3px; }
+.city-card .job-out code { display: block; }
+.job-leds { display: flex; gap: 2px; height: 6px; margin-top: 5px; }
+.job-leds i { flex: 1; border-radius: 1px; animation: job-leds 4s step-end infinite; }
+@keyframes job-leds { 0% { background: #53edff; } 9% { background: #53edff26; } 18% { background: #ffd166; } 29% { background: #a98bff; } 37% { background: #53edff26; } 46% { background: #74ef9e; } 57% { background: #ff8fd8; } 66% { background: #53edff26; } 73% { background: #f4f7ff; } 81% { background: #ff9f5a; } 91% { background: #53edff26; } }
+@media (prefers-reduced-motion: reduce) { .job-leds i { animation: none; } }
 li.more { font-size: 12px; color: var(--dim); text-align: center; padding: 3px; border: 1px dashed var(--line); border-radius: 6px; cursor: pointer; margin-bottom: 6px; }
 li.more:hover { border-color: var(--cyan); color: var(--text); }
 #feed li { font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #1d2542; color: #c3cbe8; display: flex; gap: 4px; align-items: flex-start; }

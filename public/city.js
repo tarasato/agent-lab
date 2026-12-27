@@ -13,7 +13,7 @@
 import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, jobBar, jobLine, jobNote, lasted, progress, runPanel, runPlaque, runTitle } from './runs.js';
+import { colors, elapsed, jobHTML, jobLine, jobNote, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import { jobsFor, sentOff, share, shipments } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS, SECOND_TAP_MS, SECOND_TAP_SLOP, slideZoom } from '/lib/touch.mjs';
@@ -2367,16 +2367,20 @@ export function createWorld(env) {
     }
     /**
      * Over the sign of a house: what runs there in the background and how far it is, up to two at once. From
-     * afar the time over a bar, then the name over a bar with the time, close up all that a node says too.
+     * afar the time over a bar, then the name over a bar with the time, close up all that a node says too. What
+     * a job without numbers wrote last stands in a box instead, as soon as it can be read.
      */
     function jobPlates(c, K, jobs, sign, fs, D, plaques) {
         const t = now(), named = sign.w > 7 * fs, close = sign.w > 15 * fs, still = reduced.matches, pad = fs * 0.45, bar = Math.max(2, Math.round(fs * 0.28));
-        const w = Math.round(Math.max(sign.w, 6 * fs)), h = Math.round(fs * (named ? 2.3 : 1.7)), step = h + 2 * D, x = Math.round(sign.x - w / 2), left = x + pad, right = x + w - pad;
-        const n = Math.min(2, jobs.length), top = sign.y - n * step;
+        const w = Math.round(Math.max(sign.w, 6 * fs)), x = Math.round(sign.x - w / 2), left = x + pad, right = x + w - pad, gap = 2 * D;
+        const plates = jobs.slice(0, 2).map((j) => { const out = named && fs > 11 * D ? lastOutput(j, t, T) : null; return { j, out, h: Math.round(fs * (out ? 3.1 : named ? 2.3 : 1.7)) }; });
+        const top = sign.y - plates.reduce((sum, p) => sum + p.h + gap, 0);
         const hidden = banners.some((b) => b.x < x + w && x < b.x + b.w && b.y < sign.y && top < b.y + b.h); // by a herald board: then under the sign
-        for (const [i, j] of jobs.slice(0, n).entries()) {
-            const box = { x, y: hidden ? sign.y + sign.h + 2 * D + i * step : sign.y - (i + 1) * step, w, h }, color = colors[j.state];
-            const time = lasted(j, t), y = box.y + fs * 0.72, low = box.y + h - fs * 0.68;
+        let edge = hidden ? sign.y + sign.h : sign.y;
+        for (const { j, out, h } of plates) {
+            const box = { x, y: hidden ? edge + gap : edge - gap - h, w, h }, color = colors[j.state];
+            edge = hidden ? box.y + h : box.y;
+            const time = lasted(j, t), y = box.y + fs * 0.72, low = box.y + h - fs * (out ? 1.05 : 0.68);
             plaques.push(box);
             runHits.push({ ...box, kind: 'job', sid: K.sid, id: j.id });
             rr(c, box.x, box.y, w, h, fs * 0.25, 'rgba(8,11,24,0.88)', isHot('job', K.sid, j.id) ? '#ffffff' : color, Math.max(1, D));
@@ -2388,18 +2392,27 @@ export function createWorld(env) {
                 continue;
             }
             c.textAlign = 'right';
-            if (close)
+            if (close || out)
                 c.fillText(time, right, y);
-            const room = right - left - (close ? widthOf(c, time) + pad : 0);
+            const room = right - left - (close || out ? widthOf(c, time) + pad : 0);
             c.textAlign = 'left';
             c.fillStyle = color;
             c.fillText(clip(c, j.label || T.jobs.title, room), left, y);
             c.font = font(fs * 0.8, 600);
             c.textAlign = 'right';
             c.fillStyle = '#c4d6ea';
-            const note = close ? jobNote(j, t, T) : time;
+            const note = out ? out.after : close ? jobNote(j, t, T) : time;
             c.fillText(note, right, low);
-            NA.track(c, j, left, Math.round(low - bar / 2), right - left - widthOf(c, note) - pad, bar, t, still);
+            const end = right - (note ? widthOf(c, note) + pad : 0);
+            c.textAlign = 'left';
+            if (out) {
+                const live = j.state === 'running', before = close || !live ? out.before : '', from = left + (before ? widthOf(c, before) + pad : 0), tall = Math.round(fs * 1.65);
+                c.fillStyle = live ? '#c4d6ea' : color;
+                c.fillText(before, left, low);
+                NA.terminal(c, out.line, { x: from, y: Math.round(low - tall / 2), w: end - from, h: tall }, fs * 0.8, Math.max(9 * D, fs * 0.55), color, Math.max(1, D));
+            }
+            else
+                NA.track(c, j, left, Math.round(low - bar / 2), end - left, bar, t, still);
             c.textAlign = 'center';
         }
     }
@@ -2919,19 +2932,23 @@ export function createWorld(env) {
         const G = '#7dff9a', Dm = '#3f8f57';
         const agentRow = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
         const lines = [...sl, agentRow];
-        const jobs = heraldJobs(s.id), more = jobsNow(s.id).length - jobs.length;
+        const jobs = heraldJobs(s.id), more = jobsNow(s.id).length - jobs.length, wide = Math.max(52, ...lines.map((l) => segsText(l).length));
+        const cut = (x, max) => (x.length > max ? x.slice(0, max - 1).trimEnd() + '…' : x);
         jobs.forEach((j, i) => {
-            const far = share(j), cells = far === null ? '' : '▓'.repeat(Math.round(far * 8)).padEnd(8, '░'), time = lasted(j, nowMs), note = jobNote(j, nowMs, T), room = 42 - time.length - cells.length - note.length;
-            const name = j.label || T.jobs.title;
-            lines.push([['⚙ ' + (name.length > room ? name.slice(0, room - 1).trimEnd() + '…' : name) + ' ', colors[j.state]], [time + ' ', '#e8ecff'],
-                ...(cells ? [[cells, colors[j.state]], [' ', Dm]] : []), [note, j.state === 'failed' ? colors.failed : Dm], ...(more && i === jobs.length - 1 ? [[` +${more}`, '#e8ecff']] : [])]);
+            const far = share(j), out = lastOutput(j, nowMs, T), time = lasted(j, nowMs), name = j.label || T.jobs.title, color = colors[j.state];
+            // a bar of its own numbers, what it wrote last, or a row of lights
+            const cells = out ? '' : far !== null ? '▓'.repeat(Math.round(far * 8)).padEnd(8, '░') : j.state === 'running' ? '▒'.repeat(8) : '';
+            const note = !out ? jobNote(j, nowMs, T) : j.state === 'running' ? out.after : out.before, room = wide - 4 - time.length - cells.length - note.length;
+            const line = out ? cut(out.line, Math.max(12, room - 2 - name.length)) : '';
+            lines.push([['⚙ ' + cut(name, room - (line ? line.length + 2 : 0)) + ' ', color], [time + ' ', '#e8ecff'], ...(cells ? [[cells, color], [' ', Dm]] : []),
+                ...(line ? [['[', Dm], [line, '#c9ffe2'], ['] ', Dm]] : []), [note, j.state === 'failed' ? colors.failed : Dm], ...(more && i === jobs.length - 1 ? [[` +${more}`, '#e8ecff']] : [])]);
         });
         for (const r of heraldRuns(s.id)) {
             lines.push([[runTitle(r, T.runs) + ' ', colors[r.state]], [elapsed(r, nowMs) + ' · ' + progress(r, T.runs), r.failed ? colors.failed : '#e8ecff']]);
         }
         return lines;
     }
-    /** Draw mono status rows (▓░ runs become cells) from (x, y0), one row per lh. */
+    /** Draw mono status rows (▓░ runs become cells, ▒ runs lights) from (x, y0), one row per lh. */
     function drawRows(c, lines, x0, y0, lf, lh) {
         c.font = mono(lf);
         c.textAlign = 'left';
@@ -2940,13 +2957,15 @@ export function createWorld(env) {
             const y = y0 + lh * (i + 0.5);
             for (const [text, color] of segs) {
                 c.fillStyle = color;
-                if (/^[▓░]+$/.test(text)) {
-                    const cw = c.measureText('0').width;
+                if (/^[▓▒░]+$/.test(text)) {
+                    const cw = c.measureText('0').width, before = c.globalAlpha;
                     for (let j = 0; j < text.length; j++) {
-                        c.globalAlpha = text[j] === '▓' ? 1 : 0.35;
+                        const light = text[j] === '▒' ? led(i * 8 + j, reduced.matches ? 0 : now()) : null;
+                        c.fillStyle = light ?? color;
+                        c.globalAlpha = before * (light || text[j] === '▓' ? 1 : 0.35);
                         c.fillRect(x + j * cw + cw * 0.08, y - lf * 0.32, cw * 0.84, lf * 0.62);
                     }
-                    c.globalAlpha = 1;
+                    c.globalAlpha = before;
                     x += cw * text.length;
                 }
                 else {
@@ -3196,9 +3215,10 @@ export function createWorld(env) {
                 return;
             }
             time = lasted(j, now());
+            const [state, bar] = jobHTML(j, now(), T);
             html = `<div class="row"><b>${esc(j.label || T.jobs.title)}</b><span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)} · ${esc(T.jobs.title)}</div>
-        <div class="sub st">${esc(jobLine(j, now(), T))}</div>${jobBar(j, now())}
+        <div class="sub st">${esc(state)}</div>${bar}
         <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${new Date(j.at).toTimeString().slice(0, 5)}</div>`;
         }
         else if (selected.kind === 'overflow' && K.node) {

@@ -13,6 +13,7 @@ const lib = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export function resolve(s, c, next) { return next(s.startsWith('/lib/') ? ${JSON.stringify(lib)} + s.slice(5) : s, c); }`));
 const N = await import('../public/node.js');
 const art = await import('../public/node-art.js');
+const { LEDS, colors } = await import('../public/runs.js');
 const ts = 1_700_000_000_000;
 const event = (state, aid, type, extra = {}) => applyEvent(state, { sid: 's', ts, aid, type, ...extra });
 /** Bold letters, about as wide as they are in the browser. */
@@ -328,28 +329,42 @@ test('the state of a step is a mark, a word and a colour; only a step at work ha
   assert.deepEqual(paint(ts + 19000), paint(ts + 19200), 'between two steps nothing moves');
 });
 
-test('the mark of something that runs does run: always ahead and never gone; every other mark stands still, and so does this one with reduced motion', () => {
-  /** What is drawn at this moment: the left edge of each shape, and how much of it can be seen. */
-  const paint = (state, now, still = false) => {
-    const out = [];
-    let left = 0;
-    const g = { globalAlpha: 1, beginPath() { left = Infinity; }, rect(x) { left = Math.min(left, x); }, fill() { out.push([left, g.globalAlpha]); } };
-    art.stateMark(g, state, 100, 0, 3, '#04121f', now, still);
-    assert.equal(g.globalAlpha, 1, 'left as it was');
+test('what runs has a matrix of lights: random colours and some dark, each at its own pace and none red; every other mark stands still', () => {
+  const paint = (state, now, x = 100) => {
+    const out = [], g = { fillStyle: '', beginPath() {}, fill() {}, rect: (...r) => out.push([g.fillStyle, ...r]), fillRect: (...r) => out.push([g.fillStyle, ...r]) };
+    art.stateMark(g, state, x, 0, 3, '#04121f', now);
     return out;
   };
-  for (const state of Object.keys(art.marks)) {
-    assert.deepEqual(paint(state, ts, true), paint(state, ts + 300, true), state);
-    if (state !== 'running') assert.deepEqual(paint(state, ts), paint(state, ts + 300), state);
-  }
-  let before = 0;
-  for (let ms = 0; ms < 3000; ms += 20) {
-    const shapes = paint('running', ts + ms), marks = shapes.filter((_, i) => i % 3 === 2); // two shadows come before each
-    assert.ok(Math.abs(marks.reduce((sum, [, seen]) => sum + seen, 0) - 1) < 0.01, 'one goes while the next one comes');
-    assert.ok(shapes.every(([x]) => x >= 100 - 4 * 3 && x <= 100 + 2 * 3), 'it stays at its place');
-    const [x] = marks.sort((a, b) => b[1] - a[1])[0];
-    assert.ok(x > before || (x < 100 && before > 100), 'ahead, or the next one from the left');
-    before = x;
+  for (const state of ['done', 'coming', 'waiting', 'failed', 'stopped']) assert.deepEqual(paint(state, ts), paint(state, ts + 300), state);
+  const pictures = Array.from({ length: 2000 }, (_, i) => paint('running', ts + i * 50)), places = p => p.map(([, ...r]) => r);
+  const field = places(pictures[0]);
+  assert.equal(field.length, 16);
+  assert.ok(field.every(([x, y, w, h], i) => x >= 100 && y >= 0 && x + w <= 121.01 && y + h <= 21.01 && field.slice(0, i).every(([a, b]) => Math.abs(a - x) >= w || Math.abs(b - y) >= h)), 'none on top of another');
+  assert.ok(pictures.every(p => { assert.deepEqual(places(p), field); return true; }), 'they stay at their places');
+  const lit = p => p.map(([c]) => LEDS.includes(c) ? c : null), seen = pictures.map(lit);
+  for (let i = 0; i < 16; i++) assert.equal(new Set(seen.map(p => p[i])).size, LEDS.length + 1, 'every colour, and none');
+  const dark = seen.flat().filter(c => !c).length / seen.flat().length;
+  assert.ok(dark > 0.2 && dark < 0.4, 'dark: ' + dark);
+  const news = seen.slice(1).map((p, k) => p.filter((c, i) => c !== seen[k][i]).length);
+  assert.ok(Math.max(...news) < 9, 'never all at once');
+  assert.ok(news.filter(n => n).length > 1000, 'there is always something going on');
+  assert.notDeepEqual(lit(paint('running', ts)), lit(paint('running', ts, 300)), 'another panel shows something else');
+  assert.ok(!LEDS.includes(colors.failed), 'red means that something failed');
+});
+
+test('a small terminal: the whole text in a type that can be read, or its beginning', () => {
+  const read = (text, w, h) => { const out = [], g = { font: '', fillRect() {}, strokeRect() {}, measureText: s => ({ width: s.length * Number(g.font.match(/([\d.]+)px/)[1]) * 0.6 }), fillText: s => out.push(s) }; art.terminal(g, text, { x: 0, y: 0, w, h }, 18, 12, '#53edff'); return out; };
+  assert.deepEqual(read('report 14: ferry times are one hour late', 252, 37), ['report 14: ferry times are', 'one hour late'], 'between words');
+  assert.deepEqual(read('warning: 2 images without a size in src/map.ts', 190, 37), ['warning: 2 images witho', 'ut a size in src/map.ts'], 'anywhere, when it all fits that way');
+  for (const [w, h] of [[190, 37], [620, 37], [90, 28]]) for (const n of [1, 9, 18, 33, 47, 120]) {
+    const text = Array.from({ length: n }, (_, i) => i % 7 === 5 ? ' ' : 'abcdefg'[i % 7]).join('').trim(), lines = [];
+    const size = () => Number(g.font.match(/([\d.]+)px/)[1]), wide = s => s.length * size() * 0.55;
+    const g = { font: '', fillRect() {}, strokeRect() {}, measureText: s => ({ width: wide(s) }), fillText: (s, x, y) => lines.push({ s, x, y, size: size(), w: wide(s) }) };
+    art.terminal(g, text, { x: 10, y: 20, w, h }, 18, 12, '#53edff');
+    const msg = [w, n].join('/'), all = lines.map(l => l.s).join('').replaceAll(' ', ''), plain = text.replaceAll(' ', '');
+    assert.ok(lines.every(l => l.size >= 12 && l.size <= 18 && l.x > 10 && l.x + l.w <= 10 + w && l.y - l.size / 2 >= 20 && l.y + l.size / 2 <= 20 + h + 1), msg);
+    assert.ok(all === plain || (all.endsWith('…') && plain.startsWith(all.slice(0, -1)) && lines[0].size === 12), msg + ' ' + all);
+    if (n * 12 * 0.55 < w - 20) assert.equal(all, plain, msg);
   }
 });
 
@@ -517,12 +532,14 @@ test('a background job keeps its place; what is over makes room, first what ende
   assert.deepEqual(page.bay.slots.map(p => p.job.id), ['l', 'q', 'p', 'o']);
 });
 
-test('the feed of the background board blinks when a job starts or ends, not for old news; only an open bar moves', () => {
+test('the feed of the background board blinks when a job starts or ends, not for old news; only the lights of what runs change', () => {
   const state = createState(), b = N.newBoard();
   const job = (sec, id, runState, more = {}) => event(state, 'main', 'background', { ts: ts + sec * 1000, station: 'flask', runState, label: 'Job ' + id, bg: { id, ...more } });
   const look = (ms, still = false) => { N.populate(b, state.sessions.s, ts + ms); const sent = b.sent; return [sent, blinking(g => art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, still, () => false), { feed: b.bay.feed })[0]]; };
-  const paint = ms => { const calls = [], g = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); return k === 'measureText' ? { width: String(a[0]).length * 10 } : g; } }); art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, false, () => false); return calls; };
-  const words = ms => paint(ms).filter(([k]) => k === 'fillText').map(([, s]) => s), bars = ms => paint(ms).filter(([k]) => k === 'fillRect'), signs = ms => paint(ms).filter(([k]) => k === 'rect');
+  const paint = (ms, still = false) => { const calls = [], g = new Proxy({}, { set: (o, k, v) => { o[k] = v; return true; }, get: (o, k) => (...a) => { calls.push([k, ...a, o.fillStyle]); return k === 'measureText' ? { width: String(a[0]).length * 10 } : g; } }); art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, still, () => false); return calls; };
+  const words = ms => paint(ms).filter(([k]) => k === 'fillText').map(([, s]) => s);
+  /** The matrix of each job that runs, and the lights or the bar of the rest of its card. */
+  const parts = (ms, still) => { const all = paint(ms, still).filter(([k]) => k === 'fillRect'); return { matrix: all.filter(([,,, w, h]) => w === 9 && h === 9), bars: all.filter(([,,,, h]) => h === 12), strip: all.filter(([,,, w, h]) => w === h && w > 9 && w < 26) }; };
   event(state, 'main', 'prompt');
   job(0, 'a', 'running');
   assert.deepEqual(look(10), [null, ''], 'a page that just opened');
@@ -533,11 +550,15 @@ test('the feed of the background board blinks when a job starts or ends, not for
   job(33, 'b', 'running', { n: 4, of: 12 });
   assert.deepEqual(look(33_010), [null, ''], 'getting further is no news');
   assert.ok(['Background   ·   2 running', 'Job a', 'Job b', '0:33', '0:03', 'no output yet', '4/12'].every(s => words(33_010).includes(s)), words(33_010).join(' | '));
-  assert.notDeepEqual(bars(33_010), bars(33_410), 'the bar of a job that does not say how far it is');
+  const [p, q] = [parts(36_010), parts(36_510)];
+  assert.deepEqual([p.matrix.length, p.bars.length], [2 * 24, 2]);
+  assert.ok(p.strip.length > 5);
+  assert.notDeepEqual(p.strip, q.strip, 'the lights of a job that does not say how far it is');
+  assert.notDeepEqual(p.matrix, q.matrix); assert.deepEqual(p.bars, q.bars, 'a bar with numbers stands still');
+  assert.deepEqual(parts(36_010, true), parts(36_510, true), 'reduced motion: no light changes');
   job(40, 'a', 'done');
   assert.deepEqual(look(40_010), ['call', 'feed']);
-  assert.deepEqual(bars(42_100), bars(42_500), 'a bar with numbers stands still');
-  assert.notDeepEqual(signs(42_100), signs(42_500), 'but its mark runs');
+  assert.equal(parts(42_100).matrix.length, 24, 'one that is over has its mark instead');
   job(50, 'b', 'failed', { n: 9, of: 12 });
   assert.deepEqual(look(50_010), ['failed', 'feed']);
   assert.deepEqual(look(50_020, true), [null, ''], 'reduced motion');
@@ -548,6 +569,12 @@ test('the feed of the background board blinks when a job starts or ends, not for
   event(state, 'x', 'background', { ts: ts + 121_000, station: 'flask', runState: 'running', bg: { id: 'c' } });
   const alone = N.newBoard(); state.sessions.s.background = state.sessions.s.background.filter(j => j.id === 'c'); N.populate(alone, state.sessions.s, ts + 122_000); b.bay = alone.bay;
   assert.ok(words(122_000).includes('Helper  ·  no output yet'), 'a card alone has room for the one who started it');
+  const line = 'warning: 2 images without a size in src/map.ts';
+  Object.assign(state.sessions.s.background[0], { said: ts + 119_000, last: line });
+  assert.ok(['Helper  ·  last output', line, '3s ago'].every(s => words(122_000).includes(s)), words(122_000).join(' | '));
+  assert.equal(parts(125_000).strip.length, 0, 'its text stands where the lights were');
+  event(state, 'x', 'background', { ts: ts + 123_000, station: 'flask', runState: 'failed', bg: { id: 'c' } }); N.populate(alone, state.sessions.s, ts + 124_000); b.bay = alone.bay;
+  assert.ok(['Helper  ·  failed', line].every(s => words(127_000).includes(s)) && !words(127_000).some(s => s.endsWith(' ago')), words(127_000).join(' | '));
 });
 
 test('what runs at a node: the stations with an open call, each for a moment at least', () => {

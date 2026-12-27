@@ -11,11 +11,11 @@ import type { LinkWho, BoardHit, BoardCountry } from './btop.js';
 import type { ThoughtUpdate } from './thoughts.js';
 import type { CityView } from '/lib/live.mjs';
 import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
-import { colors, jobBar, jobCounts, jobLine } from './runs.js';
+import { colors, jobCounts, jobHTML, jobLine, lastOutput } from './runs.js';
 import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
-import { mark, marks, signs, track } from './node-art.js';
+import { markWidth, signs, stateMark, track } from './node-art.js';
 import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from './magic.js';
 import type { Station } from './node.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
@@ -525,9 +525,10 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
     } else if (id === 'background') {
       [{ state: 'running', n: 6, of: 10 }, { state: 'running' }, { state: 'done' }].forEach((j, i) => {
-        const y = 8 + i * 28, job = j as BackgroundJob, rows = marks[job.state];
-        sc.fillStyle = '#07101f'; sc.fillRect(6, y, 108, 24); sc.fillStyle = colors[job.state]; sc.fillRect(6, y, 24, 24);
-        mark(sc, rows, 18 - rows[0].length, y + 12 - rows.length, 2, '#04121f');
+        const y = 8 + i * 28, job = j as BackgroundJob;
+        sc.fillStyle = '#07101f'; sc.fillRect(6, y, 108, 24);
+        if (job.state !== 'running') { sc.fillStyle = colors[job.state]; sc.fillRect(6, y, 24, 24); }
+        stateMark(sc, job.state, 18 - markWidth(job.state), y + 5, 2, '#04121f', 0);
         sc.fillStyle = '#e8ecff'; sc.fillRect(36, y + 5, [46, 58, 38][i], 4);
         track(sc, job, 36, y + 14, 72, 5, 600, true);
       });
@@ -724,8 +725,9 @@ function renderPanel(force?: boolean) {
     const jobRow = (j: BackgroundJob) => {
       const li = document.createElement('li'), who = j.aid === 'main' ? '' : names[j.aid] || s.agents[j.aid]?.label || T.researcher;
       li.className = `agent job ${j.state}`; li.dataset.job = j.id;
+      const [state, bar] = jobHTML(j, now(), T);
       li.innerHTML = `<div class="row"><i class="dot" style="background:${colors[j.state]}"></i><b>${esc(j.label || T.jobs.title)}</b><span class="time" data-start="${j.at}" data-end="${j.endedAt ?? ''}">${fmtDur((j.endedAt ?? now()) - j.at)}</span></div>
-        <div class="row sub"><span class="st">${esc(jobLine(j, now(), T))}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${jobBar(j, now())}`;
+        <div class="row sub"><span class="st">${esc(state)}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${bar}`;
       return li;
     };
     if (jobs.length) {
@@ -885,8 +887,8 @@ setInterval(() => {
     el.textContent = fmtDur(en - st);
   }
   for (const j of jobsFor(state.sessions[focusId() || ''], now())) { // when it last printed something
-    const el = document.querySelector(`[data-job="${j.id}"] .st`);
-    if (el) el.textContent = jobLine(j, now(), T);
+    const out = lastOutput(j, now(), T), el = document.querySelector(`[data-job="${j.id}"] ${out ? '.ago' : '.st'}`);
+    if (el) el.textContent = out ? out.after : jobLine(j, now(), T);
   }
 }, 1000);
 setInterval(() => renderPanel(true), 5000);
