@@ -2,7 +2,11 @@
 
 A real-time pixel-art **world** for Claude Code and its sub-agents. The Rust server also discovers Codex, Copilot, Hermes and agents in Herdr. Each session that has done work gets a country on the map, with its own landmass in an animated sea, with a seeded city or computer node on it. One shared **Datacenter** (this machine) sits on its own island at the centre of the world, the countries around it, linked to cities by ley-lines and to computer nodes by fibre.
 
-Screenshots in `docs/screens/` come from demo mode (synthetic data) and predate the world view; run `npm run demo:world` to see it live.
+![The whole world: on the left a computer node whose workflow runs 49 agents, a sleeping village, the Datacenter in the middle and a village at work on the right](docs/world.png)
+
+![The village at work: the main agent reads a new message at the Inbox, a magic circle glows in front of the house of Spawn, one agent searches the web, and a dev server, a build and the tests run in the background](docs/village.png)
+
+Both pictures come from the demo (invented sessions). Run `npm run demo:world` to see it live.
 
 ## Computer nodes
 
