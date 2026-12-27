@@ -93,7 +93,13 @@ async fn run() {
         None => (None, None),
     };
 
-    let http_opts = http::HttpOpts { root, lan: opts.lan, lan_output: opts.lan_output, port: opts.port };
+    let http_opts = http::HttpOpts {
+        sounds: opts.sounds.clone().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| root.join("sounds")),
+        root,
+        lan: opts.lan,
+        lan_output: opts.lan_output,
+        port: opts.port,
+    };
     if let Err(e) = http::serve(handle.clone(), http_opts).await {
         eprintln!("{}", cli::listen_error(&e, opts.lan, opts.port));
         std::process::exit(1);

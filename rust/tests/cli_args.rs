@@ -93,13 +93,15 @@ fn parse_args_matches_node() {
         &["--tail", "--lan"],
         &["--lan", "--lan-output"],
         &["--port", "6870", "--projects-root", "/tmp/pr"],
+        &["--sounds", "/tmp/s", "--lan"],
+        &["--sounds"],
         &["--port", " 0x1AD6 "],
         &["-h"],
     ];
     let json = serde_json::to_string(cases).unwrap();
     let code = format!(
         "process.env.AGENT_LAB_PORT='';const {{parseArgs}}=await import('./server.mjs');\
-         for (const a of {json}) {{ const o=parseArgs(a); console.log(JSON.stringify([o.port,o.lan,o.lanOutput,o.demo||null,o.tail,o.project,o.quiet,o.dev,!!o.help,a.includes('--projects-root')?o.projectsRoot:null])); }}"
+         for (const a of {json}) {{ const o=parseArgs(a); console.log(JSON.stringify([o.port,o.lan,o.lanOutput,o.demo||null,o.tail,o.project,o.quiet,o.dev,!!o.help,a.includes('--projects-root')?o.projectsRoot:null,o.sounds??null])); }}"
     );
     let Some(out) = node(&code) else {
         eprintln!("node not found: skipped");
@@ -108,8 +110,19 @@ fn parse_args_matches_node() {
     for (a, line) in cases.iter().zip(out.lines()) {
         let o = p(a);
         let pr = a.contains(&"--projects-root").then(|| o.projects_root.to_string_lossy().into_owned());
-        let ours =
-            serde_json::json!([o.port, o.lan, o.lan_output, o.demo, o.tail, o.project, o.quiet, o.dev, o.help, pr]);
+        let ours = serde_json::json!([
+            o.port,
+            o.lan,
+            o.lan_output,
+            o.demo,
+            o.tail,
+            o.project,
+            o.quiet,
+            o.dev,
+            o.help,
+            pr,
+            o.sounds
+        ]);
         let theirs: serde_json::Value = serde_json::from_str(line).unwrap();
         assert_eq!(ours, theirs, "argv {a:?}");
     }

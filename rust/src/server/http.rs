@@ -1,9 +1,10 @@
 //! HTTP routes (owner: server). Byte-for-byte contract of the request handler in server.mjs:
 //! host check first, POST /hook + /statusline (loopback, no Origin, JSON content-type, 64 KiB
-//! limit measured in UTF-16 units → socket destroyed), 405 for any other non-GET, /stream,
-//! /api/state, SHARED lib files, then public/ static files.
+//! limit measured in UTF-16 units → socket destroyed), the user's sounds, 405 for any other non-GET,
+//! /stream, /api/state, SHARED lib files, then public/ static files.
 
 use super::lab::{Cmd, LabHandle};
+use crate::sound_files::{list_presets, max_bytes, remove_sound, save_sound, sound_target, PRESET};
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use hyper::body::Incoming;
@@ -38,11 +39,15 @@ fn is_connection_error(e: &std::io::Error) -> bool {
 #[derive(Clone, Debug)]
 pub struct HttpOpts {
     pub root: PathBuf,
+    /// the user's own sounds: a folder per preset
+    pub sounds: PathBuf,
     pub lan: bool,
     /// other devices get the last line of background commands too
     pub lan_output: bool,
     pub port: u16,
 }
+
+const JSON_TYPE: &str = "application/json; charset=utf-8";
 
 /// MIME table (anything else: application/octet-stream).
 pub fn mime_for(path: &Path) -> &'static str {
@@ -53,6 +58,9 @@ pub fn mime_for(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("json") => JSON_TYPE,
         Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
     }
@@ -138,12 +146,88 @@ pub fn thoughts_local(peer: IpAddr, host: Option<&str>) -> bool {
     h == "localhost" || h == "[::1]" || dotted()
 }
 
-/// `seesOutput(req)`: may this browser see what background jobs wrote last? On this machine it may: by
-/// loopback, or by the LAN address of the machine itself (a connection from the very address that it
-/// came to). The Host has to name that address, so a page from elsewhere or a tunnel does not pass.
-/// Others need --lan-output.
-pub fn sees_output(peer: IpAddr, local: Option<IpAddr>, host: Option<&str>, lan_output: bool) -> bool {
-    lan_output || thoughts_local(peer, host) || (local == Some(peer) && host_name(host) == peer.to_string())
+/// `onThisMachine(req)`: a browser on this machine, by loopback or by the LAN address of the machine itself
+/// (a connection from the very address that it came to). The Host has to name that address, so a page from
+/// elsewhere or a tunnel does not pass.
+pub fn on_this_machine(peer: IpAddr, local: Option<IpAddr>, host: Option<&str>) -> bool {
+    thoughts_local(peer, host) || (local == Some(peer) && host_name(host) == peer.to_string())
+}
+
+/// The user's own sounds. Whoever sees the page hears them; only the page on this machine changes them.
+async fn sounds_route(
+    req: Request<Incoming>,
+    peer: SocketAddr,
+    conn: &Conn,
+    dir: &Path,
+    pathname: &str,
+) -> Result<Response<Body>, DestroySocket> {
+    let send = |status: StatusCode, body: Bytes, ctype: &'static str| {
+        let mut r = with_type(status, ctype, body);
+        r.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r.headers_mut().insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+        Ok(r)
+    };
+    let just = |status: StatusCode| send(status, Bytes::new(), JSON_TYPE);
+    let (host, origin) = (header_str(&req, HOST), header_str(&req, ORIGIN).unwrap_or_default());
+    let own = on_this_machine(peer.ip(), conn.local, host.as_deref())
+        && (origin.is_empty() || Some(&origin) == host.map(|h| format!("http://{h}")).as_ref());
+    let dir = dir.to_path_buf();
+    if pathname == "/api/sounds" {
+        if req.method() != Method::GET {
+            return just(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let presets = tokio::task::spawn_blocking(move || list_presets(&dir)).await.unwrap_or_default();
+        let body = crate::js::stringify(&serde_json::json!({ "edit": own, "presets": presets }));
+        return send(StatusCode::OK, Bytes::from(body), JSON_TYPE);
+    }
+    let at = sound_target(pathname);
+    let file = at.as_ref().and_then(|t| t.file.clone());
+    if req.method() == Method::GET {
+        let (Some(at), Some(file)) = (at, file) else { return just(StatusCode::NOT_FOUND) };
+        let path = dir.join(&at.id).join(&file);
+        return match tokio::fs::read(&path).await {
+            Err(_) => just(StatusCode::NOT_FOUND),
+            Ok(buf) => send(StatusCode::OK, Bytes::from(buf), mime_for(Path::new(&file.to_lowercase()))),
+        };
+    }
+    let delete = req.method() == Method::DELETE;
+    if !delete && !(req.method() == Method::PUT && (at.is_none() || file.is_some())) {
+        return just(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let max = file.as_deref().map_or(0, max_bytes);
+    let read = async {
+        let (mut body, mut data, mut size) = (req.into_body(), Vec::new(), 0usize);
+        while let Some(f) = body.frame().await {
+            let Ok(f) = f else { return Err(DestroySocket) };
+            if let Ok(d) = f.into_data() {
+                size += d.len();
+                if own && size <= max {
+                    data.extend_from_slice(&d);
+                }
+            }
+        }
+        Ok((data, size))
+    };
+    let Ok(body) = tokio::time::timeout(REQUEST_TIMEOUT, read).await else { return Err(DestroySocket) };
+    let (data, size) = body?;
+    if !own {
+        return just(StatusCode::FORBIDDEN);
+    }
+    let Some(at) = at else { return just(StatusCode::BAD_REQUEST) };
+    let done = |r: Result<std::io::Result<()>, tokio::task::JoinError>, failed: StatusCode| {
+        just(if matches!(r, Ok(Ok(()))) { StatusCode::NO_CONTENT } else { failed })
+    };
+    let Some(file) = file.filter(|_| !delete) else {
+        return done(tokio::task::spawn_blocking(move || remove_sound(&dir, &at)).await, StatusCode::NOT_FOUND);
+    };
+    if size > max {
+        return just(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if file == PRESET && crate::js::parse_json(&String::from_utf8_lossy(&data)).is_err() {
+        return just(StatusCode::BAD_REQUEST);
+    }
+    let save = tokio::task::spawn_blocking(move || save_sound(&dir, &at.id, &file, &data)).await;
+    done(save, StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// `url.searchParams.get(k)` (form-urlencoded: `+` = space, percent-decoded, first match).
@@ -461,6 +545,10 @@ pub async fn handle(
         return Ok(simple(StatusCode::NO_CONTENT, ""));
     }
 
+    if pathname == "/api/sounds" || pathname.starts_with("/sounds/") {
+        return sounds_route(req, peer, conn, &opts.sounds, &pathname).await;
+    }
+
     if req.method() != Method::GET {
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
     }
@@ -469,7 +557,8 @@ pub async fn handle(
         return Ok(thoughts_route(&req, peer, conn, &lab, sid, aid).await);
     }
 
-    let output = sees_output(peer.ip(), conn.local, header_str(&req, HOST).as_deref(), opts.lan_output);
+    // What background jobs wrote last goes to this machine only, unless --lan-output says otherwise.
+    let output = opts.lan_output || on_this_machine(peer.ip(), conn.local, header_str(&req, HOST).as_deref());
     if pathname == "/stream" {
         let Some((id, mut sse)) = lab.subscribe(output).await else {
             return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));

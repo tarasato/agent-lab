@@ -8,7 +8,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 .sr-only:focus-visible { position: fixed; top: 8px; left: 8px; width: auto; height: auto; margin: 0; padding: 6px 12px; overflow: visible; clip: auto; clip-path: none; border: 1px solid var(--cyan); background: #13223f; color: #fff; z-index: 41; }
 .sr-only[hidden] { display: none; }
-select, button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 12px; max-width: 220px; }
+select, button, input[type=text] { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 12px; max-width: 220px; }
 button { cursor: pointer; } button:hover { border-color: var(--cyan); }
 main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr); gap: 0; }
 .stage { padding: 14px; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
@@ -259,11 +259,14 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   position: absolute; z-index: 5; top: 48px; right: 8px; width: min(330px, calc(100% - 16px));
   max-height: calc(100% - 56px); overflow: auto; overscroll-behavior: contain;
   border: 1px solid #6657a5; background: rgba(15,22,42,.98); box-shadow: 0 8px 30px #03051199;
-  padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan);
+  padding: 6px 14px 10px; border-radius: 10px; accent-color: var(--cyan); color-scheme: dark;
 }
-#sound-panel header, #sound-panel label, .sound-row { display: flex; align-items: center; gap: 10px; }
+#sound-panel header, #sound-panel label, .sound-row, .preset-name { display: flex; align-items: center; gap: 10px; }
 #sound-panel [hidden] { display: none; }
-#sound-panel select { min-width: 0; flex: 1; min-height: 36px; border-color: #4b5079; font-size: 13px; cursor: pointer; }
+#sound-panel select, #sound-panel input[type=text] { min-width: 0; flex: 1; min-height: 36px; border-color: #4b5079; font-size: 13px; }
+#sound-panel select { max-width: none; cursor: pointer; }
+#sound-panel .preset-name label { min-width: 0; }
+#sound-panel .preset-name button { min-height: 36px; }
 #sound-panel header, .sound-row { justify-content: space-between; }
 #sound-panel h2 { margin: 0; }
 #sound-panel [role=status]:not(:empty) { position: sticky; top: -6px; z-index: 1; background: #0f162a; color: var(--amber); font-size: 13px; padding: 6px 0; overflow-wrap: anywhere; }
@@ -282,11 +285,12 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-panel button[data-play] { min-height: 32px; border-color: #4b5079; }
 #sound-panel button[data-play] span { color: var(--cyan); }
 #sound-panel button:hover { border-color: var(--cyan); }
+#sound-panel button.sure { border-color: #ff6b6b; color: #ffb3b3; }
 #sound-panel :focus-visible, #sound-button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 #sound-panel button:disabled { opacity: .45; cursor: default; }
 #sound-panel button[data-files] { min-width: 28px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: var(--cyan); }
 .sound-files { padding: 0 0 8px 6px; border-left: 2px solid #303959; margin-left: 13px; }
-.sound-files > div { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
+.sound-files > div { display: flex; align-items: center; gap: 8px; padding-block: 4px; font-size: 13px; }
 .sound-files span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sound-files small { display: block; color: var(--dim); }
 .sound-files button { min-width: 28px; min-height: 28px; border-color: #4b5079; }

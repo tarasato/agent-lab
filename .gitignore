@@ -12,4 +12,4 @@ private-shots/
 Thumbs.db
 /rust/target/
 /parity/corpus/
-/public/sounds/local/
+/sounds/

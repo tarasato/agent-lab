@@ -50,12 +50,12 @@ async fn headers_and_frame_order_retry_snapshot_then_live() {
 
 #[tokio::test]
 async fn what_a_job_wrote_last_only_for_this_machine_unless_the_option_says_so() {
-    use agent_lab::server::http::HttpOpts;
     let tmp = TempDir::new("sse");
     for lan_output in [false, true] {
         let mut o = opts(tmp.path());
         o.lan = true;
-        let http_opts = HttpOpts { root: o.root.clone(), lan: true, lan_output, port: 0 };
+        let mut http_opts = http_opts(&o);
+        http_opts.lan_output = lan_output;
         let s = serve(o, http_opts, T0, |_| {}).await;
         let addr = format!("127.0.0.1:{}", s.port()).parse().unwrap();
         let job = |last: &str| {

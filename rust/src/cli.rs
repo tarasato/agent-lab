@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm", "world"];
 pub const DEFAULT_PORT: u16 = 6767;
 pub const USAGE: &str =
-    "agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]";
+    "agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]";
 
 /// Parsed options (parseArgs + hidden test flags).
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +20,8 @@ pub struct Opts {
     pub tail: bool,
     pub project: Option<String>,
     pub projects_root: PathBuf,
+    /// where the user's own sounds are kept (default: sounds/ in the repo)
+    pub sounds: Option<PathBuf>,
     pub quiet: bool,
     pub dev: bool,
     pub help: bool,
@@ -93,6 +95,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
         tail: false,
         project: None,
         projects_root,
+        sounds: None,
         quiet: false,
         dev: false,
         help: false,
@@ -131,6 +134,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
                 }
             }
             "--projects-root" => o.projects_root = next(&mut i).unwrap_or_default().into(),
+            "--sounds" => o.sounds = next(&mut i).map(PathBuf::from),
             "--quiet" => o.quiet = true,
             "--dev" => o.dev = true,
             "--no-agents" => o.no_agents = true,

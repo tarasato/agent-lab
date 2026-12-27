@@ -75,55 +75,49 @@ The page has no header bar: the world takes the whole window. The controls live 
 
 - **Landmarks on every plaza:** the uplink mast (like the Datacenter island itself) flies to the **Datacenter board** (B; again = its full view), the notice board opens the **Guide**, the control obelisk shows / hides the side panel (**L**), the flag pole flies to the country and lists its repos. The uplink's beacon is the connection (slow cyan = connected, amber = server restarted and rebuilding, fast red = lost); the notice board shows the mode (live hooks / transcript tail / demo).
 - **Holo-compass** (top left, 44 px targets): the same three controls from any camera position.
-- **Sounds** (speaker beside Overview, top right) lets you mute all alerts, switch main completions, sub-agent completions, new sub-agents (needs a sound pack with a `spawn` entry) and failures on or off independently, and set the volume. **Play** previews each sound at the selected volume even when alerts are muted. Escape closes the menu. Settings are saved in this browser when local storage is available.
+- **Sounds** (speaker beside Overview, top right) lets you mute all alerts, switch main completions, sub-agent completions, new sub-agents, usage limits, new sessions and failures on or off independently, and set the volume. Main completions, sub-agent completions and failures have a built-in sound; the others are silent until you [add one](#your-own-sounds). **Play** previews each sound at the selected volume even when alerts are muted. Escape closes the menu. Settings are saved in this browser when local storage is available.
 - **Ambient sound** (in the same menu, off at first) sounds like the place the camera looks at: waves on the open sea (with more wind from high up), a brook and birds in a town, crickets when it is night there or its session sleeps, and fans in the Datacenter that spin up with the CPU. A computer node is quiet until something works there. Then it sounds like an old machine for that kind of work, for as long as the call runs: a hard disk for *Read*, a keyboard for *Edit*, relays for *Run*, a dot-matrix printer for *Test*, a modem for *Web*, a floppy disk drive for *MCP*, a reel of tape for *Ship*. Every tool call also makes a sound from the side of its session: a bell in a town, each kind of work at its own pitch; at a computer node a PC speaker, one beep for every flash of a line, an octave lower if the call failed. **A sound for every tool call** turns that off. It has its own volume, steps back while an alert plays and goes on in a background tab (a phone that is put away goes quiet). It is all made in the browser, there are no audio files.
 - Click, tap or use the keyboard once to enable audio. The menu shows a message if the browser still blocks it. Only live events play, and simultaneous finishes share one alert. A watch (`Monitor`) that runs out and is only set again plays nothing: the agent still waits, no work is finished. Failed turns (including Claude Code's `StopFailure` hook), failed delegations and aborted Codex turns use the failure sound. A shell command returning a nonzero exit code stays in the log without playing an alert.
 - Keyboard / screen-reader users get visually hidden buttons (`#btop-btn`, `#guide-btn`, `#log-toggle`, `#log-show`) that show up when focused. Keys: **B**, **L**, Escape; in the world **F** follow, **0** / Home overview, `+` `−` zoom.
 - **Touch / phone:** nothing needs a keyboard or hover. One finger pans, two fingers pinch-zoom, a tap opens the info card, a **long-press** shows a tooltip. One finger zooms too: double-tap, hold, and slide down (closer) or up (further away); a plain double-tap comes a step closer. That is why a tap on the map waits 0.28 s before it counts; buttons and boards answer at once. Agents stay tappable when zoomed out: the touch slop is `max(0, 22 px / scale − half the box)`.
 - The side panel shows the crew, elapsed time, tool counts, tokens, a live event log and the thought log. Its ✕ hides it (**L** and the compass show it again). Long event-log entries are cut to one line — click one to expand it, or use **Expand all / Collapse all**.
 
-### Local sound packs
+### Your own sounds
 
-Put audio you have the right to use in `public/sounds/local/` and create `pack.json` beside it. Packs stay local and are ignored by Git. The lab serves this folder to its clients, so keep the server on localhost for private audio.
+In the speaker menu, **▸** beside an alert lists what it plays. **+ Add sound files** there takes WAV, MP3 or OGG files of up to 10 MB each. An alert with several sounds picks one at random, never the same twice in a row. The built-in sound stays one of them until you switch it off.
+
+What you add is kept as a **preset**: a folder of its own in `sounds/` of this repo. Git ignores that folder, so your sounds are never committed.
+
+```
+sounds/
+  My sounds/
+    preset.json      which sound belongs to which alert
+    ding.wav
+    oh-no-1.wav
+    oh-no-2.wav
+```
+
+- **✕** deletes a sound, with its file unless another alert plays it. **Delete** beside the name of a preset deletes its folder with all its sounds. Both ask once more first.
+- **Export .zip** saves a preset with its sounds in one file. **Import .zip** adds such a file as a new preset. If a sound is missing in it or cannot be played, nothing changes and the menu names it.
+- To start another preset, choose **Built-in sounds** and add a sound.
+- Only a browser on the computer that runs Agent Lab can change sounds. With `--lan`, other devices play and export them.
+- `--sounds <dir>` keeps the presets in another folder.
+
+A preset can also be made by hand, as a folder in `sounds/` or as a zip to import:
 
 ```json
 {
-  "name": "Studio",
+  "name": "My sounds",
   "sounds": {
-    "main": [
-      { "phrase": "Done", "files": ["done-1.wav", "done-2.wav"] },
-      { "phrase": "Ready", "files": ["ready.ogg"] }
-    ],
-    "session": [{ "phrase": "Welcome", "files": ["welcome.mp3"] }]
+    "main": ["built-in", "ding.wav"],
+    "failed": [{ "phrase": "Oh no", "files": ["oh-no-1.wav", "oh-no-2.wav"] }]
   }
 }
 ```
 
-Use simple filenames (letters A–Z, digits, hyphens or underscores) with a WAV, MP3 or OGG extension. Reload the page to use the pack. Each alert or preview picks a phrase, then a recording, avoiding consecutive repeats when possible. Missing `main`, `sub` or `failed` sounds use the originals. Add `quota` for a 5-hour or 7-day limit reaching 100% and `session` for new sessions. In the speaker menu, choose the pack alone, the pack **+ Original sounds** to hear both, or **Original sounds** alone. If a pack file cannot load, the original plays and the menu says so.
+The alerts are `main`, `sub`, `spawn`, `failed`, `quota` (a 5-hour or 7-day limit reached 100%) and `session`. `built-in` is the built-in sound of `main`, `sub` or `failed`; one of these that is not listed plays it alone. Recordings of the same words can share a `phrase`: first a phrase is picked, then one of its files.
 
-### Import sounds and settings
-
-In the speaker menu, **▸** beside an alert lists the files it uses. Play each one, or **Add sound files** (WAV, MP3 or OGG, up to 10 MB each, 256 per set).
-
-To set everything up at once, prepare a settings file that says which file belongs to which alert:
-
-```json
-{
-  "name": "My set",
-  "sounds": {
-    "main": ["voices/done.wav", "original"],
-    "failed": [{ "phrase": "Unit lost", "files": ["lost-1.wav", "lost-2.wav"] }]
-  }
-}
-```
-
-- The alerts are `main`, `sub`, `spawn`, `failed`, `quota` and `session`. `original` is the built-in sound (`main`, `sub`, `failed`).
-- **Import files**: choose the `.json` and its sound files together. **Import folder**: choose the folder that holds them; paths may name subfolders.
-- A browser cannot open a path on your disk by itself, so choose the files too. Files already in `public/sounds/local/` need only the `.json`.
-- If a file is missing or cannot be played, nothing changes and the menu says which one.
-- Importing replaces **My sounds**. **Export settings** saves the current choice as a settings file; it lists names, not the audio. Example: [docs/sound-settings.example.json](docs/sound-settings.example.json).
-
-Imported audio stays in this browser and is never sent to the server.
+Only add audio that you have the right to use.
 
 ### Status line data
 
@@ -192,7 +186,7 @@ npm run dev        # for working on Agent Lab: auto restart + live reload (see D
 npm run build:web  # after editing web/: type check + compile to public/*.js and lib/*.mjs (needs npm install)
 ```
 
-Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`; `--tail` can be combined with hooks; `--no-agents` (Rust server) shows Claude Code only.
+Default port **6767**. Options: `--port <n>` (or `AGENT_LAB_PORT`), `--projects-root <dir>`, `--sounds <dir>` (where [your own sounds](#your-own-sounds) are kept); `--tail` can be combined with hooks; `--no-agents` (Rust server) shows Claude Code only.
 
 ### Windows
 
@@ -343,6 +337,7 @@ $s.Save()
 - **Repos:** repo events carry only the folder name, the branch and a hashed key (`sha1(root)`, 12 hex). Absolute paths stay in server memory; the hook's file paths are used for the lookup and never stored in events.
 - **Cross-session messages** carry session ids / names only (who sent to whom, and when), never the body.
 - Everything passes through the redaction filter (`lib/redact.mjs`): `sk-…` `eyJ…` (JWT) `sb_…` `sbp_…` `ghp_…` `github_pat_…` `xox…` `AKIA…` `AIza…` `password=` `token=` `api_key=` `Authorization: Bearer …`, credentials in URLs, private keys and long key-like strings. Redaction runs inside the hook (raw input never leaves the hook process) and again in the server.
+- **Your own sounds** are all that the page can change on the server: audio files and `preset.json` below `sounds/`, under names without a path, and only from a page that this server gave to a browser on the same machine. Everybody who can open the page can hear them.
 - Tail mode opens transcripts read-only and never writes under `~/.claude`.
 - Mind screenshots you share: country names, repo folders / branches, sub-agent task names, descriptions of background commands and file names can reveal what you are working on.
 
@@ -371,6 +366,7 @@ lib/layout.mjs              label detail (labelPolicy) and older layout helpers
 lib/groups.mjs              groups of sub-agents (workflow phase / burst of parallel spawns)
 lib/meta.mjs                sub-agent meta lookup (plain and workflow sub-agents)
 lib/bgtasks.mjs             background commands: start, end and progress, from the transcripts and output files (server only)
+lib/sound-files.mjs         the user's own sounds: one folder per preset (server only)
 lib/workflow.mjs            sub-agent liveness from files: workflow journal / run status / transcript end, restart backfill
 lib/ambience.mjs            status line → city ambience (fog, runes, vault, rings, hour of the day, golems, carts)
 lib/legend.mjs              Guide data (built from the mapping tables)
@@ -380,7 +376,8 @@ rust/src/agents/            the other coding agents: Codex, Copilot, Hermes, Her
 public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, magic.js = the light of a push and the magic circle,
                             btop.js = the mainboard renderer (in the world + full view),
-                            thoughts.js = the thought-log panel, sounds.js = the alerts, ambient.js = the ambient sound,
+                            thoughts.js = the thought-log panel, sounds.js = the alerts and their menu, chimes.js = the built-in
+                            sounds, presets.js + zip.js = the user's own, ambient.js = the ambient sound,
                             machines.js = the old machines that are heard at a computer node,
                             i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks

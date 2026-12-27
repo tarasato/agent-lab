@@ -76,8 +76,14 @@ pub async fn start_with(o: lab::LabOpts, tweak: impl FnOnce(&mut lab::Lab)) -> S
 
 /// [`start_with`] on a virtual clock reading `now`.
 pub async fn start_at(o: lab::LabOpts, now: f64, tweak: impl FnOnce(&mut lab::Lab)) -> Srv {
-    let http_opts = http::HttpOpts { root: o.root.clone(), lan: o.lan, lan_output: false, port: 0 };
+    let http_opts = http_opts(&o);
     serve(o, http_opts, now, tweak).await
+}
+
+/// The HTTP side of these options. The sounds are those of the fixture, never the user's own.
+pub fn http_opts(o: &lab::LabOpts) -> http::HttpOpts {
+    let sounds = o.projects_root.join("sounds");
+    http::HttpOpts { root: o.root.clone(), sounds, lan: o.lan, lan_output: false, port: 0 }
 }
 
 /// [`start_at`] with the options of the HTTP side.

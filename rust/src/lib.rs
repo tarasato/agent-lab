@@ -18,6 +18,7 @@ pub mod meta;
 pub mod redact;
 pub mod repos;
 pub mod server;
+pub mod sound_files;
 pub mod sources;
 pub mod state;
 pub mod sysmon;

@@ -1,27 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSound, pickTake, readSettings, soundEvents, soundFor, soundQueue, takesFor, validatePack } from '../public/sounds.js';
+import { loadTake, pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
+import { chime, chimes } from '../public/chimes.js';
+import { builtIn, takesOf } from '../public/presets.js';
 import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
 
 const phrase = (...files) => ({ phrase: 'Test tone', files });
-const pack = (...groups) => ({ name: 'Test pack', sounds: { main: groups } });
 
-test('only nonempty packs of bounded, local audio filenames are accepted', () => {
-  const good = pack(phrase('tone-1.wav', 'tone_2.MP3'), phrase('tone.3.ogg'));
-  assert.deepEqual(validatePack(good), good);
-  for (const file of ['../tone.wav', 'x..y.wav', 'x/t.wav', 'x\\t.wav', 'x:t.wav', '//x/t.wav',
-    'https://x/t.wav', '%2e%2e%2ft.wav', 't.mp3#x.wav', 't?x.wav', 't.exe', '.wav', 'a'.repeat(125) + '.wav', 1]) {
-    assert.equal(validatePack(pack(phrase('tone.wav', file))), null, String(file));
-  }
-  for (const bad of [null, [], {}, { ...good, name: ' ' }, { ...good, sounds: {} },
-    { ...good, sounds: { typo: good.sounds.main } }, pack(), pack(null), pack(phrase()),
-    pack({ files: ['t.wav'] }), pack(phrase(...Array(33).fill('t.wav'))),
-    pack(...Array(65).fill(phrase('t.wav'))), pack(...Array(9).fill(phrase(...Array(32).fill('t.wav'))))]) {
-    assert.equal(validatePack(bad), null);
-  }
+test('the menu has the same texts in every language', () => {
   for (const lang of Object.values(I18N)) assert.deepEqual(Object.keys(lang.sound).sort(), Object.keys(I18N.en.sound).sort());
+});
+
+test('the built-in sounds are heard at once, never clip and have faded away at their end', () => {
+  assert.deepEqual(Object.keys(chimes), ['main', 'sub', 'failed']);
+  for (const kind of Object.keys(chimes)) {
+    const wave = chime(kind), peak = (part) => part.reduce((most, v) => Math.max(most, Math.abs(v)), 0);
+    assert.ok(wave.length > 0.5 * 32000 && wave.length < 3 * 32000, kind);
+    assert.ok(peak(wave.subarray(0, 640)) > 0.1, `${kind} starts within 20 ms`);
+    assert.ok(peak(wave) > 0.5 && peak(wave) < 0.95, `${kind}: ${peak(wave)}`);
+    assert.ok(peak(wave.subarray(-320)) < 0.01, `${kind} ends without a click`);
+    assert.deepEqual(chime(kind), wave, 'always the same');
+  }
 });
 
 test('pick a phrase first, then a take, excluding the previous file across phrases', () => {
@@ -37,25 +38,6 @@ test('pick a phrase first, then a take, excluding the previous file across phras
     previous = next;
   }
   assert.equal(pickTake([phrase('a.wav'), phrase('a.wav')], 'a.wav'), 'a.wav');
-});
-
-test('a missing kind uses the original, a bad take retries only the original once', async () => {
-  const requests = [];
-  const load = async url => {
-    requests.push(url);
-    if (url.includes('broken')) throw Error('decode');
-    return url;
-  };
-  assert.equal(await loadSound('sub', undefined, load), '/sounds/success.mp3');
-  assert.equal(await loadSound('main', 'tone.wav', load), '/sounds/local/tone.wav');
-  assert.equal(await loadSound('failed', 'broken.wav', load), '/sounds/failed.mp3');
-  await assert.rejects(loadSound('session', 'broken.ogg', load), /decode/);
-  assert.equal(await loadSound('quota', undefined, load), undefined);
-  assert.deepEqual(requests, ['/sounds/success.mp3', '/sounds/local/tone.wav', '/sounds/local/broken.wav',
-    '/sounds/failed.mp3', '/sounds/local/broken.ogg']);
-  let attempts = 0;
-  await assert.rejects(loadSound('main', 'broken.wav', async () => { attempts++; throw Error('offline'); }), /offline/);
-  assert.equal(attempts, 2);
 });
 
 test('quota crosses once per limit and reset, across sessions and reconnects', () => {
@@ -286,37 +268,39 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    pack: 'local', quota: true, session: true, spawn: true, ambient: false, notes: true, ambientVolume: 50 });
-  stored.getItem = () => JSON.stringify({ pack: 'original', quota: false, session: 'no' });
-  assert.deepEqual(readSettings(), { ...defaults, pack: 'original', quota: false });
+    preset: null, quota: true, session: true, spawn: true, ambient: false, notes: true, ambientVolume: 50 });
+  stored.getItem = () => JSON.stringify({ preset: '', quota: false, session: 'no' });
+  assert.deepEqual(readSettings(), { ...defaults, preset: '', quota: false }, 'the built-in sounds were chosen');
+  stored.getItem = () => JSON.stringify({ preset: 7 });
+  assert.deepEqual(readSettings(), defaults);
   stored.getItem = () => JSON.stringify({ ambient: true, notes: false, ambientVolume: -3 });
   assert.deepEqual(readSettings(), { ...defaults, ambient: true, notes: false, ambientVolume: 0 });
   stored.getItem = () => JSON.stringify({ ambient: 'yes', ambientVolume: '80' });
   assert.deepEqual(readSettings(), defaults);
 });
 
-test('mix plays both sets, never repeats, and says when a pack file fails', async () => {
-  const pack = validatePack({ name: 'P', sounds: {
-    main: [{ phrase: 'x', files: ['a.wav', 'b.wav'] }], quota: [{ phrase: 'q', files: ['q.wav'] }],
-  } });
-  assert.equal(takesFor('main', 'original', pack), undefined);
-  assert.equal(takesFor('main', 'local', pack).length, 1);
-  assert.equal(takesFor('main', 'mix', null), undefined);
-  assert.deepEqual(takesFor('quota', 'mix', pack), pack.sounds.quota, 'no original for this alert');
-  assert.equal(takesFor('sub', 'mix', pack), undefined, 'not in the pack: the original plays');
+test('every take of an alert is heard about as often, none twice in a row', () => {
+  const own = { id: 'p', name: 'P', sounds: { main: [phrase(builtIn), phrase('a.wav'), phrase('b.wav')] } };
   const heard = {};
   let previous, seed = 7;
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   for (let i = 0; i < 3000; i++) {
-    const take = pickTake(takesFor('main', 'mix', pack), previous, random);
+    const take = pickTake(takesOf(own, 'main'), previous, random);
     assert.notEqual(take, previous);
     heard[take] = (heard[take] ?? 0) + 1;
     previous = take;
   }
-  for (const take of ['', 'a.wav', 'b.wav']) assert.ok(heard[take] > 700, `${take || 'original'}: ${heard[take]}`);
-  assert.equal(await loadSound('main', '', async url => url), '/sounds/main-success.mp3');
+  for (const take of [builtIn, 'a.wav', 'b.wav']) assert.ok(heard[take] > 900, `${take}: ${heard[take]}`);
+});
+
+test('when a file cannot be played, the built-in sound steps in, if the alert has one', async () => {
   let fell = 0;
-  const load = async url => { if (url.includes('/local/')) throw Error('offline'); return url; };
-  assert.equal(await loadSound('main', 'a.wav', load, () => fell++), '/sounds/main-success.mp3');
+  const load = (take) => { if (take !== builtIn) throw Error('gone'); return take; };
+  assert.equal(await loadTake('main', 'a.wav', async (take) => take, () => fell++), 'a.wav');
+  assert.equal(await loadTake('main', builtIn, load, () => fell++), builtIn);
+  assert.equal(fell, 0);
+  assert.equal(await loadTake('main', 'a.wav', load, () => fell++), builtIn);
+  assert.equal(fell, 1);
+  await assert.rejects(loadTake('spawn', 'a.wav', load, () => fell++), /gone/);
   assert.equal(fell, 1);
 });

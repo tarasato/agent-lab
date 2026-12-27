@@ -402,8 +402,8 @@ process.on('exit', killAll);
 process.on('SIGINT', () => { killAll(); process.exit(130); });
 
 /** Start one server; resolves once it answers GET /api/state. */
-async function startServer(kind, { port, projects, proc, sys, epoch, extra = [] }) {
-  const common = ['--port', String(port), '--projects-root', projects, '--proc-root', proc, '--sys-root', sys, ...extra];
+async function startServer(kind, { port, projects, proc, sys, sounds, epoch, extra = [] }) {
+  const common = ['--port', String(port), '--projects-root', projects, '--proc-root', proc, '--sys-root', sys, '--sounds', sounds, ...extra];
   const env = { ...process.env, AGENT_LAB_TEST_EPOCH: String(epoch), AGENT_LAB_PORT: '' };
   const child = kind === 'rust'
     ? spawn(RUST_BIN, ['--test-clock', '--root', ROOT, ...common], { env, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -914,6 +914,8 @@ const SCENARIOS = [
         { from: 'lan', path: '/hook', ...json({ events: [ev(E, { sid: 'lan', type: 'session' })] }), headers: { 'Content-Type': 'application/json', Host: '$lan' } },
         { from: 'lan', path: '/statusline', ...json({ session_id: 'lan' }), headers: { 'Content-Type': 'application/json', Host: 'localhost' } },
         { from: 'lan', path: '/lib/world.mjs', headers: { Host: '$lan' } },
+        { from: 'lan', path: '/api/sounds', headers: { Host: '$lan' } }, // this machine by its own LAN address
+        { from: 'lan', path: '/api/sounds', headers: { Host: 'localhost' } },
       ] },
       { name: 'from loopback with a LAN Host (--lan lets it in, the thought log does not)', http: [
         thoughts(SID_A, 'main', '?limit=2', { headers: { Host: '$lan' } }),
@@ -922,6 +924,30 @@ const SCENARIOS = [
         hook([ev(E, { sid: 'loop', type: 'session' })]),
       ] },
     ],
+  },
+  {
+    id: 22, name: 'the sounds of the user: kept, listed, served, deleted, and what is refused', serverArgs: ['--lan'],
+    steps: () => {
+      const put = (at, body = 'RIFF', headers = {}) => ({ method: 'PUT', path: at, body, headers });
+      const drop = (at, headers = {}) => ({ method: 'DELETE', path: at, headers });
+      const get = (at) => ({ path: at }), list = get('/api/sounds'), set = `/sounds/${encodeURIComponent('ชุด 1')}`;
+      const preset = { name: 'One', sounds: { main: ['ding.wav', { phrase: 'ก "b"', files: ['x.ogg'] }] }, 2: 0.1, 1: 1e21 };
+      return [
+        { name: 'nothing yet, then a preset', http: [list, put(`${set}/ding.wav`), put(`${set}/a%20%25b.MP3`, 'mp3'), list, put(`${set}/preset.json`, JSON.stringify(preset)), list] },
+        { name: 'more of them, in order', http: [put('/sounds/b/preset.json', '[]'), put('/sounds/B/preset.json', '3'), put('/sounds/%EF%BD%81/preset.json', '{}'), put('/sounds/%F0%9F%8E%B5/preset.json', 'null'), list] },
+        { name: 'served', http: [`${set}/ding.wav`, `${set}/a%20%25b.MP3`, `${set}/preset.json`, `${set}/none.wav`, set, `${set}/`, '/sounds', '/sounds/', '/sounds/b/../B/preset.json', '/api/sounds?x=1'].map(get) },
+        { name: 'refused', http: [
+          ...['/sounds/b/a.exe', '/sounds/b/x.json', '/sounds/..%2Fb/a.wav', '/sounds/b/..%5Ca.wav', '/sounds/.b/a.wav', '/sounds/b%20/a.wav', '/sounds/con/a.wav', '/sounds/b/%ff.wav', '/sounds/b/%2.wav', '/sounds/b/c/a.wav', `/sounds/b/${'n'.repeat(197)}.wav`].flatMap((at) => [put(at), get(at), drop(at)]),
+          put('/sounds/b/preset.json', '{'), put('/sounds/b/preset.json', '\uFEFF{}'), put('/sounds/b/preset.json', ' '.repeat(128 * 1024) + '1'), put('/sounds/b/large.wav', Buffer.alloc(10 * 1024 * 1024 + 1)),
+          put('/sounds/b'), put('/api/sounds'), drop('/api/sounds'), { method: 'POST', path: '/sounds/b/a.wav', body: 'x' }, { method: 'HEAD', path: `${set}/ding.wav` }, { method: 'OPTIONS', path: '/sounds/b/a.wav' }, list,
+        ] },
+        { name: 'who may change them', http: [
+          put('/sounds/b/a.wav', 'x', { Origin: '$self' }), put('/sounds/b/b.wav', 'x', { Origin: 'http://evil.example' }), put('/sounds/b/b.wav', 'x', { Origin: 'null' }), drop('/sounds/b', { Origin: 'http://localhost' }),
+          { ...list, headers: { Host: '$lan' } }, put('/sounds/b/b.wav', 'x', { Host: '$lan' }), drop('/sounds/b/a.wav', { Host: '$lan' }), { ...get('/sounds/b/a.wav'), headers: { Host: '$lan' } }, get('/sounds/b/b.wav'),
+        ] },
+        { name: 'deleted', http: [drop('/sounds/b/a.wav'), drop('/sounds/b/a.wav'), drop('/sounds/b'), drop('/sounds/b'), drop(set), get(`${set}/ding.wav`), list] },
+      ];
+    },
   },
 ];
 
@@ -943,6 +969,7 @@ async function runAll(servers, scenario, ctx) {
       for (const h of step.http || []) {
         const hd = { ...host, ...(h.headers || {}) };
         if (hd.Host === '$lan') hd.Host = `${ctx.lanIp}:${srv.port}`;
+        if (hd.Origin === '$self') hd.Origin = `http://${hd.Host}`;
         const r = await request(srv.port, { ...h, addr: h.from === 'lan' ? ctx.lanIp : '127.0.0.1', headers: hd });
         results.push({ req: `${h.method || 'GET'} ${h.path}${h.from ? ` from ${h.from}` : ''}`, ...summarizeResponse(r) });
         if (h.path === '/api/state' && !r.closed && r.status === 200) { results[results.length - 1].body = '<state>'; delete results[results.length - 1].json; }
@@ -977,7 +1004,10 @@ async function runScenario(scenario, kinds) {
     const ctx = { epoch, transcript, projects, lanIp: lanIp(), proc, ...more };
     const servers = [];
     try {
-      for (const k of kinds) servers.push(await startServer(k, { port: await freePort(), projects, proc, sys, epoch, extra: scenario.serverArgs || [] }));
+      for (const [i, k] of kinds.entries()) {
+        const sounds = path.join(dir, `sounds-${i}`); // each server changes its own
+        servers.push(await startServer(k, { port: await freePort(), projects, proc, sys, sounds, epoch, extra: scenario.serverArgs || [] }));
+      }
       ctx.ports = servers.map((s) => s.port);
       const [A, B] = await runAll(servers, scenario, ctx);
       if (process.env.PARITY_DUMP) {

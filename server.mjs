@@ -17,6 +17,7 @@ import { RateCache } from './lib/tokrate.mjs';
 import { JobReader } from './lib/bgtasks.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
+import { PRESET, listPresets, maxBytes, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +35,7 @@ export function parseArgs(argv) {
     else if (a.startsWith('--demo=')) o.demo = DEMO_SCENARIOS.includes(a.slice(7)) ? a.slice(7) : 'default';
     else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
     else if (a === '--projects-root') o.projectsRoot = argv[++i];
+    else if (a === '--sounds') o.sounds = argv[++i];
     else if (a === '--quiet') o.quiet = true;
     else if (a === '--dev') o.dev = true;
     else if (a === '--help' || a === '-h') o.help = true;
@@ -41,7 +43,7 @@ export function parseArgs(argv) {
   return o;
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.json': 'application/json; charset=utf-8' };
 const SHARED = new Set(['/lib/state.mjs', '/lib/mapping.mjs', '/lib/redact.mjs', '/lib/legend.mjs', '/lib/statusline.mjs', '/lib/layout.mjs', '/lib/groups.mjs', '/lib/runs.mjs', '/lib/live.mjs', '/lib/ambience.mjs', '/lib/sysparse.mjs', '/lib/touch.mjs', '/lib/city.mjs', '/lib/world.mjs', '/lib/board.mjs', '/lib/agents.mjs']);
 const MAX_SESSIONS = 12;
 const BACKFILL_WINDOW_MS = 30 * 60 * 1000; // sessions whose main transcript changed this recently
@@ -276,13 +278,46 @@ export function createLabServer(opts) {
     return loop && (h === 'localhost' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h));
   }
   /**
-   * May this browser see what background jobs wrote last? On this machine it may: by loopback, or by the
-   * LAN address of the machine itself (a connection from the very address that it came to). The Host has
-   * to name that address, so a page from elsewhere or a tunnel does not pass. Others need --lan-output.
+   * Is this a browser on this machine? By loopback, or by the LAN address of the machine itself (a
+   * connection from the very address that it came to). The Host has to name that address, so a page from
+   * elsewhere or a tunnel does not pass.
    */
-  function seesOutput(req) {
+  function onThisMachine(req) {
     const { remoteAddress: from, localAddress: to } = req.socket || {};
-    return !!opts.lanOutput || localOnly(req) || (!!from && from === to && hostName(req) === from);
+    return localOnly(req) || (!!from && from === to && hostName(req) === from);
+  }
+  /** May this browser see what background jobs wrote last? Other devices need --lan-output. */
+  const seesOutput = (req) => !!opts.lanOutput || onThisMachine(req);
+
+  // The user's own sounds. Whoever sees the page hears them; only the page on this machine changes them.
+  const soundsDir = opts.sounds || path.join(ROOT, 'sounds');
+  function soundsRoute(req, res, pathname) {
+    const send = (code, body = '', type = MIME['.json']) => {
+      res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      res.end(body);
+    };
+    const { origin, host } = req.headers, own = onThisMachine(req) && (!origin || origin === `http://${host}`);
+    if (pathname === '/api/sounds') return req.method === 'GET' ? send(200, JSON.stringify({ edit: own, presets: listPresets(soundsDir) })) : send(405);
+    const at = soundTarget(pathname);
+    if (req.method === 'GET') {
+      if (!at || !at.file) return send(404);
+      return fs.readFile(path.join(soundsDir, at.id, at.file), (err, buf) => (err ? send(404) : send(200, buf, MIME[path.extname(at.file).toLowerCase()])));
+    }
+    if (req.method !== 'DELETE' && !(req.method === 'PUT' && (!at || at.file))) return send(405);
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (own && at && at.file && size <= maxBytes(at.file)) chunks.push(c); });
+    req.on('end', () => {
+      if (!own) return send(403);
+      if (!at) return send(400);
+      if (req.method === 'DELETE') {
+        try { removeSound(soundsDir, at); return send(204); } catch { return send(404); }
+      }
+      if (size > maxBytes(at.file)) return send(413);
+      const data = Buffer.concat(chunks);
+      if (at.file === PRESET) try { JSON.parse(data.toString()); } catch { return send(400); }
+      try { saveSound(soundsDir, at, data); return send(204); } catch { return send(500); }
+    });
   }
   function thoughtsRoute(req, res, m, url) {
     const send = (code, body) => {
@@ -352,6 +387,8 @@ export function createLabServer(opts) {
       });
       return;
     }
+
+    if (url.pathname === '/api/sounds' || url.pathname.startsWith('/sounds/')) return soundsRoute(req, res, url.pathname);
 
     if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
 
@@ -620,7 +657,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
