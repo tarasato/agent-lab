@@ -202,7 +202,7 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
   /* phones: a slim card at the bottom; the chips stay in the side panel */
   .city-card { left: 4px; right: 4px; bottom: 4px; width: auto; max-height: 55%; font-size: 11px; line-height: 1.3; padding: 4px 8px; border-radius: 8px; }
   .city-card .chips, .city-card .tools { display: none; }
-  .city-card .btns { position: absolute; top: 3px; right: 6px; margin: 0; }
+  .city-card .btns { position: absolute; top: 3px; right: 42px; margin: 0; } /* beside the ✕ */
   .city-card .row .type, .city-card .row .time { display: none; }
   .city-card .row b { padding-right: 130px; }
   .city-card .btns button { padding: 1px 8px; font-size: 11px; }
@@ -247,6 +247,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 .guide-lang { font-size: 12px; padding: 4px 10px; border-radius: 99px; border-color: rgba(255,79,216,.5); }
 @media (pointer: coarse) {
   button.x-close, .city-card .row .x-close { width: 44px; height: 44px; min-width: 44px; font-size: 18px; }
+  @media (max-width: 600px) { .city-card .btns { right: 58px; } }
   .guide-lang { min-height: 44px; }
 }
 
