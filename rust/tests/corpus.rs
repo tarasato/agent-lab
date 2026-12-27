@@ -15,7 +15,7 @@ use agent_lab::js::{self, stringify, truthy};
 use agent_lab::meta::AgentMeta;
 use agent_lab::sources::LabAgent;
 use agent_lab::sysparse::{self as sp, CpuTimes, ProcInfo, ProcRow, Shell, StickyLink};
-use agent_lab::{demo, dev, mapping, redact, state, tokrate, transcript};
+use agent_lab::{bgtasks, demo, dev, mapping, redact, state, tokrate, transcript};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -314,6 +314,12 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
         "tokenRate" => {
             let recs = a0.as_array().map(Vec::as_slice).unwrap_or_default();
             tokrate::rate_of(recs, a1["main"] == true, a1["cut"] == true).map_or(Value::Null, |r| r.value())
+        }
+        "progressOf" => bgtasks::progress_of(&s_of(a0)).map_or(Value::Null, |p| to_value(&p)),
+        "jobEvents" => {
+            let ses: state::Session = serde_json::from_value(input["ses"].clone()).expect("session");
+            let jobs: Vec<bgtasks::Found> = serde_json::from_value(input["jobs"].clone()).expect("jobs");
+            Value::Array(bgtasks::job_events(&ses, &jobs, f64_of(&input["now"])))
         }
         // server.mjs / demo.mjs
         "assetVersions" => {

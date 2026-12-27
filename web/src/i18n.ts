@@ -7,6 +7,7 @@ export const I18N = {
       running: 'running', done: 'done', working: 'working', waiting: 'waiting', failed: 'failed', stopped: 'stopped',
       coming: 'queued', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
     },
+    jobs: { title: 'Background', none: 'nothing running', watching: 'watching', said: 'last output {} ago', silent: 'no output yet', by: 'Started by', more: 'more' },
     island: {
       style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
       cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent',
@@ -78,6 +79,7 @@ export const I18N = {
         items: [
           'The thought log is local-only: it is read on demand from the transcript on this machine, served only to localhost (never over the LAN or the live stream), and secrets are masked before it is shown.',
           'No message text anywhere else: the live stream, the event log, cards and tooltips show only short summaries (tool, file name, status).',
+          'Background work: only the short description of the command (secrets masked), its times, state and progress numbers leave the server, never the command or what it prints.',
           'Repos: only the folder name, the branch and a hashed key leave the server; full paths stay in server memory.',
           'Messages between sessions carry session ids / names only, never their bodies.',
         ],
@@ -95,6 +97,7 @@ export const I18N = {
         alchemy: ['Alchemy tower', 'Run a shell command'],
         colosseum: ['Proving grounds', 'Tests / builds · green beam = pass · black smoke = fail'],
         quarter: ['Guild quarter + streets', 'One quarter per workflow run (phases such as Build / Review / Fix are its streets, with status, time and failures on each plaque. Tap one or open Runs for the timeline), one per burst of same-type sub-agents, and the Commons for the rest · each sub-agent has a house: lit = working, dark + check = done · a sub-agent thinks at home'],
+        background: ['Background work', 'Commands that run beside the turns of a session: what it is, for how long, and how far. A bar that fills = the program prints its own numbers (6/12, 45%), a bar that only moves = it prints none, so its last output counts. Nothing is estimated · ✓ done, × failed, both stay for a while · on a computer node a board of its own, in a city a plate over the house where it runs, ⚙ and a row each on the herald board, a group in the side panel · it runs on while the country sleeps'],
         portal: ['Summoning portal', 'A sub-agent starts (appears in a flash) / finishes (reports, then vanishes)'],
         beacon: ['Raised hand + yellow beacon', 'Waiting for your approval (permission)'],
         hud: ['Herald boards', 'Every country has its own herald board over its island, edged in its colour: the same fields as that session\'s Claude Code status line (folder · branch, model (effort) · fast · ⚡ULTRACODE · permission mode, ctx bar, 5h / 7d limits, cost · time · lines · tok/s of the latest reply (dim after a minute, gone after ten), repos), its agents working / idle / total and its workflow phases · the chevron folds it to the compact banner and back (remembered per country; folded by default on a phone) · zoomed far out, or where it would cover another board, an island or a fibre, a board shows as its banner · a board stands on the map: it does not follow the view · tap a board to fly to its country · drag an expanded board (mouse or finger) to another place on the map and it stays there (remembered per country); double-click / double-tap its title to put it back'],
@@ -181,6 +184,7 @@ export const I18N = {
         colosseum: ['ลานพิสูจน์', 'ทดสอบ / build · ลำแสงเขียว = ผ่าน · ควันดำ = ไม่ผ่าน'],
         country: ['ประเทศ', 'หนึ่งประเทศต่อหนึ่ง session ที่มีงานเกิดขึ้น (สูงสุด 12) ตั้งชื่อตาม session มีธงและสีของตัวเอง · เมืองที่เติบโตบนแผ่นดินของตัวเอง ไม่มีกำแพงหรือกรอบสี่เหลี่ยม (session เดิม = ชายฝั่งเดิม) เพื่อนบ้านที่ติดกันมีเส้นพรมแดนประ ที่เหลือเป็นทะเล · ประเทศที่อยู่นอกจอยังขยับต่อ แค่ถี่น้อยลง'],
         quarter: ['ย่านสมาคม + ถนน', 'หนึ่งย่านต่อหนึ่งรอบ workflow (เฟสอย่าง Build / Review / Fix เป็นถนน ป้ายแสดงสถานะ เวลา และจำนวนงานที่ล้มเหลว แตะป้ายหรือเปิดรายการรันเพื่อดูไทม์ไลน์) หนึ่งย่านต่อชุด sub-agent ประเภทเดียวกัน และย่าน Commons สำหรับที่เหลือ · sub-agent แต่ละตัวมีบ้าน: ไฟเปิด = ทำงาน ไฟดับ + เครื่องหมายถูก = เสร็จ · sub-agent คิดอยู่ที่บ้าน'],
+        background: ['งานเบื้องหลัง', 'คำสั่งที่รันคู่ไปกับเทิร์นของ session: คืองานอะไร รันมานานเท่าไร ไปถึงไหนแล้ว แถบที่เต็มขึ้นเรื่อย ๆ = โปรแกรมพิมพ์ตัวเลขออกมาเอง (6/12, 45%) แถบที่แค่วิ่ง = โปรแกรมไม่บอกตัวเลข ให้ดูว่าพิมพ์อะไรล่าสุดเมื่อไร ไม่มีการเดาตัวเลข · ✓ เสร็จ × ล้มเหลว ค้างให้ดูอีกครู่หนึ่ง · บนโหนดคอมพิวเตอร์เป็นแผงแยก ในเมืองเป็นป้ายเหนือบ้านที่งานรันอยู่ บนกระดานผู้ประกาศเป็น ⚙ และแถวละงาน ในแผงด้านข้างเป็นกลุ่มของตัวเอง · ประเทศหลับอยู่งานก็ยังรันต่อ'],
         portal: ['ประตูอัญเชิญ', 'sub-agent เริ่มงาน (ปรากฏพร้อมแสงวาบ) / จบงาน (รายงาน แล้วหายไป)'],
         beacon: ['ยกมือ + สัญญาณเหลือง', 'รอให้คุณอนุมัติ (permission)'],
         hud: ['กระดานผู้ประกาศ (ทุกประเทศ)', 'ทุกประเทศมีกระดานผู้ประกาศของตัวเองเหนือเกาะ ขอบเป็นสีของประเทศ: ข้อมูลเดียวกับ status line ของ Claude Code ของ session นั้น (โฟลเดอร์ · branch, โมเดล (effort) · fast · ⚡ULTRACODE · โหมดสิทธิ์, แถบ ctx, โควตา 5 ชม. / 7 วัน, ค่าใช้จ่าย · เวลา · บรรทัด · tok/s ของคำตอบล่าสุด (จางเมื่อเกิน 1 นาที หายเมื่อเกิน 10 นาที), repo) เอเจนต์ทำงาน / ว่าง / ทั้งหมด และเฟสของ workflow · ปุ่มลูกศรพับเป็นป้ายย่อและกางกลับ (จำแยกต่อประเทศ บนมือถือพับไว้ก่อน) · ซูมออกไกล หรือจะบังกระดานอื่น เกาะ หรือสายไฟเบอร์ จะแสดงเป็นป้ายย่อ · กระดานตั้งอยู่กับที่บนแผนที่ ไม่เลื่อนตามจอ · แตะกระดานเพื่อบินไปประเทศนั้น · ลากกระดานที่กางอยู่ (เมาส์หรือนิ้ว) ไปวางที่ไหนบนแผนที่ก็อยู่ตรงนั้น (จำแยกต่อประเทศ) · ดับเบิลคลิก / แตะสองครั้งที่หัวกระดานเพื่อวางกลับที่เดิม'],
@@ -218,6 +222,7 @@ export const I18N = {
         items: [
           'thought log อ่านได้เฉพาะเครื่องนี้: อ่านจาก transcript บนเครื่องนี้เมื่อเปิดดู ส่งให้ localhost เท่านั้น (ไม่ผ่าน LAN หรือ live stream) และปิดบังความลับก่อนแสดง',
           'ไม่มีเนื้อหาข้อความที่อื่น: live stream, event log, การ์ด และ tooltip แสดงแค่สรุปสั้น ๆ (เครื่องมือ ชื่อไฟล์ สถานะ)',
+          'งานเบื้องหลัง: ออกจากเซิร์ฟเวอร์แค่คำอธิบายสั้น ๆ ของคำสั่ง (ปิดบังความลับแล้ว) เวลา สถานะ และตัวเลขความคืบหน้า ไม่ส่งตัวคำสั่งหรือสิ่งที่คำสั่งพิมพ์ออกมา',
           'repo: ออกจากเซิร์ฟเวอร์แค่ชื่อโฟลเดอร์ branch และ key ที่ hash แล้ว path เต็มอยู่ในหน่วยความจำเซิร์ฟเวอร์เท่านั้น',
           'ข้อความระหว่าง session ส่งแค่ id / ชื่อ session ไม่ส่งเนื้อหา',
         ],

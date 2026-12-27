@@ -237,6 +237,47 @@ async fn hook_usage_reads_the_transcript_inside_the_projects_root_throttled() {
     s.h.close().await;
 }
 
+#[tokio::test]
+async fn background_jobs_of_the_head_and_of_its_sub_agents_reach_the_browser() {
+    let root = TempDir::new("jobs");
+    let (main, subs) = (root.path().join("demo/s1.jsonl"), root.path().join("demo/s1/subagents"));
+    let tasks = root.path().join("tmp/s1/tasks");
+    for d in [&subs, &tasks] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let start_job = |file: &PathBuf, id: &str| {
+        let call = json!({ "type": "tool_use", "id": "u", "name": "Bash", "input": { "command": "make", "description": format!("Build {id}") } });
+        let result = json!({ "backgroundTaskId": id, "backgroundOutputPath": tasks.join(format!("{id}.output")) });
+        std::fs::write(file, format!("{}\n{}\n",
+            json!({ "type": "assistant", "timestamp": "2026-12-19T09:59:00Z", "message": { "content": [call] } }),
+            json!({ "type": "user", "timestamp": "2026-12-19T09:59:01Z", "message": { "content": [{ "type": "tool_result", "tool_use_id": "u" }] }, "toolUseResult": result })))
+        .unwrap();
+    };
+    start_job(&main, "b1");
+    start_job(&subs.join("agent-a1.jsonl"), "b2");
+    std::fs::write(tasks.join("b2.output"), "[2/9] map\n").unwrap();
+    let s = start(opts(root.path())).await;
+    s.h.publish(vec![tool("s1", "main", T0), tool("s1", "a1", T0)]);
+    let mut c = Sse::connect(s.addr).await;
+    c.frame().await;
+    let file = main.clone();
+    s.h.with(move |l| {
+        l.transcripts.insert("s1".into(), file);
+        l.sync()
+    })
+    .await;
+    let evs = loop {
+        let evs = parse_frame(&c.frame().await).1;
+        if evs[0]["type"] == "background" {
+            break evs;
+        }
+    };
+    let got: Vec<_> =
+        evs.as_array().unwrap().iter().map(|e| [&e["aid"], &e["label"], &e["runState"], &e["bg"]["n"]]).collect();
+    assert_eq!(json!(got), json!([["main", "Build b1", "running", null], ["a1", "Build b2", "running", 2]]));
+    s.h.close().await;
+}
+
 // ------------------------------------------------------------------ learnRoot (test/sysmon.test.mjs)
 
 #[cfg(target_os = "linux")]

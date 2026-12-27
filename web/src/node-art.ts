@@ -2,14 +2,15 @@
 // lit paths and state indicators move. Lettering is drawn in display pixels.
 import type { Ctx2D } from './art.js';
 import type { City, Point, Rect } from '/lib/city.mjs';
-import type { Agent } from '/lib/types.mjs';
-import type { I18N } from './i18n.js';
+import type { Agent, BackgroundJob } from '/lib/types.mjs';
+import type { I18N, Strings } from './i18n.js';
 import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
-import { agentCount, colors, progress, elapsed, runTitle } from './runs.js';
+import { share } from '/lib/runs.mjs';
+import { agentCount, colors, jobCounts, jobNote, lasted, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, BURST, FLASHES, TRAVEL } from './node.js';
-import type { Chip, FibrePath, NodeBoard, PhaseBlock, Station } from './node.js';
+import type { Bay, Chip, FibrePath, NodeBoard, PhaseBlock, Station } from './node.js';
 
 const palettes = [
   ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
@@ -151,17 +152,28 @@ export function buildNodeStatic(city: City, board: NodeBoard) {
   bevel(g, -28, -18, 56, 36, ink);
   for (let i = 0; i < 5; i++) { fill(g, -24 + i * 10, -14, 8, 28, '#788b9d'); fill(g, -24 + i * 10, -14, 4, 28, '#bbcdda'); }
   g.restore();
-  for (const e of board.expansions) {
-    const { x, y, w, h } = e.box;
+  /** A board below the controller: its name plate, and the plug where the feed comes in. */
+  const plugged = ({ x, y, w, h }: Rect, feed: Point[]) => {
     bevel(g, x - 4, y - 3, w + 8, h + 11, ink, 13);
     bevel(g, x, y, w, h, edge, 11);
     bevel(g, x + 4, y + 4, w - 8, h - 8, '#102237', 9);
     bevel(g, x + 8, y + 7, w - 16, 39, '#203854', 6);
-    // The plug sits where the feed comes in: at the left end of the name plate, or on top of it.
-    const [from, to] = e.feed.slice(-2), above = from.x === to.x;
-    copper(g, e.feed);
+    // The plug sits at the left end of the name plate, or on top of it.
+    const [from, to] = feed.slice(-2), above = from.x === to.x;
+    copper(g, feed);
     for (let j = -2; j <= 2; j++) if (above) fill(g, to.x - 1 + 5 * j, y - 9, 3, 16, gold); else fill(g, x - 8, to.y - 1 + 5 * j, 16, 3, gold);
     for (const i of [x + 24, x + w - 24]) via(g, i, y + 26, gold);
+  };
+  if (board.bay) {
+    plugged(board.bay.box, board.bay.feed);
+    for (const { box: r } of board.bay.slots) {
+      bevel(g, r.x - 4, r.y - 3, r.w + 8, r.h + 7, '#4d6880', 5); bevel(g, r.x - 1, r.y - 1, r.w + 2, r.h + 2, ink, 4);
+      for (let j = 10; j < r.w - 12; j += 14) fill(g, r.x + j, r.y - 6, 7, 5, gold);
+    }
+  }
+  for (const e of board.expansions) {
+    const { x, y, w } = e.box;
+    plugged(e.box, e.feed);
     for (const p of e.blocks) copper(g, p.input);
     bevel(g, x + w / 2 - 17, y + 41, 34, 11, ink, 3); bevel(g, x + w / 2 - 15, y + 43, 30, 7, gold, 3);
     for (const p of e.blocks) {
@@ -200,13 +212,14 @@ function fit(g: Ctx2D, name: string, w: number, h: number, max: number) {
   fits.set(key, best);
   return best;
 }
+function text(g: Ctx2D, s: string, x: number, y: number, max: number, size: number, color: string) { label(g, { size, lines: [s] }, x, y, max, color); }
 function label(g: Ctx2D, { size, lines }: { size: number; lines: string[] }, x: number, y: number, max: number, color: string) {
   face(g, size); g.fillStyle = color;
   lines.forEach((s, i) => g.fillText(s, x, y + (i - (lines.length - 1) / 2) * size * 1.15, max));
 }
 
 /** What a step is up to, for the eye that skims: a mark and a word say the same as the colour. */
-const marks = {
+export const marks = {
   running: ['1100000', '1111000', '1111110', '1111111', '1111110', '1111000', '1100000'],
   done: ['000000011', '000000111', '110001110', '111011100', '011111000', '001110000', '000100000'],
   coming: ['1111111', '0100010', '0011100', '0001000', '0010100', '0111110', '1111111'],
@@ -214,18 +227,17 @@ const marks = {
   failed: ['1100011', '1110111', '0111110', '0011100', '0111110', '1110111', '1100011'],
   stopped: ['1111111', '1111111', '1111111', '1111111', '1111111', '1111111', '1111111'],
 };
+/** Whole runs of dots that overlap a little, so that no seams show at any zoom. */
+export function mark(g: Ctx2D, rows: string[], x: number, y: number, dot: number, color: string) {
+  g.fillStyle = color;
+  rows.forEach((row, j) => { for (const m of row.matchAll(/1+/g)) g.fillRect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
+}
 const backs = { running: '#08304a', done: '#0b2b20', coming: '#0d1a2b', waiting: '#38290a', failed: '#3a121d', stopped: '#1e1a34' };
 const busy = ['coming', 'done', 'stopped', 'failed', 'waiting', 'running'];
 const atWork = (p: PhaseBlock) => p.phase.state === 'running' || p.phase.state === 'waiting';
 
 /** Live layer for a run. Wires, sockets and solder mask stay on the cached board. */
 export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, now: number, still: boolean, asleep: boolean) {
-  const text = (s: string, x: number, y: number, max: number, size: number, color: string) => label(g, { size, lines: [s] }, x, y, max, color);
-  /** Whole runs of dots that overlap a little, so that no seams show at any zoom. */
-  const mark = (rows: string[], x: number, y: number, dot: number, color: string) => {
-    g.fillStyle = color;
-    rows.forEach((row, j) => { for (const m of row.matchAll(/1+/g)) g.fillRect(x + m.index * dot, y + j * dot, m[0].length * dot, dot * 1.12); });
-  };
   /** One card per step: a strip in the colour of its state, then its name, crew and how far it is. */
   const card = (p: PhaseBlock, i: number, active: boolean) => {
     const a = p.phase, { x, y, w, h } = p.box, cx = x + w / 2, color = colors[a.state];
@@ -244,11 +256,11 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
     const rows = marks[a.state], tone = coming ? '#b9c9e0' : '#04121f', word = String(i + 1).padStart(2, '0') + '  ' + t[a.state];
     face(g, 21);
     const left = rows[0].length * 3 + 9, wide = Math.min(w - 20 - left, g.measureText(word)?.width || 0), x0 = cx - (left + wide) / 2;
-    mark(rows, x0, y + 6, 3, tone);
-    text(word, x0 + left + wide / 2, y + 17, w - 20 - left, 21, tone);
+    mark(g, rows, x0, y + 6, 3, tone);
+    text(g, word, x0 + left + wide / 2, y + 17, w - 20 - left, 21, tone);
     label(g, fit(g, a.name || t.other, w - 16, 27, 23), cx, y + 51, w - 16, coming ? '#a9b9d2' : white);
     if (!a.count) return;
-    text(agentCount(a.count, t) + ' · ' + elapsed(a, now), cx, y + 74, w - 12, 17, '#c4d6ea');
+    text(g, agentCount(a.count, t) + ' · ' + elapsed(a, now), cx, y + 74, w - 12, 17, '#c4d6ea');
     // done and failed in full, the rest of the agents seen so far as an open track
     const bar = x + 14, len = w - 28, part = (n: number) => Math.round(len * n / Math.max(1, a.count));
     fill(g, bar, y + 88, len, 7, live ? color + '3c' : '#ffffff1c');
@@ -257,7 +269,7 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
     const counts = ([['done', a.done], ['running', a.working], ['waiting', a.waiting], ['failed', a.failed]] as const).filter(([, n]) => n);
     counts.forEach(([k, n], j) => {
       const px = cx + (j - (counts.length - 1) / 2) * 45;
-      mark(marks[k], px - 19, y + 100, 2, colors[k]); text(String(n), px + 10, y + 107.5, 24, 17, colors[k]);
+      mark(g, marks[k], px - 19, y + 100, 2, colors[k]); text(g, String(n), px + 10, y + 107.5, 24, 17, colors[k]);
     });
   };
   g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -281,7 +293,7 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
     // A call blinks all the way from the controller to the agent, and so does news of the step or the run.
     const lines: Signal[] = [{ pts: e.feed, color: colors[r.state], at: Math.max(e.beat, e.sent), w: 5 },
       ...tree.map(p => ({ pts: p.input, color: colors[p.phase.state], at: Math.max(p.beat, p.sent), w: 5 }))];
-    text([runTitle(r, t), t[r.state], elapsed(r, now), agentCount(r.count, t), progress(r, t)].join('   ·   '),
+    text(g, [runTitle(r, t), t[r.state], elapsed(r, now), agentCount(r.count, t), progress(r, t)].join('   ·   '),
       mid.x, mid.y, e.title.w - 58, 23, colors[r.state]);
     for (const [i, p] of e.blocks.entries()) {
       for (const c of p.chips) {
@@ -309,6 +321,49 @@ export function drawExpansions(g: Ctx2D, b: NodeBoard, t: typeof I18N.en.runs, n
     e.blocks.forEach((p, i) => card(p, i, active));
     g.restore();
   }
+}
+
+/** How far a job is. The bar of one that does not say only moves, and is gone with its end. */
+export function track(g: Ctx2D, job: BackgroundJob, x: number, y: number, w: number, h: number, now: number, still: boolean) {
+  const color = colors[job.state], far = share(job);
+  if (far === null && job.state !== 'running') return;
+  g.fillStyle = color + '30'; g.fillRect(x, y, w, h);
+  g.fillStyle = far === null ? color + 'a8' : color;
+  if (far !== null) { g.fillRect(x, y, w * far, h); return; }
+  const step = h * 3;
+  for (let i = still ? 0 : (now / 1200 % 1) * step - step; i < w; i += step) {
+    const from = Math.max(0, i), to = Math.min(w, i + step / 2);
+    if (to > from) g.fillRect(x + from, y, to - from, h);
+  }
+}
+/** What runs in the background, also while the agents of the node sleep. The light of a card that has news blinks with the feed. */
+export function drawBay(g: Ctx2D, bay: Bay, t: Pick<Strings, 'runs' | 'jobs'>, who: (aid: string) => string, now: number, still: boolean, hot: (id: string) => boolean) {
+  const on = bay.jobs.some(j => j.endedAt === null), tint = on ? colors.running : colors.coming, { box, title } = bay;
+  g.save(); g.textBaseline = 'middle';
+  if (on) trace(g, [bay.feed], tint);
+  g.textAlign = 'center';
+  text(g, [t.jobs.title, jobCounts(bay.jobs, t), ...(bay.more ? ['+' + bay.more + ' ' + t.jobs.more] : [])].join('   ·   '), centre(title).x, centre(title).y, title.w - 58, 23, tint);
+  for (const { job, box: r, beat } of bay.slots) {
+    if (!job) { g.setLineDash([9, 7]); g.lineWidth = 2; g.strokeStyle = colors.coming + '50'; g.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4); g.setLineDash([]); continue; }
+    const color = colors[job.state], live = job.state === 'running', wide = r.w > 500, x = r.x + 66, end = r.x + r.w - 12;
+    fill(g, r.x, r.y, r.w, r.h, backs[job.state]);
+    if (still || flicker(now - beat) !== false) fill(g, r.x, r.y, 52, r.h, color);
+    const rows = marks[job.state], dot = 4;
+    mark(g, rows, r.x + 26 - rows[0].length * dot / 2, r.y + r.h / 2 - rows.length * dot / 2, dot, '#04121f');
+    g.textAlign = 'right';
+    const time = lasted(job, now), note = [...(wide && job.aid !== 'main' ? [who(job.aid)] : []), jobNote(job, now, t)].join('  ·  ');
+    text(g, time, end, r.y + 21, 130, 24, live ? white : '#c4d6ea');
+    const left = end - (g.measureText(time)?.width || 0) - 14;
+    text(g, note, end, r.y + 49, r.w * 0.6, 19, live ? '#c4d6ea' : color);
+    const bar = end - Math.min(r.w * 0.6, g.measureText(note)?.width || 0) - 16;
+    g.textAlign = 'left';
+    label(g, fit(g, job.label || t.jobs.title, left - x, 34, 26), x, r.y + 21, left - x, white);
+    track(g, job, x, r.y + 44, bar - x, 10, now, still);
+    if (live || hot(job.id)) { g.strokeStyle = hot(job.id) ? white : color; g.lineWidth = 3; g.strokeRect(r.x, r.y, r.w, r.h); }
+  }
+  const news = Math.max(-Infinity, ...bay.slots.map(s => s.beat));
+  if (!still) blink(g, [{ pts: bay.feed, color: tint, at: news, w: 5 }], now);
+  g.restore();
 }
 
 /** Powered traces of one colour: an even light from end to end, until something is sent (see blink()).

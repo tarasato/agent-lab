@@ -13,7 +13,8 @@
 import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, progress, runPanel, runPlaque, runTitle } from './runs.js';
+import { colors, elapsed, jobBar, jobLine, jobNote, lasted, progress, runPanel, runPlaque, runTitle } from './runs.js';
+import { jobsFor, share } from '/lib/runs.mjs';
 import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS, SECOND_TAP_MS, SECOND_TAP_SLOP, slideZoom } from '/lib/touch.mjs';
@@ -29,7 +30,7 @@ import { boardToWorld } from '/lib/board.mjs';
 import type { SysHistory, BtopInfo, BoardCountry } from './btop.js';
 import type { Place, View } from './ambient.js';
 import type { BoardPlace } from '/lib/board.mjs';
-import type { Agent, Session, LabState, Link, LinkEnd, Talk, PromptSource } from '/lib/types.mjs';
+import type { Agent, BackgroundJob, Session, LabState, Link, LinkEnd, Talk, PromptSource } from '/lib/types.mjs';
 import { I18N } from './i18n.js';
 
 // ---------------------------------------------------------- types
@@ -55,7 +56,7 @@ export interface CityEnv {
   /** Opt in to mixed islands and view controls. Embedded city-only renderers need no changes. */
   islands?: boolean;
   view: HTMLCanvasElement;
-  T: Omit<Strings, 'island' | 'runs'> & { runs?: Strings['runs']; island?: Strings['island'] };
+  T: Omit<Strings, 'island' | 'runs' | 'jobs'> & Partial<Pick<Strings, 'island' | 'runs' | 'jobs'>>;
   now: () => number;
   looks: (key: string) => Looks;
   effectiveStation: (ag: Agent) => string;
@@ -138,6 +139,8 @@ interface Country {
   calls?: Map<string, number>;
   rang?: Record<string, number>;
   rangMail?: number;
+  /** the background jobs of a village that ran when it was last looked at */
+  atWork?: Set<string>;
   /** a village in the light of its hour */
   hourLayer?: { key: string; base: Layer; cv: Layer };
   /** the same, scaled down while the view rests at a zoom that shows it smaller */
@@ -177,7 +180,7 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'run' | 'island' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
+type HitKind = 'run' | 'job' | 'island' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
@@ -198,6 +201,7 @@ const MIN_W = 120;          // closest zoom (world px across the view)
 const FOLLOW_W = 300;
 const LIST_MS = 250;        // the country list (quarters, repos, sleep) is refreshed on change, else every 4 × this
 const AMB_MS = 1000;        // ambience per country
+const OVER_MS = 60 * 1000;  // a background job that ended stays on a village and on a herald board for this long
 const OFFSCREEN_STEP = 0.25; // countries off screen step their crowd at 4 Hz
 export const MSG_CROSS_MS = 4000; // a messenger's flight across the sea
 export const MSG_FADE_MS = 600;
@@ -222,7 +226,7 @@ const GLYPH_COLOR: Record<string, string> = { btop: '#7dff6a', guide: '#ff9bea',
 
 export function createWorld(env: CityEnv) {
   const { view, now } = env;
-  const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island };
+  const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island, jobs: env.T.jobs || I18N.en.jobs };
   const getState = env.getState || ((): Pick<LabState, 'sessions' | 'links'> => ({ sessions: {}, links: [] }));
   // sid may be null / undefined (nothing selected): no session then
   const getSession = (sid: string | null | undefined): Session | null => (env.getSession ? env.getSession(sid as string) : (getState().sessions || {})[sid as string]) || null;
@@ -375,10 +379,10 @@ export function createWorld(env: CityEnv) {
   }
 
   /** Countries from the state (throttled): rebuild the world when a layout / repo list changes. */
-  /** Cheap fingerprint of what the layout depends on (agents, repos, activity per session). */
+  /** Cheap fingerprint of what the layout depends on (agents, repos, background jobs, activity per session). */
   function fingerprint(st: Pick<LabState, 'sessions'>) {
     let f = '';
-    for (const s of Object.values((st && st.sessions) || {})) f += s.id + ':' + Number(s.hasActivity) + ':' + Object.keys(s.agents || {}).length + ':' + Object.keys(s.repos || {}).length + ':' + (s.lastAt || 0) + ':' + (s.ended ? 1 : 0) + '|';
+    for (const s of Object.values((st && st.sessions) || {})) f += s.id + ':' + Number(s.hasActivity) + ':' + Object.keys(s.agents || {}).length + ':' + Object.keys(s.repos || {}).length + ':' + (s.lastAt || 0) + ':' + (s.ended ? 1 : 0) + ':' + (s.background || []).map((j) => j.state[0] + (j.n ?? j.pct ?? '')) + '|';
     return f;
   }
   let nextRemoval = Infinity;
@@ -435,7 +439,7 @@ export function createWorld(env: CityEnv) {
       links = W.dcLinks(world, dcB, (index, to) => {
         const wc = world.countries[index], K = countries.get(wc.sid)!;
         if (!K.node) return;
-        const socket = N.socket(wc, to, K.node.expansions[0]?.feed.length === 2);
+        const socket = N.socket(wc, to, (K.node.expansions[0] || K.node.bay)?.feed.length === 2);
         if (socket.x !== K.node.socket.x || socket.y !== K.node.socket.y) { K.staticLayer = null; K.sleepLayer = null; }
         K.node.socket = socket;
         return N.nodeOutlet(wc, socket);
@@ -653,7 +657,27 @@ export function createWorld(env: CityEnv) {
       recycle: !!(head && head.shown === 'recycle'),
     };
     if (K.frameInfo.summon) n.guild ||= 1;
+    // what runs in the background is work of its house too, and its end rings there
+    const ran = K.atWork;
+    K.atWork = new Set();
+    for (const j of s.background || []) {
+      const at = houseOf(K, j);
+      if (j.endedAt === null) { K.atWork.add(j.id); if (at) n[at] = (n[at] || 0) + 1; } else if (at && ran?.has(j.id)) rang[at] = nowP;
+    }
   }
+
+  /** The house where a background job runs. */
+  const houseOf = (K: Country, j: BackgroundJob) => { const id = C.districtFor(j.station); return id && K.city!.byId[id] ? id : null; };
+  /** The place of a background job on its island: its card, or that house. */
+  function jobBox(K: Country, id: string): Rect | undefined {
+    if (K.node) return K.node.bay?.slots.find((p) => p.job?.id === id)?.box;
+    const j = K.city && getSession(K.sid)?.background?.find((x) => x.id === id);
+    return j ? K.city!.byId[houseOf(K, j) || ''] : undefined;
+  }
+  /** Background jobs that a village and a herald board show: what runs, and what has just ended. */
+  const jobsNow = (sid: string) => jobsFor(getSession(sid), now()).filter((j) => j.endedAt === null || now() - j.endedAt < OVER_MS);
+  const jobOf = (hit: Hit) => getSession(hit.sid)?.background?.find((j) => j.id === hit.id);
+  const jobBy = (s: Session | null, aid: string) => (aid === 'main' ? headName(s, T.island.main) : getNames(s?.id)[aid] || s?.agents[aid]?.label || T.researcher);
 
   /** A* path inside the country (its own grid, reused search buffers) with the agent's lane offset. */
   const walkTo = (K: LiveCountry, a: Actor, to: Point) => C.laneWaypoints(K.city.grid, a, C.findPath(K.city.grid, a, to), a.lane);
@@ -696,10 +720,10 @@ export function createWorld(env: CityEnv) {
   };
   const worldPos = (K: LiveCountry, p: Point) => ({ x: K.wc.x + p.x, y: K.wc.y + p.y });
   function agentPoint(key: string) {
-    const i = key.indexOf('/'), K = countries.get(key.slice(0, i));
-    const chip = K?.node?.chips.get(key.slice(i + 1)) || K?.node?.jobs.get(key.slice(i + 1));
-    if (chip && K?.wc) return W.toWorld(K.wc, N.centre(chip.box));
-    const hit = actorOf(key);
+    const i = key.indexOf('/'), K = countries.get(key.slice(0, i)), id = key.slice(i + 1), hit = actorOf(key);
+    const chip = K?.node?.chips.get(id) || K?.node?.jobs.get(id), box = chip?.box || (K && !hit && jobBox(K, id)), bay = !chip && K?.node?.bay?.box;
+    // a view that is wide enough has all the jobs of a node in the picture, not only this one
+    if (box && K?.wc) return W.toWorld(K.wc, bay && cam && cam.w > bay.w ? { x: N.centre(bay).x, y: N.centre(box).y } : N.centre(box));
     return hit ? worldPos(hit.K, hit.a) : null;
   }
   function endPoint(sid: string, aid: string): { K: LiveCountry; local: Point } | null {
@@ -944,6 +968,7 @@ export function createWorld(env: CityEnv) {
           e.blocks.forEach((p, i) => add(K as LiveCountry, 'run', e.run.id, p.box, { act: String(i) }));
           for (const p of e.blocks) for (const c of p.chips) add(K as LiveCountry, 'agent', K.sid + '/' + c.worker.id, c.box);
         }
+        for (const p of K.node.bay?.slots || []) if (p.job) add(K as LiveCountry, 'job', p.job.id, p.box);
         if (K.node.more.length) add(K as LiveCountry, 'overflow', K.sid, K.node.overflow);
         add(K as LiveCountry, 'control', 'uplink', K.node.socket, { act: 'btop' });
         add(K as LiveCountry, 'island', K.sid, city.land);
@@ -1182,7 +1207,7 @@ export function createWorld(env: CityEnv) {
   // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
   let hoverTipKey = '';
   function hoverTip(h: Hit | null, e?: PointerEvent) {
-    const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'run' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+    const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'run' || h.kind === 'job' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
     if (key === hoverTipKey) return;
     hoverTipKey = key;
     if (!key) { hideTip(); return; }
@@ -1198,6 +1223,10 @@ export function createWorld(env: CityEnv) {
       if (!run) return '';
       const p = hit.act !== undefined ? run.phases[Number(hit.act)] : null;
       return [p ? p.name || T.runs.other : runTitle(run, T.runs), elapsed(p || run, now()), progress(p || run, T.runs)].join(' · ');
+    }
+    if (hit.kind === 'job') {
+      const j = jobOf(hit), t = now();
+      return j ? `${j.label || T.jobs.title} — ${lasted(j, t)} · ${jobLine(j, t, T)} · ${T.jobs.by} ${jobBy(getSession(hit.sid), j.aid)}` : '';
     }
     if (hit.kind === 'agent' || hit.kind === 'house') {
       const sid = hit.kind === 'agent' ? sidOf(hit) : hit.sid;
@@ -1565,6 +1594,7 @@ export function createWorld(env: CityEnv) {
       if (K.node) {
         c.save(); c.translate((ox - cam!.x) * k, (oy - cam!.y) * k); c.scale(k, k);
         NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping);
+        if (K.node.bay) NA.drawBay(c, K.node.bay, T, (aid) => jobBy(s, aid), nowMs, reduced.matches, (id) => isHot('job', K.sid, id));
         NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D,
           id => [hovered, selected].some(e => e?.kind === 'agent' && e.id === K.sid + '/' + id), nowMs, K.sleeping);
         c.restore(); continue;
@@ -1682,20 +1712,51 @@ export function createWorld(env: CityEnv) {
       }
       c.textAlign = 'left'; c.fillStyle = ink; c.fillText(text, left, y + h / 2 + fs * 0.04); c.textAlign = 'center';
       if (n || hot) plaques.push({ x, y, w, h });
+      return { x: p.x, y, w: room, h };
     };
+    const jobs = jobsNow(K.sid);
     for (const b of [...city.buildings, ...city.repoBlocks]) {
       const w = workAt(K, b.id)!, repo = (b as C.RepoBlock).repo, hot = isHot(repo ? 'repo' : 'building', K.sid, b.id);
-      if (K.sleeping && !hot) continue;
+      const own = jobs.filter((j) => houseOf(K, j) === b.id), at = K.sleeping ? own.filter((j) => j.endedAt === null).length : w.n;
+      if (K.sleeping && !hot && !own.length) continue;
       const st = b.id === 'citadel' && K.frameInfo.recycle ? 'recycle' : b.stations[0];
       const text = repo ? (b as C.RepoBlock).label : (words.places as Dict)[b.id] || (words.stations as Dict)[st] || b.id;
-      const mark = NA.signs[b.stations[0] as N.Station], own = CA.PLACES[b.id];
-      board(b, b.id === 'citadel' ? -20 : 5, text, repo ? '' : (names[b.id] || [''])[0], repo ? CA.PLACES.repo.icon : (mark || own).icon, w.color,
-        w.n, reduced.matches ? null : NA.flicker(nowP - w.rang), hot);
+      const icon = repo ? CA.PLACES.repo.icon : (NA.signs[b.stations[0] as N.Station] || CA.PLACES[b.id]).icon;
+      const sign = board(b, b.id === 'citadel' ? -20 : 5, text, repo ? '' : (names[b.id] || [''])[0], icon, w.color, at, reduced.matches ? null : NA.flicker(nowP - w.rang), hot);
+      if (sign && own.length) jobPlates(c, K, own, sign, fs, D, plaques);
     }
     // the market, the temple, the garden and the power plant do no work: their names on request, or close up
     for (const a of city.amenities) {
       const hot = isHot('amenity', K.sid, a.id);
       if (hot || (close && !K.sleeping)) board(a, a.id === 'power' ? -4 : 5, (names[AMENITY_LEGEND[a.id] || a.id] || [a.id])[0], '', null, '#ffc247', 0, null, hot);
+    }
+  }
+
+  /**
+   * Over the sign of a house: what runs there in the background and how far it is, up to two at once. From
+   * afar the time over a bar, then the name over a bar with the time, close up all that a node says too.
+   */
+  function jobPlates(c: CanvasRenderingContext2D, K: LiveCountry, jobs: BackgroundJob[], sign: Rect, fs: number, D: number, plaques: Rect[]) {
+    const t = now(), named = sign.w > 7 * fs, close = sign.w > 15 * fs, still = reduced.matches, pad = fs * 0.45, bar = Math.max(2, Math.round(fs * 0.28));
+    const w = Math.round(Math.max(sign.w, 6 * fs)), h = Math.round(fs * (named ? 2.3 : 1.7)), step = h + 2 * D, x = Math.round(sign.x - w / 2), left = x + pad, right = x + w - pad;
+    const n = Math.min(2, jobs.length), top = sign.y - n * step;
+    const hidden = banners.some((b) => b.x < x + w && x < b.x + b.w && b.y < sign.y && top < b.y + b.h); // by a herald board: then under the sign
+    for (const [i, j] of jobs.slice(0, n).entries()) {
+      const box = { x, y: hidden ? sign.y + sign.h + 2 * D + i * step : sign.y - (i + 1) * step, w, h }, color = colors[j.state];
+      const time = lasted(j, t), y = box.y + fs * 0.72, low = box.y + h - fs * 0.68;
+      plaques.push(box); runHits.push({ ...box, kind: 'job', sid: K.sid, id: j.id });
+      rr(c, box.x, box.y, w, h, fs * 0.25, 'rgba(8,11,24,0.88)', isHot('job', K.sid, j.id) ? '#ffffff' : color, Math.max(1, D));
+      c.font = font(fs * 0.88, 700); c.fillStyle = '#ffffff';
+      if (!named) { c.fillText(time, x + w / 2, y); NA.track(c, j, left, box.y + h - bar * 2, right - left, bar, t, still); continue; }
+      c.textAlign = 'right';
+      if (close) c.fillText(time, right, y);
+      const room = right - left - (close ? widthOf(c, time) + pad : 0);
+      c.textAlign = 'left'; c.fillStyle = color; c.fillText(clip(c, j.label || T.jobs.title, room), left, y);
+      c.font = font(fs * 0.8, 600); c.textAlign = 'right'; c.fillStyle = '#c4d6ea';
+      const note = close ? jobNote(j, t, T) : time;
+      c.fillText(note, right, low);
+      NA.track(c, j, left, Math.round(low - bar / 2), right - left - widthOf(c, note) - pad, bar, t, still);
+      c.textAlign = 'center';
     }
   }
 
@@ -1823,6 +1884,8 @@ export function createWorld(env: CityEnv) {
     const kind = foreignAgent(getSession(K.sid));
     const out: Seg[] = [...(kind ? [[kind.name, kind.color], sep] as Seg[] : []), [`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
     if (st.waiting) out.push([' ', dim], [`✋${st.waiting}`, '#ffc247']);
+    const jobs = getSession(K.sid)?.background?.filter((j) => j.endedAt === null).length;
+    if (jobs) out.push([' ', dim], [`⚙${jobs}`, colors.running]);
     if (st.ultra) out.push(sep, ['⚡ULTRA', '#ff4fd8']);
     if (st.perm) out.push(sep, [permLabel(st.perm), permColor(st.perm)]);
     if (st.ctx != null) out.push(sep, [`${T.city.status.ctx} ${st.ctxEst ? '≈' : ''}${st.ctx}%`, pc]);
@@ -2000,9 +2063,8 @@ export function createWorld(env: CityEnv) {
       c.globalAlpha = K.sleeping ? 0.6 : 1;
       if (lines) {
         drawRows(c, lines, fx0, box.y + rowH, lf, lh);
-        const rows = heraldRuns(K.sid);
-        rows.forEach((r, i) => runHits.push({ kind: 'run', ui: true, id: r.id, sid: K.sid, x: box.x, w, h: lh,
-          y: box.y + rowH + (lines.length - rows.length + i) * lh }));
+        const rows = [...heraldJobs(K.sid).map((j) => ({ kind: 'job' as const, id: j.id })), ...heraldRuns(K.sid).map((r) => ({ kind: 'run' as const, id: r.id }))];
+        rows.forEach((r, i) => runHits.push({ ...r, ui: true, sid: K.sid, x: box.x, w, h: lh, y: box.y + rowH + (lines.length - rows.length + i) * lh }));
       }
       else {
         // the status row, clipped to the banner
@@ -2108,12 +2170,20 @@ export function createWorld(env: CityEnv) {
    * working / idle / total and its workflow phases.
    */
   function heraldRuns(sid: string): Run[] { return countries.get(sid)?.wc?.runs?.visible.slice(-4) || []; }
+  const heraldJobs = (sid: string) => jobsNow(sid).slice(0, 3);
   function boardLines(s: Session, nowMs: number): Seg[][] {
     const { lines: sl } = statusLines(s, s.agents.main, nowMs);
     const n = agentCounts(s, nowMs);
     const G = '#7dff9a', Dm = '#3f8f57';
     const agentRow: Seg[] = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
     const lines: Seg[][] = [...(sl as Seg[][]), agentRow];
+    const jobs = heraldJobs(s.id), more = jobsNow(s.id).length - jobs.length;
+    jobs.forEach((j, i) => {
+      const far = share(j), cells = far === null ? '' : '▓'.repeat(Math.round(far * 8)).padEnd(8, '░'), time = lasted(j, nowMs), note = jobNote(j, nowMs, T), room = 42 - time.length - cells.length - note.length;
+      const name = j.label || T.jobs.title;
+      lines.push([['⚙ ' + (name.length > room ? name.slice(0, room - 1).trimEnd() + '…' : name) + ' ', colors[j.state]], [time + ' ', '#e8ecff'],
+        ...(cells ? [[cells, colors[j.state]], [' ', Dm]] as Seg[] : []), [note, j.state === 'failed' ? colors.failed : Dm], ...(more && i === jobs.length - 1 ? [[` +${more}`, '#e8ecff']] as Seg[] : [])]);
+    });
     for (const r of heraldRuns(s.id)) {
       lines.push([[runTitle(r, T.runs) + ' ', colors[r.state]], [elapsed(r, nowMs) + ' · ' + progress(r, T.runs), r.failed ? colors.failed : '#e8ecff']]);
     }
@@ -2311,6 +2381,14 @@ export function createWorld(env: CityEnv) {
         <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : (T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
         <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
+    } else if (selected.kind === 'job') {
+      const j = jobOf(selected);
+      if (!j) { selected = null; card.hidden = true; return; }
+      time = lasted(j, now());
+      html = `<div class="row"><b>${esc(j.label || T.jobs.title)}</b><span class="time"></span>${closeX()}</div>
+        <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)} · ${esc(T.jobs.title)}</div>
+        <div class="sub st">${esc(jobLine(j, now(), T))}</div>${jobBar(j, now())}
+        <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${new Date(j.at).toTimeString().slice(0, 5)}</div>`;
     } else if (selected.kind === 'overflow' && K.node) {
       const board = K.node;
       html = `<div class="row"><b>${esc(T.island.more)} (${board.more.length})</b>${closeX()}</div>` +
@@ -2436,6 +2514,14 @@ export function createWorld(env: CityEnv) {
       selected = { kind: 'agent', id: key }; mode = 'follow'; followKey = key;
       if (cam && cam.w > FOLLOW_W) cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W, 0.5, 0.5, aspect()));
       renderCard();
+    },
+    /** Select a background job from the side panel, and stay with its place while it has one. */
+    focusJob(id: string, sid = hudSid()) {
+      const K = countries.get(sid as string); if (!K) return;
+      flyTo(sid as string);
+      const box = jobBox(K, id), w = box && K.node ? Math.max(box.w + 60, Math.min(1100, (view.width / dpr()) * 1.6)) : FOLLOW_W;
+      if (box) { mode = 'follow'; followKey = `${sid}/${id}`; if (cam && cam.w > w) cam = clamp(C.camZoomAt(cam, cam.w / w, 0.5, 0.5, aspect())); }
+      selected = { kind: 'job', id, sid: sid as string }; renderCard();
     },
     /** Camera kept across a dev live reload (lib/live.mjs encodeUiState). */
     get view() { return cam ? { x: cam.x, y: cam.y, w: cam.w, mode: mode === 'manual' ? 'manual' : 'auto' } : null; },

@@ -210,6 +210,10 @@ test('demo world: 3 countries, one asleep, messages across the sea', () => {
   assert.equal(cs.length, 3);
   assert.deepEqual(cs.map((c) => c.name).sort(), ['Aurora', 'Brimstone', 'Cinder']);
   assert.deepEqual(cs.filter((c) => c.sleeping).map((c) => c.sid), [WORLD_SIDS.c]);
+  const jobs = (sid) => st.sessions[sid].background.map((j) => [j.label, j.kind, j.state, j.n ?? j.pct]);
+  assert.deepEqual(jobs(WORLD_SIDS.a), [['App dev server', 'shell', 'running', undefined], ['End to end tests', 'shell', 'done', 23], ['Production build', 'shell', 'failed', 62]]);
+  assert.deepEqual(jobs(WORLD_SIDS.b), [['Watch the deploy', 'watch', 'running', undefined], ['Contract tests', 'shell', 'done', 80]]);
+  assert.deepEqual(jobs(WORLD_SIDS.c), [['Docs preview server', 'shell', 'running', undefined]], 'a job runs on while its country sleeps');
   const cross = st.links.filter((l) => l.from.sid !== l.to.sid);
   assert.ok(cross.length >= 3);
   assert.ok(cross.some((l) => l.to.sid === WORLD_SIDS.c), 'a message reaches the sleeping country');

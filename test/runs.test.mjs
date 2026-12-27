@@ -4,7 +4,7 @@ import { register } from 'node:module';
 import { applyEvent, createState, snapshot } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
 import { countries } from '../lib/world.mjs';
-import { runsFor, splitRuns, timeline, RUN_KEEP_MS } from '../lib/runs.mjs';
+import { jobsFor, runsFor, share, splitRuns, timeline, RUN_KEEP_MS } from '../lib/runs.mjs';
 import { swarmScript } from '../lib/demo.mjs';
 import { I18N } from '../public/i18n.js';
 
@@ -12,7 +12,7 @@ const lib = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export function resolve(s, c, next) { return next(s.startsWith('/lib/') ? ${JSON.stringify(lib)} + s.slice(5) : s, c); }`));
 const { populate, newBoard } = await import('../public/node.js');
 const { drawExpansions } = await import('../public/node-art.js');
-const { agentCount, detailHTML, progress, runPlaque } = await import('../public/runs.js');
+const { agentCount, detailHTML, jobBar, jobCounts, jobLine, jobNote, lasted, progress, runPlaque } = await import('../public/runs.js');
 
 function fixture() {
   const state = createState();
@@ -207,4 +207,26 @@ test('independent expansion boards and 64 chips per run fit the parcel, includin
       boxes.push(r);
     }
   }
+});
+
+test('background jobs: what runs comes first, with its own numbers or its last output, never an estimate', () => {
+  const now = 10_000_000, t = I18N.en, job = (id, more) => ({ id, aid: 'main', kind: 'shell', label: id, station: 'flask', at: now - 65_000, endedAt: null, state: 'running', ...more });
+  const over = (id, state, ago, more) => job(id, { state, endedAt: now - ago, ...more });
+  const s = { background: [over('old', 'done', RUN_KEEP_MS), over('a', 'done', 9000), job('late', { at: now - 5 }), over('b', 'failed', 100), job('early')] };
+  assert.deepEqual(jobsFor(s, now).map(j => j.id), ['early', 'late', 'b', 'a']);
+  assert.deepEqual([jobsFor(null, now), jobsFor({}, now)], [[], []]);
+  const all = {
+    count: job('j', { n: 6, of: 24, said: now }), percent: job('j', { pct: 45.5 }), quiet: job('j', { said: now - 12_400 }), older: job('j', { said: now - 3 * 60_000 }),
+    oldest: job('j', { said: now - 7_300_000 }), mute: job('j'), watch: job('j', { kind: 'watch', said: now }), done: over('j', 'done', 1, { n: 6, of: 24 }), failed: over('j', 'failed', 1, { pct: 62 }), stopped: over('j', 'stopped', 1),
+  };
+  const each = f => Object.fromEntries(Object.entries(all).map(([k, j]) => [k, f(j)]));
+  assert.deepEqual(each(share), { count: 0.25, percent: 0.455, quiet: null, older: null, oldest: null, mute: null, watch: null, done: 1, failed: 0.62, stopped: null });
+  assert.deepEqual(each(j => jobNote(j, now, t)), { count: '6/24', percent: '45%', quiet: 'last output 12s ago', older: 'last output 3m ago', oldest: 'last output 2h ago',
+    mute: 'no output yet', watch: 'last output 0s ago', done: 'done', failed: 'failed · 62%', stopped: 'stopped' });
+  assert.deepEqual([all.count, all.watch, all.failed].map(j => jobLine(j, now, t)), ['running · 6/24', 'watching · last output 0s ago', 'failed · 62%']);
+  assert.deepEqual([lasted(all.count, now), lasted(job('j', { at: now - 4_512_000 }), now), lasted(over('j', 'done', 5000), now + 60_000)], ['1:05', '1:15:12', '1:00']);
+  assert.deepEqual([s.background, [all.done], []].map(jobs => jobCounts(jobs, t)), ['2 running · 2 done · 1 failed', 'nothing running · 1 done', 'nothing running']);
+  assert.match(jobBar(all.count, now), /width:25\.0%/);
+  assert.match(jobBar(all.quiet, now), /class="open"/);
+  assert.equal(jobBar(all.stopped, now), '', 'nothing moves when it is over');
 });

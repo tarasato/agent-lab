@@ -1,5 +1,5 @@
 // A snapshot projection, independent of wall clock, DOM, feed length and event delivery order.
-import type { Agent, LabEvent, Session } from './types.mjs';
+import type { Agent, BackgroundJob, LabEvent, Session } from './types.mjs';
 import { short, NAME_MAX } from './redact.mjs';
 
 export const RUN_KEEP_MS = 600_000;
@@ -120,3 +120,13 @@ export function timeline(run: Run, now: number) {
     return { a, ms, left, width: Math.min(1 - left, ms / span) };
   }));
 }
+
+/** The background jobs worth a look: what runs, the oldest first, then what ended lately, the newest first. */
+export function jobsFor(s: Pick<Session, 'background'> | null | undefined, now: number): BackgroundJob[] {
+  return (s?.background || []).filter(j => j.endedAt === null || now - j.endedAt < RUN_KEEP_MS)
+    .sort((a, b) => Number(a.endedAt !== null) - Number(b.endedAt !== null)
+      || (a.endedAt === null ? a.at - b.at : b.endedAt! - a.endedAt) || (a.id < b.id ? -1 : 1));
+}
+
+/** How far a job is, 0 to 1: at its end, or where its own numbers say. Null: it does not say. */
+export const share = (j: BackgroundJob) => j.state === 'done' ? 1 : j.of ? j.n! / j.of : j.pct === undefined ? null : j.pct / 100;

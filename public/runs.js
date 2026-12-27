@@ -1,11 +1,12 @@
-import { timeline } from '/lib/runs.mjs';
+import { share, timeline } from '/lib/runs.mjs';
 export const colors = { done: '#74ef9e', running: '#53edff', working: '#53edff', waiting: '#ffca65', failed: '#ff6579', stopped: '#b9b4d8', coming: '#99a9c9' };
 const esc = (s) => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 export function elapsed(r, now) {
     if (r.start === null)
         return '—';
-    const sec = Math.max(0, Math.floor(((r.end ?? now) - r.start) / 1000));
-    return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    const sec = Math.max(0, Math.floor(((r.end ?? now) - r.start) / 1000)), min = Math.floor(sec / 60);
+    const two = (n) => String(n).padStart(2, '0');
+    return (min < 60 ? min : Math.floor(min / 60) + ':' + two(min % 60)) + ':' + two(sec % 60);
 }
 export const agentCount = (n, t) => n + ' ' + (n === 1 ? t.agent : t.agents);
 export function runPlaque(run, label, now, t) {
@@ -24,6 +25,34 @@ export function progress(r, t) {
     return parts.concat(failures(r, t)).join(' · ');
 }
 export const runTitle = (r, t) => r.name || r.id || t.workflow;
+/** A job in the background: how long it runs or ran. */
+export const lasted = (j, now) => elapsed({ start: j.at, end: j.endedAt }, now);
+/** What is known about how far it is: its own numbers, else when it last wrote something, else how it ended. */
+export function jobNote(j, now, t) {
+    const count = j.of ? j.n + '/' + j.of : j.pct === undefined ? '' : Math.floor(j.pct) + '%';
+    if (j.state !== 'running')
+        return t.runs[j.state] + (count && j.state !== 'done' ? ' · ' + count : '');
+    if (count || !j.said)
+        return count || t.jobs.silent;
+    const sec = Math.max(0, Math.floor((now - j.said) / 1000));
+    return t.jobs.said.replace('{}', sec < 60 ? sec + 's' : sec < 3600 ? Math.floor(sec / 60) + 'm' : Math.floor(sec / 3600) + 'h');
+}
+/** Its state and that. */
+export const jobLine = (j, now, t) => (j.state === 'running' ? (j.kind === 'watch' ? t.jobs.watching : t.runs.running) + ' · ' : '') + jobNote(j, now, t);
+/** The bar of a job in HTML (track() on the map). The page draws it anew all the time: its clock says where the stripes are. */
+export function jobBar(j, now) {
+    const far = share(j);
+    if (far === null && j.state !== 'running')
+        return '';
+    return `<div class="job-bar" style="--signal:${colors[j.state]}"><i ${far === null ? `class="open" style="animation-delay:-${Math.round(now % 1200)}ms"` : `style="width:${(far * 100).toFixed(1)}%"`}></i></div>`;
+}
+export function jobCounts(jobs, t) {
+    const parts = ['running', 'done', 'failed', 'stopped'].flatMap(state => {
+        const n = jobs.filter(j => j.state === state).length;
+        return n ? n + ' ' + t.runs[state] : [];
+    });
+    return (jobs.some(j => j.state === 'running') ? parts : [t.jobs.none, ...parts]).join(' · ');
+}
 /** Each row is both a timeline bar and a keyboard-accessible agent button. */
 export function detailHTML(run, now, t) {
     const groups = timeline(run, now);

@@ -2,7 +2,7 @@
 //!
 //! Every event source builds a raw `serde_json::Value` and goes through [`sanitize`].
 
-use crate::event::{LabEvent, Lines, RepoRef, Tokens, EVENT_TYPES};
+use crate::event::{JobNews, LabEvent, Lines, Progress, RepoRef, Tokens, EVENT_TYPES};
 use crate::js::{is_finite, js_regex, js_round, js_string, num, truthy, utf16_prefix, JsNum};
 use crate::redact::{short, short_value, NAME_MAX};
 use indexmap::IndexMap;
@@ -903,6 +903,20 @@ fn model_ok(m: &str) -> bool {
         && m.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-' | b'[' | b']' | b' '))
 }
 
+/// `jobNews(b)`: the id of a background job and its numbers, else None.
+fn job_news(b: Option<&Value>) -> Option<JobNews> {
+    let id = get(b?, "id")?.as_str().filter(|k| safe_key(k))?;
+    let f = |k: &str| get(b?, k).filter(|v| is_finite(v)).and_then(num);
+    let mut p = Progress { said: f("said").filter(|s| *s > 0.0).map(|s| JsNum(js_round(s))), ..Default::default() };
+    if let (Some(n), Some(of)) = (f("n"), f("of")) {
+        if n.fract() == 0.0 && of.fract() == 0.0 && n >= 0.0 && n <= of && of > 0.0 && of <= 1e9 {
+            (p.n, p.of) = (Some(JsNum(n)), Some(JsNum(of)));
+        }
+    }
+    p.pct = f("pct").filter(|x| (0.0..=100.0).contains(x)).map(|x| JsNum(js_round(x * 10.0) / 10.0));
+    Some(JobNews { id: id.into(), progress: p })
+}
+
 /// `sanitizeEvent(ev)`: validate + re-redact; None for anything that is not a known event.
 /// `now` is the fallback for a missing / non-finite `ts`.
 pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
@@ -933,7 +947,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
     out.agent_type = sh("agentType", 30);
     out.phase = sh("phase", 24);
     out.batch = sh("batch", 24);
-    if kind == "workflow" {
+    if kind == "workflow" || kind == "background" {
         out.run_state = f("runState")
             .and_then(Value::as_str)
             .filter(|x| ["running", "done", "failed", "stopped"].contains(x))
@@ -1005,6 +1019,11 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
             out.label = None;
             out.talk_to = None;
             out.talk_kind = None;
+        }
+        "background" => {
+            // { id, how far it is }: never its command or what it prints
+            out.bg = Some(job_news(f("bg"))?);
+            out.run_state.as_ref()?;
         }
         _ => {}
     }

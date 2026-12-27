@@ -191,34 +191,35 @@ test('city, node and mixed fibres clear the PCB, other ports, islands and one an
   assert.equal(seen.size, 4);
 });
 
-test('all four fibre lanes reach the controller and clear labels, stations, packages and workflow boards at 0..64', () => {
-  for (const workflows of [false, true]) {
+test('all four fibre lanes reach the controller and clear labels, stations, packages and the boards below at 0..64', () => {
+  for (const workflows of [false, true]) for (const background of [false, true]) {
     const state = createState(), b = N.newBoard();
     event(state, 'main', 'prompt');
+    if (background) for (let i = 0; i < 3; i++) event(state, 'main', 'background', { station: 'flask', runState: 'running', bg: { id: 'j' + i } });
     if (workflows) for (let i = 0; i < 8; i++) {
       event(state, 'w' + i, 'agent_start', { batch: i ? 'wide' : 'first', phase: 'phase' + i });
     }
     for (let n = 0; n <= 64; n++) {
       if (n) event(state, 'a' + n, 'agent_start', { ts: ts + n });
       N.populate(b, state.sessions.s, ts + 100);
-      assert.equal(b.expansions.length, workflows ? 2 : 0);
-      const labels = [];
+      assert.deepEqual([b.expansions.length, b.bay?.slots.length], [workflows ? 2 : 0, background ? 3 : undefined]);
+      const labels = [], lower = [...b.expansions, ...(b.bay ? [b.bay] : [])];
       art.nodeLabels({ measureText, fillText(s, x, y, w) {
         const h = parseFloat(this.font.split(' ')[1]);
         labels.push({ x: x - w / 2, y: y - h / 2, w, h });
       } }, b, I18N.en.island, 'Main agent', 0.35, 1, () => false, ts, false);
       assert.equal(labels.length, N.blocks.length + n + 1);
       const obstacles = [...N.blocks, ...labels, ...[...b.chips.values()].filter(c => c.slot >= 0).map(c => c.box)];
-      for (const e of b.expansions) for (const bus of [e.feed, ...e.blocks.map(p => p.input)]) {
+      for (const e of lower) for (const bus of [e.feed, ...(e.blocks || []).map(p => p.input)]) {
         for (let i = 1; i < bus.length; i++) {
-          assert.ok(!obstacles.some(r => crosses(bus[i - 1], bus[i], r, 4)), 'workflow bus ' + n);
+          assert.ok(!obstacles.some(r => crosses(bus[i - 1], bus[i], r, 4)), 'feed or bus ' + n);
         }
       }
-      obstacles.push(...b.expansions.map(e => e.box));
+      obstacles.push(...lower.map(e => e.box));
       const wc = { x: 0, y: 0, w: b.width, h: b.height };
       for (const to of [{ x: -200, y: 100 }, { x: b.width + 200, y: 100 }, { x: 400, y: -200 }, { x: 400, y: b.height + 200 }]) {
-        const feed = b.expansions[0]?.feed, straight = feed?.length === 2;
-        assert.equal(straight, workflows && !n);
+        const feed = lower[0]?.feed, straight = feed?.length === 2;
+        assert.equal(straight, !!lower.length && !n);
         const socket = N.socket(wc, to, straight), lane = N.fibreLane(socket), from = N.centre(socket);
         const chip = lane.at(-1);
         assert.deepEqual(lane[0], from);
@@ -434,6 +435,92 @@ test('a board tells once when a line starts to blink, and whether it is for a fa
   assert.equal(at(12000, 'a', 'tool_start', call), 'failed', 'bad news goes first');
   at(20000, 'main', 'workflow', { batch: 'w', phase: 'Read', runState: 'running' }); at(20000, 'w1', 'agent_start', { batch: 'w', phase: 'Read' });
   assert.equal(at(25000, 'w1', 'tool_start', call), 'call', 'an agent of a run');
+});
+
+test('the board for background jobs stands below all runs, each job on a card of its own', () => {
+  const inside = (r, o) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
+  for (const chips of [0, 5]) for (const runs of [0, 2]) for (let n = 1; n <= 9; n++) {
+    const state = createState(), b = N.newBoard();
+    event(state, 'main', 'prompt');
+    for (let i = 0; i < chips; i++) event(state, 'a' + i, 'agent_start');
+    for (let i = 0; i < runs; i++) event(state, 'w' + i, 'agent_start', { batch: 'w' + i, phase: 'Read' });
+    N.populate(b, state.sessions.s, ts + 100);
+    const before = b.signature;
+    assert.equal(b.bay, null);
+    for (let i = 0; i < n; i++) event(state, 'main', 'background', { ts: ts + i, station: 'flask', runState: 'running', bg: { id: 'j' + i } });
+    N.populate(b, state.sessions.s, ts + 100);
+    const { bay } = b, cards = bay.slots.map(p => p.box), above = b.expansions.at(-1)?.box;
+    assert.notEqual(b.signature, before, 'the island is built anew');
+    assert.deepEqual([bay.slots.map(p => p.job.id), bay.more], [Array.from({ length: Math.min(n, 8) }, (_, i) => 'j' + i), Math.max(0, n - 8)]);
+    assert.ok(bay.box.y > (above ? above.y + above.h : N.main.y + N.main.h) && bay.box.y + bay.box.h < b.height && bay.box.x + bay.box.w < b.width);
+    assert.ok([...b.chips.values()].every(c => !overlap(c.box, bay.box)));
+    assert.equal(bay.feed.length === 2, !chips && !runs, 'straight down when nothing is in between');
+    const plug = bay.feed.at(-1);
+    assert.ok(crosses(plug, plug, bay.box) && !cards.some(r => crosses(plug, plug, r)));
+    for (const [i, r] of cards.entries()) {
+      assert.ok(inside(r, bay.box) && r.y >= bay.title.y + bay.title.h && cards.slice(0, i).every(o => !overlap(o, r)));
+      assert.equal(r.w, n === 1 ? 848 : 416);
+    }
+  }
+});
+
+test('a background job keeps its place; what is over makes room, first what ended first; the board stays', () => {
+  const state = createState(), b = N.newBoard();
+  const at = (sec, id, runState = 'running') => { if (id) event(state, 'main', 'background', { ts: ts + sec * 1000, station: 'flask', runState, bg: { id } }); N.populate(b, state.sessions.s, ts + sec * 1000); return b.bay.slots.map(p => p.job?.id || '').join(' ') + (b.bay.more ? ' +' + b.bay.more : ''); };
+  event(state, 'main', 'prompt');
+  assert.equal(at(1, 'a'), 'a');
+  assert.equal(at(2, 'b'), 'a b');
+  assert.equal(at(10, 'a', 'done'), 'a b', 'still there, and still on the left');
+  assert.equal(at(30, 'c'), 'a b c', 'what has just ended stays when there is room');
+  assert.equal(at(80, 'd'), 'd b c', 'over for more than a minute: that place is free');
+  assert.equal(at(81, 'b', 'failed'), 'd b c');
+  assert.equal(at(82, 'e'), 'd b c e');
+  assert.equal(at(83, 'f'), 'd f c e', 'a full board: at once');
+  for (const id of 'ghij') at(84, id);
+  assert.equal(at(85, 'k'), 'd f c e g h i j +1', 'more than four only when all of them run');
+  assert.equal(at(86, 'c', 'done'), 'd f k e g h i j', 'the next one takes its place');
+  for (const id of 'dfkeghij') at(90, id, 'stopped');
+  const { signature, height } = b;
+  assert.ok(b.next <= ts + 90_000 + 600_000, 'the board asks to be looked at again when it is time');
+  assert.equal(at(90 + 601), '');
+  assert.ok(b.bay && b.height < height && b.signature !== signature, 'an empty place is left, so that the next command moves no island');
+  assert.equal(at(700, 'l'), 'l');
+  // a page that opens now shows what ran lately, not only the last twenty seconds
+  const page = N.newBoard();
+  for (const [i, id] of ['m', 'n', 'o', 'p', 'q'].entries()) { at(710 + i, id); at(720 + i, id, 'done'); }
+  N.populate(page, state.sessions.s, ts + 900_000);
+  assert.deepEqual(page.bay.slots.map(p => p.job.id), ['l', 'q', 'p', 'o']);
+});
+
+test('the feed of the background board blinks when a job starts or ends, not for old news; only an open bar moves', () => {
+  const state = createState(), b = N.newBoard();
+  const job = (sec, id, runState, more = {}) => event(state, 'main', 'background', { ts: ts + sec * 1000, station: 'flask', runState, label: 'Job ' + id, bg: { id, ...more } });
+  const look = (ms, still = false) => { N.populate(b, state.sessions.s, ts + ms); const sent = b.sent; return [sent, blinking(g => art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, still, () => false), { feed: b.bay.feed })[0]]; };
+  const paint = ms => { const calls = [], g = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); return k === 'measureText' ? { width: String(a[0]).length * 10 } : g; } }); art.drawBay(g, b.bay, I18N.en, () => 'Helper', ts + ms, false, () => false); return calls; };
+  const words = ms => paint(ms).filter(([k]) => k === 'fillText').map(([, s]) => s);
+  event(state, 'main', 'prompt');
+  job(0, 'a', 'running');
+  assert.deepEqual(look(10), [null, ''], 'a page that just opened');
+  job(30, 'b', 'running', { n: 3, of: 12 });
+  assert.deepEqual(look(30_010), ['call', 'feed']);
+  assert.deepEqual(look(30_210), [null, ''], 'dark in between');
+  assert.deepEqual(look(33_000), [null, '']);
+  job(33, 'b', 'running', { n: 4, of: 12 });
+  assert.deepEqual(look(33_010), [null, ''], 'getting further is no news');
+  assert.ok(['Background   ·   2 running', 'Job a', 'Job b', '0:33', '0:03', 'no output yet', '4/12'].every(s => words(33_010).includes(s)), words(33_010).join(' | '));
+  assert.notDeepEqual(paint(33_010), paint(33_410), 'the bar of a job that does not say how far it is');
+  job(40, 'a', 'done');
+  assert.deepEqual(look(40_010), ['call', 'feed']);
+  assert.deepEqual(paint(42_100), paint(42_500), 'a bar with numbers stands still');
+  job(50, 'b', 'failed', { n: 9, of: 12 });
+  assert.deepEqual(look(50_010), ['failed', 'feed']);
+  assert.deepEqual(look(50_020, true), [null, ''], 'reduced motion');
+  assert.ok(['Background   ·   nothing running · 1 done · 1 failed', 'failed · 9/12'].every(s => words(52_000).includes(s)));
+  job(55, 'old', 'running');
+  assert.deepEqual(look(120_000), [null, ''], 'the lab learned late of a job that started a minute ago');
+  event(state, 'x', 'background', { ts: ts + 121_000, station: 'flask', runState: 'running', bg: { id: 'c' } });
+  const alone = N.newBoard(); state.sessions.s.background = state.sessions.s.background.filter(j => j.id === 'c'); N.populate(alone, state.sessions.s, ts + 122_000); b.bay = alone.bay;
+  assert.ok(words(122_000).includes('Helper  ·  no output yet'), 'a card alone has room for the one who started it');
 });
 
 test('what runs at a node: the stations with an open call, each for a moment at least', () => {

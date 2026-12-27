@@ -11,7 +11,7 @@
 export type EventType =
   | 'session' | 'prompt' | 'tool_start' | 'tool_end' | 'wait' | 'agent_start' | 'agent_stop'
   | 'stop' | 'compact' | 'session_end' | 'usage' | 'think' | 'statusline' | 'repo' | 'country' | 'xmsg'
-  | 'session_gone' | 'workflow';
+  | 'session_gone' | 'workflow' | 'background';
 export type TalkKind = 'task' | 'report' | 'chat';
 export type LinkKind = 'send' | 'handback' | 'xsession';
 export type PromptSource = 'telegram' | 'terminal' | 'channel' | 'task' | 'watch';
@@ -50,6 +50,21 @@ export interface StatusLine {
 }
 export interface RateLimit { pct: number; resets?: number }
 
+export type RunState = 'running' | 'done' | 'failed' | 'stopped';
+
+/** How a background job goes on (lib/bgtasks.mjs). The numbers are what the program itself printed last. */
+export interface JobNews {
+  /** its task id */
+  id: string;
+  /** `n` of `of` */
+  n?: number;
+  of?: number;
+  /** or a percentage */
+  pct?: number;
+  /** when it last wrote something, ms */
+  said?: number;
+}
+
 /** One event after sanitizeEvent (hook / transcript / demo → reducer → SSE `ev`). */
 export interface LabEvent {
   ts: number;
@@ -68,7 +83,7 @@ export interface LabEvent {
   agentType?: string;
   phase?: string;
   batch?: string;
-  runState?: 'running' | 'done' | 'failed' | 'stopped';
+  runState?: RunState;
   cwd?: string;
   ok?: boolean;
   /** Replay, idle notification or inferred timeout. */
@@ -97,6 +112,8 @@ export interface LabEvent {
   toSid?: string;
   toAid?: string;
   kind?: LinkKind;
+  /** type 'background' */
+  bg?: JobNews;
 }
 
 // ------------------------------------------------------------------ the lab model (state.mts)
@@ -150,6 +167,20 @@ export interface RepoRow extends Repo { key: string; home: boolean }
 
 export interface Talk { from: string; to: string; kind: TalkKind; at: number }
 
+/** A command that runs beside the turns of a session: its description (or the first words), never the command. */
+export interface BackgroundJob extends JobNews {
+  /** who started it */
+  aid: string;
+  /** watch = a Monitor: it reports what it sees until its time is up */
+  kind: 'shell' | 'watch';
+  label: string;
+  station: string;
+  /** started */
+  at: number;
+  endedAt: number | null;
+  state: RunState;
+}
+
 export interface Session {
   id: string;
   label: string;
@@ -160,6 +191,8 @@ export interface Session {
   agents: Record<string, Agent>;
   workflow?: Pick<LabEvent, 'ts' | 'batch' | 'label' | 'phase' | 'runState'>[];
   retired?: Pick<Agent, 'id' | 'batch' | 'phase' | 'label' | 'startedAt' | 'endedAt' | 'outcome' | 'parentId'>[];
+  /** absent until the session has had one */
+  background?: BackgroundJob[];
   pendingLabels: string[];
   spawns: Record<string, { label: string; type: string; parent?: string }>;
   talk: Talk | null;

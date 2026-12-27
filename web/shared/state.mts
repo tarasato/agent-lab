@@ -2,7 +2,7 @@
 // Pure ES module, no Node or DOM imports.
 
 import { isWorkflow } from './runs.mjs';
-import type { Agent, FeedEntry, LabEvent, LabState, Link, LinkEnd, LinkKind, RepoRow, Session, Snapshot } from './types.mjs';
+import type { Agent, BackgroundJob, FeedEntry, JobNews, LabEvent, LabState, Link, LinkEnd, LinkKind, RepoRow, Session, Snapshot } from './types.mjs';
 
 export const FEED_MAX = 300;
 export const AGENTS_MAX = 120;
@@ -10,7 +10,8 @@ export const REPOS_MAX = 8; // repos remembered per session
 export const LINKS_MAX = 40;     // messages between agents / sessions remembered for the messenger
 export const LINK_KEEP_MS = 2 * 60 * 1000;
 export const LINK_KINDS: LinkKind[] = ['send', 'handback', 'xsession'];
-const DONE_KEEP_MS = 10 * 60 * 1000;
+export const DONE_KEEP_MS = 10 * 60 * 1000;
+export const JOBS_MAX = 64; // background jobs remembered per session
 
 export function createState(): LabState {
   return { sessions: {}, feed: [], seq: 0, links: [] };
@@ -104,6 +105,46 @@ function prune(s: Session, ts: number): void {
   while (left.length > AGENTS_MAX) retire(s, left.shift()!);
 }
 
+/** Which background jobs are kept when there are too many: those that run, then those that ended last. */
+export function jobRank(a: BackgroundJob, b: BackgroundJob): number {
+  return Number(a.endedAt !== null) - Number(b.endedAt !== null) || (b.endedAt ?? b.at) - (a.endedAt ?? a.at) || b.at - a.at || (a.id < b.id ? -1 : 1);
+}
+
+/**
+ * A background job started, got further or ended (its end also goes into the event log). It belongs to
+ * a session that is known and wakes nobody up. What is over stays over, and an end alone tells nothing.
+ */
+function background(state: LabState, ev: LabEvent, ts: number): void {
+  const s = state.sessions[ev.sid], { bg, runState } = ev;
+  if (!s || !bg || !runState) return;
+  const rows = (s.background || []).filter((j) => j.endedAt === null || ts - j.endedAt <= DONE_KEEP_MS);
+  const i = rows.findIndex((j) => j.id === bg.id), was = rows[i], over = runState !== 'running';
+  if (was ? was.endedAt !== null : over) return;
+  const { n, of, pct } = over && was && bg.n === undefined && bg.pct === undefined ? was : bg as JobNews; // it ended there
+  const said = bg.said ?? was?.said;
+  const job: BackgroundJob = {
+    id: bg.id, aid: was ? was.aid : ev.aid || 'main', kind: was ? was.kind : ev.tool === 'Monitor' ? 'watch' : 'shell',
+    label: was ? was.label : ev.label || '', station: was ? was.station : ev.station || 'flask',
+    at: was ? was.at : ts, endedAt: over ? Math.max(ts, was!.at) : null, state: runState,
+    ...(n !== undefined && { n, of }), ...(pct !== undefined && { pct }), ...(said !== undefined && { said }),
+  };
+  if (was) rows[i] = job; else rows.push(job);
+  if (rows.length > JOBS_MAX) rows.splice(rows.indexOf([...rows].sort(jobRank)[JOBS_MAX]), 1);
+  s.background = rows;
+  if (!over) return;
+  const entry: FeedEntry = {
+    n: ++state.seq, ts, sid: s.id, aid: job.aid, label: s.agents[job.aid]?.label || '', type: ev.type, station: job.station,
+    summary: job.label, tool: ev.tool || '', ...(runState !== 'stopped' && { ok: runState === 'done' }),
+  };
+  feed(state, entry);
+}
+
+function feed(state: LabState, entry: FeedEntry): void {
+  state.feed.push(entry);
+  if (state.feed.length > FEED_MAX) state.feed.splice(0, state.feed.length - FEED_MAX);
+  state.lastFeed = entry;
+}
+
 /** Keep at most REPOS_MAX repos per session: the oldest `at` goes first (never the home repo). */
 function pruneRepos(s: Session): void {
   const keys = Object.keys(s.repos);
@@ -163,6 +204,11 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
     const cs = state.sessions[ev.sid];
     if (cs && ev.key) cs.country = { name: ev.name || '', key: ev.key };
     state.lastFeed = null;
+    return state;
+  }
+  if (ev.type === 'background') {
+    state.lastFeed = null;
+    background(state, ev, ts);
     return state;
   }
   // Forget expired sessions and empty launches, including a lone SessionEnd.
@@ -338,6 +384,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       s.ended = true;
       a.status = 'idle'; setActivity(a, 'coffee', '', '', ts);
       for (const o of Object.values(s.agents)) if (o.id !== 'main' && o.status !== 'done') { o.status = 'done'; o.endedAt = ts; if (isWorkflow(o)) o.outcome = 'stopped'; }
+      for (const j of s.background || []) if (j.endedAt === null) { j.endedAt = ts; j.state = 'stopped'; } // they end with their session
       break;
     default:
       return state;
@@ -348,11 +395,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       n: ++state.seq, ts, sid: s.id, aid, label: a.kind === 'head' ? '' : a.label,
       type: ev.type, station: ev.station || a.station, summary: ev.summary || '', tool: ev.tool || '', ok: ev.ok,
     };
-    if (!(ev.type === 'tool_end' && ev.ok !== false)) { // keep feed readable: only failed ends
-      state.feed.push(entry);
-      if (state.feed.length > FEED_MAX) state.feed.splice(0, state.feed.length - FEED_MAX);
-      state.lastFeed = entry;
-    }
+    if (!(ev.type === 'tool_end' && ev.ok !== false)) feed(state, entry); // keep feed readable: only failed ends
   }
   return state;
 }

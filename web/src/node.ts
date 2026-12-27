@@ -1,8 +1,8 @@
 // Physical sockets are permanent addresses. Fill holes before extending a rack and never
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
-import { isWorkflow, runsFor, splitRuns } from '/lib/runs.mjs';
+import { isWorkflow, jobsFor, runsFor, splitRuns, RUN_KEEP_MS } from '/lib/runs.mjs';
 import type { Run, Phase, Worker } from '/lib/runs.mjs';
-import type { Agent, Session } from '/lib/types.mjs';
+import type { Agent, BackgroundJob, Session } from '/lib/types.mjs';
 import type { City, Point, Rect } from '/lib/city.mjs';
 import { hash } from '/lib/world.mjs';
 import type { DcLink } from '/lib/world.mjs';
@@ -101,6 +101,10 @@ export interface JobChip { worker: Worker; box: Rect; path: Point[]; beat: numbe
 export interface PhaseBlock { phase: Phase; box: Rect; chips: JobChip[]; input: Point[]; next: Point[] | null; beat: number; sent: number }
 /** `feed`: from the controller to the name plate. */
 export interface Expansion { run: Run; box: Rect; title: Rect; feed: Point[]; blocks: PhaseBlock[]; beat: number; sent: number }
+/** A place for a background job. `beat`: when that job started or ended. */
+export interface Slot { job: BackgroundJob | null; box: Rect; beat: number }
+/** The board for background jobs. `more`: how many run without a place. */
+export interface Bay { jobs: BackgroundJob[]; slots: Slot[]; more: number; box: Rect; title: Rect; feed: Point[] }
 
 const STEP_H = 118, BEND = 12;
 // An agent of a run gets a chip with room for its whole name (NAME_MAX letters at most), well below its step.
@@ -118,6 +122,13 @@ function bent(pts: Point[], cut: number) {
     return [to(a), to(z)];
   });
 }
+/** From the controller to a board at `y`: straight down when nothing is in between, else down the left side. */
+function feedTo(y: number, clear: boolean): Point[] {
+  const start = { x: 500, y: main.y + main.h };
+  return clear ? [start, { x: 500, y: y + 7 }]
+    : [start, { x: 500, y: 328 }, { x: 412, y: workflowY }, { x: 76, y: workflowY }, { x: 52, y: workflowY + 24 },
+      { x: 52, y: y + 14 }, { x: 64, y: y + 26 }, { x: 74, y: y + 26 }];
+}
 /** One board per run, laid out as a tree: the name plate, a stem down its middle, a branch per step and
  * the agents of each step below it. `clear`: no sub-agent chips between the controller and the boards, so
  * the first one plugs in straight from above. The others get their feed down the left side. */
@@ -130,10 +141,6 @@ export function expansions(runs: Run[], top: number, clear = false) {
     const w = wide.reduce((a, b) => a + b) + 32, mid = 64 + w / 2;
     width = Math.max(width, w + 96);
     const y = top + 16, bus = y + 84, head = bus + 42, foot = head + STEP_H, split = foot + DROP / 2;
-    const start = { x: 500, y: main.y + main.h };
-    const feed = clear && !list.length ? [start, { x: 500, y: y + 7 }]
-      : [start, { x: 500, y: 328 }, { x: 412, y: workflowY }, { x: 76, y: workflowY }, { x: 52, y: workflowY + 24 },
-        { x: 52, y: y + 14 }, { x: 64, y: y + 26 }, { x: 74, y: y + 26 }];
     const at = wide.map((p, i) => 80 + p / 2 + wide.slice(0, i).reduce((a, b) => a + b, 0));
     /** Up to the bus, along it and down to a step. */
     const over = (from: number, to: number, y0: number) => {
@@ -161,15 +168,42 @@ export function expansions(runs: Run[], top: number, clear = false) {
         next: i + 1 < run.phases.length ? over(cx, at[i + 1], head) : null, beat: -Infinity, sent: -Infinity };
     });
     const bottom = Math.max(foot, ...blocks.map(b => b.chips.length ? b.chips.at(-1)!.box.y + JOB_H : 0)) + 28;
-    list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 }, feed, blocks, beat: -Infinity, sent: -Infinity });
+    list.push({ run, box: { x: 64, y, w, h: bottom - y }, title: { x: 76, y: y + 5, w: w - 24, h: 42 },
+      feed: feedTo(y, clear && !list.length), blocks, beat: -Infinity, sent: -Infinity });
     top = bottom;
   }
-  // Leave room for the bottom connector and its diagonal turn below the last board.
-  return { list, width, height: top + (runs.length ? 86 : 0) };
+  return { list, width, bottom: top };
+}
+
+/** Places of the bay: this many for what ran lately, up to twice as many when all of them run. */
+const SEATS = 4, SPENT = 60_000, FRESH = 20_000;
+/** A job keeps its place when it is over, until a new one needs it. That one takes a free place, or that of
+ * the job that ended first: at once when all places are taken, else after a minute. `opened`: nobody saw
+ * yet what ended before. */
+function seat(old: (BackgroundJob | null)[], jobs: BackgroundJob[], now: number, opened: boolean) {
+  const seats = old.map(was => jobs.find(j => j.id === was?.id) || null);
+  let more = 0;
+  for (const job of jobs) {
+    if (seats.includes(job) || (job.endedAt !== null && !opened && now - job.endedAt > FRESH)) continue;
+    const spent = seats.filter(j => j?.endedAt != null && j.endedAt < (job.endedAt ?? Infinity)).sort((p, q) => p!.endedAt! - q!.endedAt!)[0];
+    if (seats.includes(null)) seats[seats.indexOf(null)] = job;
+    else if (spent && (seats.length >= SEATS || now - spent.endedAt! > SPENT)) seats[seats.indexOf(spent)] = job;
+    else if (seats.length < (job.endedAt === null ? 2 * SEATS : SEATS)) seats.push(job);
+    else if (job.endedAt === null) more++;
+  }
+  while (seats.length > 1 && !seats.at(-1)) seats.pop();
+  return { jobs, seats: seats.length ? seats : [null], more };
+}
+/** The last board of a node: one card alone has all of its width, more of them stand in two columns. */
+function bay({ jobs, seats, more }: ReturnType<typeof seat>, top: number, clear: boolean): Bay {
+  const y = top + 16, cols = Math.min(2, seats.length), w = (848 - 16 * (cols - 1)) / cols, h = 66, row = h + 14;
+  return { jobs, more, title: { x: 76, y: y + 5, w: 848, h: 42 }, feed: feedTo(y, clear),
+    box: { x: 64, y, w: 872, h: 60 + Math.ceil(seats.length / cols) * row + 4 },
+    slots: seats.map((job, i) => ({ job, box: { x: 76 + (i % cols) * (w + 16), y: y + 60 + Math.floor(i / cols) * row, w, h }, beat: -Infinity })) };
 }
 
 export interface NodeBoard {
-  expansions: Expansion[]; jobs: Map<string, JobChip>; width: number; baseHeight: number;
+  expansions: Expansion[]; bay: Bay | null; jobs: Map<string, JobChip>; width: number; baseHeight: number;
   socket: Rect; chips: Map<string, Chip>; more: Agent[]; overflow: Rect; height: number; signature: string;
   names: Record<string, string>; next: number;
   /** what each agent, step and run was doing, and since when (page clock) */
@@ -178,7 +212,7 @@ export interface NodeBoard {
   sent: 'call' | 'failed' | null;
 }
 export function newBoard(): NodeBoard {
-  return { expansions: [], jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map(), sent: null };
+  return { expansions: [], bay: null, jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map(), sent: null };
 }
 
 /** Its last call failed a moment ago: its trace is red. */
@@ -195,13 +229,14 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
   const marks: NodeBoard['marks'] = new Map();
   // Something new on a board that is already up is news. A page that just opened has missed nothing.
   b.sent = null;
-  const beat = (key: string, mark: string, a?: Agent, shown = true) => {
+  const beat = (key: string, mark: string, failure = false, shown = true) => {
     const old = b.marks.get(key), same = old?.mark === mark;
     const at = same ? old!.at : old || b.signature ? now : -Infinity;
     marks.set(key, { mark, at });
-    if (!same && at === now && shown && b.sent !== 'failed') b.sent = a && failed(a, now) ? 'failed' : 'call';
+    if (!same && at === now && shown && b.sent !== 'failed') b.sent = failure ? 'failed' : 'call';
     return at;
   };
+  const bad = (a?: Agent) => !!a && failed(a, now);
   const relay = (key: string, calls: number[]) => {
     const call = Math.max(-Infinity, ...calls), old = b.marks.get(key)?.at ?? -Infinity, at = call >= old + REST ? call : old;
     marks.set(key, { mark: '', at });
@@ -236,7 +271,7 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
     const parent = a.parentId || (spawn && spawn.parent) || prev?.parent || 'main';
     const born = prev && !prev.end ? prev.born : b.signature || now - a.startedAt < 20000 ? now : -Infinity;
     const lane = activeStation(a, a.station) || prev?.lane || null;
-    next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent, beat: beat(a.id, doing(a), a, !!prev && !!lane), lane });
+    next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent, beat: beat(a.id, doing(a), bad(a), !!prev && !!lane), lane });
   }
   b.chips = next;
   const subs = [...next.values()].filter(c => c.slot >= 0);
@@ -249,9 +284,22 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
     const wide = count <= 6 && col > 0 && col < 8 && !subs.some(o => o !== c && Math.abs(slots[o.slot] - i) === 1);
     c.box = box(116 + col * 96, firstRow + r * 76, wide ? 164 : dense ? 70 : 82, count <= 6 ? 50 : dense ? 38 : 44);
   }
-  b.baseHeight = row < 0 ? (runs.length ? firstRow : 452) : firstRow + row * 76 + 92;
+  // A node that had a job in the background keeps the board for it: islands do not move for every command.
+  const jobs = s.background?.length ? seat(b.bay?.slots.map(p => p.job) || [], jobsFor(s, now), now, !b.signature) : null;
+  b.baseHeight = row < 0 ? (runs.length || jobs ? firstRow : 452) : firstRow + row * 76 + 92;
   const rack = expansions(runs, b.baseHeight, !count);
-  b.expansions = rack.list; b.height = rack.height; b.width = rack.width;
+  b.expansions = rack.list; b.width = rack.width;
+  b.bay = jobs && bay(jobs, rack.bottom, !count && !runs.length);
+  // Leave room for the bottom connector and its diagonal turn below the last board.
+  const last = b.bay?.box || rack.list.at(-1)?.box;
+  b.height = last ? last.y + last.h + 86 : b.baseHeight;
+  for (const p of b.bay?.slots || []) {
+    if (!p.job) continue;
+    const { id, state, at, endedAt } = p.job;
+    // A job from before the page or the server knew this session is no news.
+    if (now - (endedAt ?? at) < FRESH) p.beat = beat('job/' + id, state, state === 'failed');
+    if (endedAt !== null) b.next = Math.min(b.next, endedAt + RUN_KEEP_MS);
+  }
   b.jobs.clear();
   for (const e of rack.list) {
     e.beat = beat('run/' + e.run.id, [e.run.state, ...e.run.phases.map(p => p.state)].join('/'));
@@ -260,7 +308,7 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
       p.beat = beat(['step', e.run.id, p.phase.name].join('/'), [state, n, done, failed, waiting].join('/'));
       for (const c of p.chips) {
         const a = s.agents[c.worker.id];
-        c.beat = beat(c.worker.id, a ? doing(a) : c.worker.state, a);
+        c.beat = beat(c.worker.id, a ? doing(a) : c.worker.state, bad(a));
         b.jobs.set(c.worker.id, c);
       }
       p.sent = relay(['calls', e.run.id, p.phase.name].join('/'), p.chips.map(c => c.beat));
@@ -269,7 +317,7 @@ export function populate(b: NodeBoard, s: Session, now: number, runs = splitRuns
   }
   b.marks = marks;
   b.signature = b.height + '/' + subs.map(c => [c.slot, c.box.w, c.box.h].join('.')).sort().join(',') + (b.more.length ? '+' : '')
-    + JSON.stringify(rack.list.map(e => e.blocks.map(p => p.chips.length)));
+    + JSON.stringify([b.bay?.slots.length, ...rack.list.map(e => e.blocks.map(p => p.chips.length))]);
 }
 
 /** A land parcel for the existing packer, coast, camera and minimap. No walk grid or streets. */

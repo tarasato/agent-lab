@@ -292,6 +292,83 @@ test('village: every house has a sign in the words of a computer node; it is lit
   assert.notEqual(on.rocket.ink, lit);
 });
 
+const job = (id, more = {}) => ({ id, aid: 'main', kind: 'shell', label: 'Job ' + id, station: 'flask', at: 1_000_000 - 65_000, endedAt: null, state: 'running', ...more });
+/** What the page writes on the map at this moment. */
+const written = (h) => { texts.length = 0; h.tick(); return texts.map((t) => t.s); };
+
+test('village: a job in the background stands over the house where it runs, that is lit, and stays for a minute after its end', () => {
+  const h = harness(), run = I18N.en.island.stations.flask, test = I18N.en.island.stations.centrifuge;
+  h.session = mkSession('s1', [agent('a', 0, { station: 'console', label: 'Chef' })]);
+  h.tick(50, 40);
+  h.city.onKey({ key: '0' });
+  h.tick(16, 40);
+  const ink = (word) => { written(h); return texts.find((t) => t.s === word || t.s.startsWith(word + ' ×'))?.ink; };
+  const plain = ink(run), count = () => written(h).filter((s) => s.startsWith('Job ')).length;
+  assert.equal(count(), 0);
+  h.session.background = [job('b1', { aid: 'a', n: 6, of: 24 }), job('b2', { said: h.clock - 5000 }), job('t', { station: 'centrifuge' })];
+  h.session.lastAt = h.clock; h.tick(16, 2);
+  assert.notEqual(ink(run), plain, 'lit, although no agent stands there');
+  assert.equal(ink(run), ink(test));
+  assert.ok(written(h).includes(run + ' ×2'), 'two of them run here');
+  const K = h.city.debug.countries.get('s1'), at = (id) => h.city.debug.toScreen('s1/' + id);
+  /** Close up at a house. */
+  const near = (id) => { h.city.focusJob(id); h.tick(16, 60); return written(h); };
+  const seen = near('b1');
+  for (const s of ['Job b1', '6/24', 'Job b2']) assert.ok(seen.includes(s), s + ' in ' + seen.join(' | '));
+  assert.ok(seen.some((s) => /^last output \d+s ago$/.test(s)));
+  assert.ok(!seen.some((s) => /%|~|left/.test(s)), 'no estimate for the one that does not say');
+  assert.match(h.card.innerHTML, /Job b1/);
+  assert.match(h.card.innerHTML, /running · 6\/24/);
+  assert.match(h.card.innerHTML, /Started by Chef/);
+  // its end rings at the house and is told for a minute
+  const { rang } = K, before = rang?.alchemy ?? -Infinity;
+  Object.assign(h.session.background[0], { state: 'failed', endedAt: h.clock }); h.session.lastAt = h.clock; h.tick(16, 2);
+  assert.ok((K.rang.alchemy ?? -Infinity) > before, 'the sign blinks');
+  assert.ok(written(h).includes('failed · 6/24'));
+  h.advance(61_000); h.session.lastAt = h.clock; h.tick(16, 2);
+  assert.ok(!written(h).includes('Job b1') && written(h).includes('Job b2'));
+  assert.ok(at('b1'), 'the panel still finds its house');
+});
+
+test('village: a sleeping town shows the houses where something still runs, and only those', () => {
+  const h = harness(), { flask, microscope } = I18N.en.island.stations;
+  h.session = mkSession('s1', [agent('a', 0, { status: 'done', endedAt: 1 })], { ended: true, background: [job('b1')] });
+  h.session.agents.main.status = 'idle';
+  h.tick(50, 40); h.city.onKey({ key: '0' }); h.tick(16, 40);
+  const K = h.city.debug.countries.get('s1');
+  assert.ok(K.sleeping);
+  const now = written(h);
+  assert.ok(now.some((s) => s.startsWith(flask)) && !now.some((s) => s.startsWith(microscope)), now.join(' | '));
+  h.session.background[0].endedAt = h.clock - 61_000; h.tick(16, 2);
+  assert.ok(!written(h).some((s) => s.startsWith(flask)));
+});
+
+test('background jobs: a row each on the herald board and a card each on a node; a tap tells more', () => {
+  for (const islands of [false, true]) {
+    const h = harness({ islands, w: 1500, h: 940 }), sid = 'world-brimstone', tapped = (r) => { h.tap(r.x + r.w / 2, r.y + r.h / 2); return h.card.innerHTML; };
+    h.session = mkSession(sid, [agent('a', 0)], { background: [job('b1', { n: 6, of: 24 }), job('b2', { label: 'A name that is much too long for one row of the board' }), job('b3', { state: 'done', endedAt: 1_000_000 - 5000 }), job('b4', { state: 'done', endedAt: 1_000_000 - 9000 }), job('b5', { state: 'done', endedAt: 1_000_000 - 70_000 })] });
+    h.tick(80, 20); h.city.onKey({ key: '0' }); h.tick(16, 40);
+    const now = written(h), rows = now.filter((s) => s.startsWith('⚙ '));
+    assert.deepEqual([rows.length, rows[0], rows[2]], [3, '⚙ Job b1 ', '⚙ Job b3 ']);
+    assert.match(rows[1], /^⚙ A name .*… $/);
+    assert.ok(now.includes(' +1'), 'one more: the one that ended over a minute ago is no longer told');
+    const at = (word) => texts.find((t) => t.s === word), hit = (t) => ({ x: t.x + 4, y: t.y - 1, w: 2, h: 2 });
+    assert.match(tapped(hit(at('⚙ Job b1 '))), /Job b1[\s\S]*running · 6\/24[\s\S]*Started by/);
+    if (!islands) continue;
+    const K = h.city.debug.countries.get(sid), { slots } = K.node.bay;
+    assert.deepEqual(slots.map((p) => p.job.id), ['b1', 'b2', 'b3', 'b4']);
+    const onScreen = (r) => { const cam = h.city.debug.cam, k = h.view.width / cam.w; return { x: (K.wc.x + r.x - cam.x) * k, y: (K.wc.y + r.y - cam.y) * k, w: r.w * k, h: r.h * k }; };
+    assert.match(tapped(onScreen(slots[2].box)), /Job b3[\s\S]*done/);
+    assert.equal(h.city.debug.selected.kind, 'job');
+    h.city.focusJob('b2'); h.tick(16, 60);
+    const box = onScreen(slots[1].box);
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= h.view.width && box.y + box.h <= h.view.height, 'its card is in view');
+    assert.match(h.card.innerHTML, /much too long/);
+    h.session.background = []; h.interval();
+    assert.ok(h.card.hidden, 'a job that nobody remembers has no card');
+  }
+});
+
 test('village: the river is drawn without kinks and still runs under every bridge', () => {
   const bend = (pts) => Math.max(...pts.slice(1, -1).map((p, i) => { const a = pts[i], b = pts[i + 2]; return Math.abs(Math.atan2(Math.sin(Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x)), Math.cos(Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x)))); }));
   for (let i = 0; i < 40; i++) {

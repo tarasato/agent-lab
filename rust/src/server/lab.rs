@@ -3,6 +3,7 @@
 //! subscription that follows it happen in one actor step (no gap between snapshot and live frames).
 
 use super::sse::{ClientId, Clients, SseBody};
+use crate::bgtasks::{JobReader, Work};
 use crate::clock::SharedClock;
 use crate::event::LabEvent;
 use crate::event::{frame, Assets, Handoff, Hello};
@@ -184,6 +185,7 @@ pub struct Lab {
     pub synced: IndexSet<String>,
     pub journals: JournalCache,
     pub rates: crate::tokrate::RateCache,
+    pub jobs: JobReader,
     pub modes: Vec<String>,
     /// 12 hex chars, random per process
     pub boot: String,
@@ -352,6 +354,7 @@ impl Lab {
             synced: IndexSet::new(),
             journals: JournalCache::new(),
             rates: Default::default(),
+            jobs: Default::default(),
             modes,
             boot: boot_id(),
             assets,
@@ -957,21 +960,23 @@ impl Lab {
             .filter_map(|sid| self.transcripts.get(sid).map(|f| (sid.to_string(), f.clone())))
             .collect();
         let mut extra = self.scanner.scan(&list);
-        extra.extend(self.rate_events(now));
+        extra.extend(self.work_events(now));
         if !extra.is_empty() {
             self.publish(extra);
         }
         n
     }
 
-    /// sync(): token rates of the session heads and of the sub-agents at work (files that grew).
-    fn rate_events(&mut self, now: f64) -> Vec<Value> {
-        let mut out = Vec::new();
+    /// sync(): token rates of the session heads and of the sub-agents at work (files that grew), and
+    /// what they run in the background.
+    fn work_events(&mut self, now: f64) -> Vec<Value> {
+        let (mut out, mut work) = (Vec::new(), Vec::new());
         for ses in self.state.sessions.values() {
             let Some(main) = self.country_file(&ses.id) else { continue };
             let dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
             let opts =
                 crate::thoughts::TranscriptOpts { root: self.opts.projects_root.clone(), main: Some(main.clone()) };
+            let mut files = Vec::new();
             for a in ses.agents.values().filter(|a| a.status != "done") {
                 let is_main = a.id == "main";
                 let file = if is_main {
@@ -979,13 +984,20 @@ impl Lab {
                 } else {
                     crate::thoughts::agent_transcript(&dir, &ses.id, &a.id, &opts)
                 };
-                if let Some(r) = file.and_then(|f| self.rates.fresh(&f, is_main)) {
+                let Some(file) = file else { continue };
+                if let Some(r) = self.rates.fresh(&file, is_main) {
                     out.push(
                         json!({ "ts": now.min(r.at), "sid": ses.id, "aid": a.id, "type": "usage", "rate": r.value() }),
                     );
                 }
+                files.push((a.id.clone(), file));
             }
+            let linux = self.sampler.as_ref().is_some_and(|s| s.linux);
+            let gone = linux
+                && self.sid_root.get(&ses.id).is_some_and(|pid| !self.opts.proc_root.join(pid.to_string()).exists());
+            work.push(Work { ses, files, gone });
         }
+        out.extend(self.jobs.update(&work, now));
         out
     }
 

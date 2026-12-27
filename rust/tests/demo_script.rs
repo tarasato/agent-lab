@@ -134,9 +134,10 @@ fn world_script_three_countries_messages_and_a_sleeper() {
     let countries: Vec<(&str, &str)> =
         s.iter().filter(|e| e.kind == "country").map(|e| (e.sid.as_str(), e.extra["name"].as_str().unwrap())).collect();
     assert_eq!(countries.len(), 3);
-    // the sleeper: every row old, and only the sleeper is old
+    // old: every row of the sleeper, and the start of what runs all the time
     for e in &s {
-        assert_eq!(e.extra.get("old").is_some(), e.sid == WORLD_SIDS.c, "{e:?}");
+        let all_the_time = e.kind == "background" && e.sec < 1.0;
+        assert_eq!(e.extra.get("old").is_some(), e.sid == WORLD_SIDS.c || all_the_time, "{e:?}");
     }
     // agents start and stop
     let starts = s.iter().filter(|e| e.kind == "agent_start").count();

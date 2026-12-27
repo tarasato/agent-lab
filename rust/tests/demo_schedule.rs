@@ -21,8 +21,9 @@ fn schedule_is_deterministic() {
         for (off, evs) in &a {
             assert!(!evs.is_empty());
             for e in evs {
-                if sc == "swarm" && e["sid"] == "world-cinder" {
-                    assert!(e["ts"].as_f64().unwrap() < T0);
+                if e["ts"].as_f64().unwrap() < T0 {
+                    assert_eq!(sc, "swarm");
+                    assert!(e["sid"] == "world-cinder" || e["type"] == "background", "{e}");
                     continue;
                 }
                 assert_eq!(e["ts"].as_f64().unwrap(), T0 + off);
@@ -232,12 +233,26 @@ fn world_schedule_sids_sleeper_and_round_keys() {
         r.iter().filter(|(_, e)| e[0]["type"] == "xmsg").map(|(_, e)| e[0]["k"].as_str().unwrap().to_string()).collect()
     };
     assert_eq!(ks(&r1), ["x1-r1", "x2-r1", "x3-r1", "x4-r1"]);
-    // round 2: the sleeper does not wake again; same busy rows
+    // round 2: the sleeper does not wake again, what runs all the time does not start again; same busy rows
     let r2 = schedule("world", 2, T0 + 27_000.0);
     assert_eq!(ks(&r2), ["x1-r2", "x2-r2", "x3-r2", "x4-r2"]);
     assert!(r2.iter().all(|(_, e)| e[0]["sid"] != "world-cinder"));
-    let cinder = r1.iter().filter(|(_, e)| e[0]["sid"] == "world-cinder").count();
-    assert_eq!(r1.len() - cinder, r2.len());
+    let old = r1.iter().filter(|(_, e)| e[0]["ts"].as_f64().unwrap() < T0).count();
+    assert_eq!(r1.len() - old, r2.len());
+    // the jobs of a round are new ones, that print something now; the watch is still the same
+    let jobs = |r: &[(f64, Vec<Value>)], sid: &str| -> Vec<String> {
+        let mut ids: Vec<_> = r
+            .iter()
+            .filter(|(_, e)| e[0]["sid"] == sid)
+            .filter_map(|(_, e)| e[0]["bg"]["id"].as_str().map(String::from))
+            .collect();
+        ids.dedup();
+        ids
+    };
+    assert_eq!(jobs(&r1, "world-brimstone"), ["deploy", "contract-r1", "deploy", "contract-r1", "deploy"]);
+    assert_eq!(jobs(&r2, "world-brimstone"), ["contract-r2", "deploy", "contract-r2", "deploy"]);
+    let told = r2.iter().find(|(_, e)| e[0]["bg"]["pct"] == 45).unwrap();
+    assert_eq!((told.0, &told.1[0]["bg"]["said"]), (9_600.0, &told.1[0]["ts"]));
     // Bash under a still-open Agent call on Brimstone: the end carries the latest summary of that agent
     let bash_end =
         r1.iter().find(|(o, e)| *o == 5_500.0 && e[0]["sid"] == "world-brimstone" && e[0]["aid"] == "main").unwrap();

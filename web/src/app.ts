@@ -6,14 +6,16 @@ import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W
 import { mountSounds } from './sounds.js';
 import { I18N } from './i18n.js';
 import type { Strings } from './i18n.js';
-import type { Agent, AssetVersions, Hello, LabEvent, LabState, LinkEnd, Snapshot, SysSample } from '/lib/types.mjs';
+import type { Agent, AssetVersions, BackgroundJob, Hello, LabEvent, LabState, LinkEnd, Snapshot, SysSample } from '/lib/types.mjs';
 import type { LinkWho, BoardHit, BoardCountry } from './btop.js';
 import type { ThoughtUpdate } from './thoughts.js';
 import type { CityView } from '/lib/live.mjs';
 import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
+import { colors, jobBar, jobCounts, jobLine } from './runs.js';
+import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
-import { signs } from './node-art.js';
+import { mark, marks, signs, track } from './node-art.js';
 import type { Station } from './node.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
@@ -520,6 +522,14 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       sc.fillStyle = CA.DAY.roadD; sc.fillRect(0, 65, 120, 20); sc.fillStyle = CA.DAY.road; sc.fillRect(0, 66, 120, 18);
       [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
       A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
+    } else if (id === 'background') {
+      [{ state: 'running', n: 6, of: 10 }, { state: 'running' }, { state: 'done' }].forEach((j, i) => {
+        const y = 8 + i * 28, job = j as BackgroundJob, rows = marks[job.state];
+        sc.fillStyle = '#07101f'; sc.fillRect(6, y, 108, 24); sc.fillStyle = colors[job.state]; sc.fillRect(6, y, 24, 24);
+        mark(sc, rows, 18 - rows[0].length, y + 12 - rows.length, 2, '#04121f');
+        sc.fillStyle = '#e8ecff'; sc.fillRect(36, y + 5, [46, 58, 38][i], 4);
+        track(sc, job, 36, y + 14, 72, 5, 600, true);
+      });
     } else if (id === 'portal') {
       A.drawPerson(60, 80, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], clipboard: true, alpha: 0.7 });
       CA.drawPortalFlash(60, 80, 0.3);
@@ -688,17 +698,36 @@ function renderPanel(force?: boolean) {
         <div class="row chips">${perm}${tools}${tok}${rate}</div>`;
       return li;
     };
-    // done agents beyond the 10 newest fold into one "N done" line (click to show them)
-    const fill = (ul: HTMLElement, members: Agent[], key: string) => {
-      let done = 0; const hidden: Agent[] = [];
-      for (const ag of members) {
-        if (ag.status === 'done' && ++done > 10 && !showAllDone.has(key)) { hidden.push(ag); continue; }
-        ul.appendChild(row(ag));
-      }
-      if (hidden.length) { const li = document.createElement('li'); li.className = 'more'; li.dataset.key = key; li.textContent = `+${hidden.length} ${T.groups.done}`; ul.appendChild(li); }
+    /** The rows of a list. Those that are over fold into one "+N" line beyond the first few (click to show them). */
+    const rows = <X>(ul: HTMLElement, all: X[], key: string, draw: (x: X) => HTMLElement, over: (x: X) => boolean, keep: number, word: string) => {
+      let ended = 0, hidden = 0;
+      for (const x of all) if (over(x) && ++ended > keep && !showAllDone.has(key)) hidden++; else ul.appendChild(draw(x));
+      if (hidden) { const li = document.createElement('li'); li.className = 'more'; li.dataset.key = key; li.textContent = `+${hidden} ${word}`; ul.appendChild(li); }
+    };
+    const fill = (ul: HTMLElement, members: Agent[], key: string) => rows(ul, members, key, row, (a) => a.status === 'done', 10, T.groups.done);
+    /** A part of the list that folds, and stays as it was left. */
+    const part = (key: string, color: string, label: string, note: string) => {
+      const wrap = document.createElement('li'); wrap.className = 'group-wrap';
+      const det = document.createElement('details'); det.className = 'group'; det.open = !closedGroups.has(key);
+      det.addEventListener('toggle', () => { if (det.open) closedGroups.delete(key); else closedGroups.add(key); });
+      det.innerHTML = `<summary><i class="dot" style="background:${color}"></i><b>${esc(label)}</b><span>${esc(note)}</span></summary>`;
+      const ul = document.createElement('ul');
+      det.appendChild(ul); wrap.appendChild(det); list.appendChild(wrap);
+      return ul;
     };
     const head = ags.find((a) => a.kind === 'head');
     if (head) list.appendChild(row(head));
+    const jobs = jobsFor(s, now());
+    const jobRow = (j: BackgroundJob) => {
+      const li = document.createElement('li'), who = j.aid === 'main' ? '' : names[j.aid] || s.agents[j.aid]?.label || T.researcher;
+      li.className = `agent job ${j.state}`; li.dataset.job = j.id;
+      li.innerHTML = `<div class="row"><i class="dot" style="background:${colors[j.state]}"></i><b>${esc(j.label || T.jobs.title)}</b><span class="time" data-start="${j.at}" data-end="${j.endedAt ?? ''}">${fmtDur((j.endedAt ?? now()) - j.at)}</span></div>
+        <div class="row sub"><span class="st">${esc(jobLine(j, now(), T))}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${jobBar(j, now())}`;
+      return li;
+    };
+    if (jobs.length) {
+      rows(part('jobs', jobs[0].endedAt === null ? colors.running : colors.coming, T.jobs.title, jobCounts(jobs, T)), jobs, 'jobs', jobRow, (j) => j.endedAt !== null, 3, T.jobs.more);
+    }
     const groups = groupAgents(s, { other: T.runs.other }).filter((g) => g.label);
     const inGroup = new Set<string>();
     for (const g of groups) {
@@ -707,18 +736,12 @@ function renderPanel(force?: boolean) {
       members.forEach((a) => inGroup.add(a.id));
       const c = { working: 0, waiting: 0, done: 0, failed: 0 };
       for (const a of members) c[a.outcome === 'failed' ? 'failed' : a.status === 'done' ? 'done' : a.status === 'waiting' ? 'waiting' : 'working']++;
-      const wrap = document.createElement('li'); wrap.className = 'group-wrap';
-      const det = document.createElement('details'); det.className = 'group'; det.open = !closedGroups.has(g.key);
-      det.addEventListener('toggle', () => { if (det.open) closedGroups.delete(g.key); else closedGroups.add(g.key); });
       const parts = [];
       if (c.working) parts.push(`${c.working} ${T.groups.working}`);
       if (c.waiting) parts.push(`${c.waiting} ${T.groups.waiting}`);
       parts.push(`${c.done} ${T.groups.done}`);
       if (c.failed) parts.push(`${c.failed} ${T.runs.failed}`);
-      det.innerHTML = `<summary><i class="dot" style="background:${g.color}"></i><b>${esc(g.label)}</b><span>${esc(parts.join(' · '))}</span></summary>`;
-      const ul = document.createElement('ul');
-      fill(ul, members, g.key);
-      det.appendChild(ul); wrap.appendChild(det); list.appendChild(wrap);
+      fill(part(g.key, g.color, g.label, parts.join(' · ')), members, g.key);
     }
     fill(list, ags.filter((a) => a.kind !== 'head' && !inGroup.has(a.id)), '');
   }
@@ -734,6 +757,7 @@ function renderPanel(force?: boolean) {
     if (f.type === 'tool_start' && f.station === 'talk') what = T.talk[f.aid === 'main' ? 'task' : 'report'];
     else if (f.type === 'tool_start') what = `${T.station[f.station as keyof Strings['station']] || f.station}${f.summary ? ' · ' + f.summary : ''}`;
     else if (f.type === 'tool_end') { what = `${T.ev.fail} · ${f.summary || f.tool}`; li.className = 'bad'; }
+    else if (f.type === 'background') { what = `${T.jobs.title} · ${T.runs[f.ok ? 'done' : f.ok === false ? 'failed' : 'stopped']} · ${f.summary}`; if (f.ok === false) li.className = 'bad'; }
     else if (f.ok === false) { what = T.ev.fail; li.className = 'bad'; }
     else if (f.type === 'wait') { what = `${T.ev.wait}${f.summary ? ' · ' + f.summary : ''}`; li.className = 'warn'; }
     else what = T.ev[f.type as keyof Strings['ev']] || f.type;
@@ -857,6 +881,10 @@ setInterval(() => {
     const st = Number(el.dataset.start); const en = el.dataset.end ? Number(el.dataset.end) : now();
     el.textContent = fmtDur(en - st);
   }
+  for (const j of jobsFor(state.sessions[focusId() || ''], now())) { // when it last printed something
+    const el = document.querySelector(`[data-job="${j.id}"] .st`);
+    if (el) el.textContent = jobLine(j, now(), T);
+  }
 }, 1000);
 setInterval(() => renderPanel(true), 5000);
 
@@ -871,9 +899,10 @@ $('agents').addEventListener('click', (e) => {
   const more = (e.target as Element).closest<HTMLElement>('li.more');
   if (more) { showAllDone.add(more.dataset.key!); renderPanel(true); return; }
   const li = (e.target as Element).closest<HTMLElement>('li.agent'); if (!li) return;
-  const aid = li.dataset.aid!;
-  world.focusAgent(aid, focusId());
-  if (expandedAgents.has(aid)) expandedAgents.delete(aid); else expandedAgents.add(aid);
+  const { aid, job } = li.dataset;
+  if (job) { world.focusJob(job, focusId()); return; }
+  world.focusAgent(aid!, focusId());
+  if (expandedAgents.has(aid!)) expandedAgents.delete(aid!); else expandedAgents.add(aid!);
   li.classList.toggle('expanded');
 });
 $('expand-all').addEventListener('click', () => { allExpanded = !allExpanded; expanded.clear(); renderPanel(true); });

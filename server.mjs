@@ -14,6 +14,7 @@ import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, rece
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { RateCache } from './lib/tokrate.mjs';
+import { JobReader } from './lib/bgtasks.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
@@ -372,6 +373,7 @@ export function createLabServer(opts) {
 
   const journals = new JournalCache();
   const rates = new RateCache();
+  const jobs = new JobReader();
   const synced = new Set(); // sessions whose plain sub-agents were backfilled once
 
   // Sub-agents from the files (read-only): start the ones still running that the lab does not know
@@ -421,18 +423,24 @@ export function createLabServer(opts) {
       const list = Object.keys(state.sessions).map((sid) => ({ sid, file: transcripts.get(sid) })).filter((x) => x.file);
       extra = scanner.scan(list);
     } catch { /* best effort */ }
-    // token rates of the session heads and of the sub-agents at work (files that grew since the last tick)
+    // token rates of the session heads and of the sub-agents at work (files that grew since the last
+    // tick), and what they run in the background
     try {
+      const work = [];
       for (const ses of Object.values(state.sessions)) {
-        const main = countryFile(ses.id);
+        const main = countryFile(ses.id), files = [], pid = sidRoot.get(ses.id);
         if (!main) continue;
         for (const a of Object.values(ses.agents)) {
           if (a.status === 'done') continue;
           const file = a.id === 'main' ? main : agentTranscript(path.dirname(main), ses.id, a.id, { root: opts.projectsRoot, main });
-          const rate = file && rates.fresh(file, { main: a.id === 'main' });
+          if (!file) continue;
+          files.push({ aid: a.id, file });
+          const rate = rates.fresh(file, { main: a.id === 'main' });
           if (rate) extra.push({ ts: Math.min(now, rate.at), sid: ses.id, aid: a.id, type: 'usage', rate });
         }
+        work.push({ ses, files, gone: !!pid && sampler.linux && !fs.existsSync(path.join(procRoot, String(pid))) });
       }
+      extra.push(...jobs.update(work, now));
     } catch { /* best effort */ }
     if (extra.length) publish(extra);
     return out.length;

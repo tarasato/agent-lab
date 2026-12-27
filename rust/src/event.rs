@@ -27,6 +27,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "xmsg",
     "session_gone",
     "workflow",
+    "background",
 ];
 
 /// `repo` event payload `{key, name, branch, kind}` (key = hashed path; never a path itself).
@@ -47,6 +48,27 @@ pub struct RepoRef {
 pub struct Lines {
     pub add: JsNum,
     pub del: JsNum,
+}
+
+/// How far a background job says it is: `{n, of}` or `{pct}`, and when it last printed something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub n: Option<JsNum>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub of: Option<JsNum>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pct: Option<JsNum>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub said: Option<JsNum>,
+}
+
+/// `background` event payload `{id, n?, of?, pct?, said?}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobNews {
+    pub id: String,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 /// `tokens: {ctx, out, outDelta}` (each may be undefined).
@@ -148,6 +170,9 @@ pub struct LabEvent {
     pub xkind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub to_aid: Option<String>,
+    /// `background` events: the job and how far it is.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bg: Option<JobNews>,
 }
 
 /// `snapshot(state)` shape: `{sessions, feed, seq, links}` (state.lastFeed is never serialised).

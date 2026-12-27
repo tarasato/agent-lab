@@ -1,11 +1,12 @@
 //! Shared reducer (owner: model). Port of lib/state.mjs — the browser runs the JS original on the
 //! same `ev` arrays, so the serialised records must match Node key for key.
 
-use crate::event::LabEvent;
+use crate::event::{LabEvent, Progress};
 use crate::js::{JsMap, JsNum};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cmp::Ordering;
 
 pub const FEED_MAX: usize = 300;
 pub const AGENTS_MAX: usize = 120;
@@ -16,6 +17,8 @@ pub const REPOS_MAX: usize = 8;
 pub const LINKS_MAX: usize = 40;
 pub const LINK_KEEP_MS: f64 = 2.0 * 60.0 * 1000.0;
 pub const LINK_KINDS: &[&str] = &["send", "handback", "xsession"];
+/// Background jobs remembered per session.
+pub const JOBS_MAX: usize = 64;
 
 /// One end of a link: `{sid, aid}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,26 @@ pub struct AgentResult {
     pub station: String,
     pub ok: bool,
     pub at: JsNum,
+}
+
+/// `s.background[]`: a command that runs, or ran until a moment ago, in the background.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    /// who started it
+    pub aid: String,
+    /// `shell` | `watch`
+    #[serde(default)]
+    pub kind: String,
+    pub label: String,
+    pub station: String,
+    pub at: JsNum,
+    pub ended_at: Option<JsNum>,
+    /// `running` | `done` | `failed` | `stopped`
+    pub state: String,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 /// Agent record. Key order = newAgent(); `parentToolUseId` / `toolAt` follow in first-set order (`extra`).
@@ -147,6 +170,8 @@ pub struct Session {
     pub workflow: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<Job>,
 }
 
 /// Feed entry: `{n, ts, sid, aid, label, type, station, summary, tool, ok?}` (ok omitted when undefined).
@@ -349,6 +374,7 @@ fn session<'a>(state: &'a mut State, sid: &str, ts: f64) -> &'a mut Session {
                 country: None,
                 workflow: Vec::new(),
                 retired: Vec::new(),
+                background: Vec::new(),
             },
         );
     }
@@ -401,6 +427,83 @@ fn or_empty(x: &Option<String>) -> &str {
     x.as_deref().unwrap_or("")
 }
 
+/// `jobRank(a, b)`: which jobs are kept when there are too many: those that run, then those that ended last.
+pub fn job_rank(a: &Job, b: &Job) -> Ordering {
+    let last = |j: &Job| j.ended_at.unwrap_or(j.at).0;
+    (a.ended_at.is_some().cmp(&b.ended_at.is_some()))
+        .then_with(|| last(b).total_cmp(&last(a)))
+        .then_with(|| b.at.0.total_cmp(&a.at.0))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// `background(state, ev, ts)`: a background job started, got further or ended (its end also goes into
+/// the event log). It belongs to a session that is known and wakes nobody up. What is over stays over,
+/// and an end alone tells nothing.
+fn background(state: &mut State, ev: &LabEvent, sid: &str, aid: &str, ts: f64) {
+    let (Some(s), Some(bg), Some(run)) = (state.sessions.get_mut(sid), &ev.bg, ev.run_state.as_deref()) else {
+        return;
+    };
+    let mut rows = s.background.clone();
+    rows.retain(|j| j.ended_at.is_none_or(|e| ts - e.0 <= DONE_KEEP_MS));
+    let (i, over) = (rows.iter().position(|j| j.id == bg.id), run != "running");
+    if i.map_or(over, |i| rows[i].ended_at.is_some()) {
+        return;
+    }
+    let mut job = i.map(|i| rows[i].clone()).unwrap_or_else(|| Job {
+        id: bg.id.clone(),
+        aid: aid.into(),
+        kind: if ev.tool.as_deref() == Some("Monitor") { "watch" } else { "shell" }.into(),
+        label: or_empty(&ev.label).into(),
+        station: ev.station.clone().unwrap_or_else(|| "flask".into()),
+        at: JsNum(ts),
+        ..Default::default()
+    });
+    let said = bg.progress.said.or(job.progress.said);
+    if !over || bg.progress.n.is_some() || bg.progress.pct.is_some() {
+        job.progress = bg.progress; // else it ended there
+    }
+    job.progress.said = said;
+    job.ended_at = over.then(|| JsNum(ts.max(job.at.0)));
+    job.state = run.into();
+    match i {
+        Some(i) => rows[i] = job.clone(),
+        None => rows.push(job.clone()),
+    }
+    if rows.len() > JOBS_MAX {
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by(|a, b| job_rank(&rows[*a], &rows[*b]));
+        rows.remove(order[JOBS_MAX]);
+    }
+    s.background = rows;
+    if !over {
+        return;
+    }
+    let label = s.agents.get(&job.aid).map(|a| a.label.clone()).unwrap_or_default();
+    state.seq = JsNum(state.seq.0 + 1.0);
+    let entry = FeedEntry {
+        n: state.seq,
+        ts: JsNum(ts),
+        sid: sid.into(),
+        aid: job.aid,
+        label,
+        kind: ev.kind.clone(),
+        station: job.station,
+        summary: job.label,
+        tool: or_empty(&ev.tool).into(),
+        ok: (run != "stopped").then_some(run == "done"),
+    };
+    feed(state, entry);
+}
+
+fn feed(state: &mut State, entry: FeedEntry) {
+    state.feed.push(entry.clone());
+    if state.feed.len() > FEED_MAX {
+        let over = state.feed.len() - FEED_MAX;
+        state.feed.drain(..over);
+    }
+    state.last_feed = Some(entry);
+}
+
 /// `applyEvent(state, ev)` (mutates). `now` stands in for `Date.now()` when `ev.ts` is 0 / NaN.
 pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     if ev.kind.is_empty() {
@@ -416,6 +519,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
             cs.country = Some(Country { name: or_empty(&ev.name).into(), key: key.into() });
         }
         return;
+    }
+    if ev.kind == "background" {
+        return background(state, ev, sid, aid, ts);
     }
     if ev.kind == "session_gone"
         || (ev.kind == "session_end" && !state.sessions.get(sid).is_some_and(|s| s.has_activity))
@@ -801,6 +907,10 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
             if let Some(cur) = s.agents.get(&a.id) {
                 a = cur.clone();
             }
+            // they end with their session
+            for j in s.background.iter_mut().filter(|j| j.ended_at.is_none()) {
+                (j.ended_at, j.state) = (Some(JsNum(ts)), "stopped".into());
+            }
         }
         _ => {
             put_back(s, &a);
@@ -829,12 +939,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         state.seq = JsNum(state.seq.0 + 1.0);
         let entry = FeedEntry { n: state.seq, ..entry };
         if !(ev.kind == "tool_end" && ev.ok != Some(false)) {
-            state.feed.push(entry.clone());
-            if state.feed.len() > FEED_MAX {
-                let over = state.feed.len() - FEED_MAX;
-                state.feed.drain(..over);
-            }
-            state.last_feed = Some(entry);
+            feed(state, entry);
         }
     }
 }
