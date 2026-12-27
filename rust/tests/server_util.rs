@@ -76,9 +76,14 @@ pub async fn start_with(o: lab::LabOpts, tweak: impl FnOnce(&mut lab::Lab)) -> S
 
 /// [`start_with`] on a virtual clock reading `now`.
 pub async fn start_at(o: lab::LabOpts, now: f64, tweak: impl FnOnce(&mut lab::Lab)) -> Srv {
+    let http_opts = http::HttpOpts { root: o.root.clone(), lan: o.lan, lan_output: false, port: 0 };
+    serve(o, http_opts, now, tweak).await
+}
+
+/// [`start_at`] with the options of the HTTP side.
+pub async fn serve(o: lab::LabOpts, http_opts: http::HttpOpts, now: f64, tweak: impl FnOnce(&mut lab::Lab)) -> Srv {
     let clock = VirtualClock::at(now);
     let shared: SharedClock = clock.clone();
-    let http_opts = http::HttpOpts { root: o.root.clone(), lan: o.lan, port: 0 };
     let mut l = lab::Lab::new(o, shared);
     tweak(&mut l);
     let boot = l.boot.clone();
@@ -106,7 +111,7 @@ impl Srv {
     }
     /// `lab.state` as JSON (snapshot).
     pub async fn state(&self) -> Value {
-        self.h.hello().await.unwrap().state
+        self.h.hello(true).await.unwrap().state
     }
     pub fn port(&self) -> u16 {
         self.addr.port()
@@ -242,8 +247,12 @@ pub struct Sse {
 
 impl Sse {
     pub async fn connect(addr: SocketAddr) -> Sse {
+        Sse::connect_as(addr, "localhost").await
+    }
+    /// The same by another name of the server (`Host`).
+    pub async fn connect_as(addr: SocketAddr, host: &str) -> Sse {
         let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        s.write_all(format!("GET /stream HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
         let mut raw = Vec::new();
         let mut chunk = [0u8; 8192];
         let end = loop {

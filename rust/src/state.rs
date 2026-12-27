@@ -81,6 +81,8 @@ pub struct Job {
     pub state: String,
     #[serde(flatten)]
     pub progress: Progress,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last: Option<String>,
 }
 
 /// Agent record. Key order = newAgent(); `parentToolUseId` / `toolAt` follow in first-set order (`extra`).
@@ -463,6 +465,9 @@ fn background(state: &mut State, ev: &LabEvent, sid: &str, aid: &str, ts: f64) {
         job.progress = bg.progress; // else it ended there
     }
     job.progress.said = said;
+    if !over || bg.last.is_some() {
+        job.last = bg.last.clone();
+    }
     job.ended_at = over.then(|| JsNum(ts.max(job.at.0)));
     job.state = run.into();
     match i {

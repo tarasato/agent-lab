@@ -93,7 +93,7 @@ async fn run() {
         None => (None, None),
     };
 
-    let http_opts = http::HttpOpts { root, lan: opts.lan, port: opts.port };
+    let http_opts = http::HttpOpts { root, lan: opts.lan, lan_output: opts.lan_output, port: opts.port };
     if let Err(e) = http::serve(handle.clone(), http_opts).await {
         eprintln!("{}", cli::listen_error(&e, opts.lan, opts.port));
         std::process::exit(1);
@@ -116,7 +116,7 @@ async fn run() {
     };
     println!("{}", cli::banner(opts.port, &modes, project.as_deref()));
     if opts.lan {
-        for l in cli::lan_lines(opts.port, &cli::lan_addresses()) {
+        for l in cli::lan_lines(opts.port, &cli::lan_addresses(), opts.lan_output) {
             println!("{l}");
         }
     }
@@ -166,8 +166,10 @@ async fn dev_ipc(
             restored_tail = tail;
         }
         if ok && !quiet {
-            let n =
-                handle.hello().await.and_then(|h| h.state.get("sessions").and_then(Value::as_object).map(|o| o.len()));
+            let n = handle
+                .hello(false)
+                .await
+                .and_then(|h| h.state.get("sessions").and_then(Value::as_object).map(|o| o.len()));
             println!("[dev] restored {} session(s) from the previous server", n.unwrap_or(0));
         }
     }

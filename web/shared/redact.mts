@@ -73,6 +73,11 @@ export function short(input: unknown, max = 40): string {
   return s;
 }
 
+/** Room for a line that a program wrote. */
+export const LINE_MAX = 120;
+/** One line of free text, masked as such and cut. */
+export const shortLine = (input: unknown): string => short(redactText(input), LINE_MAX);
+
 /** True when the string still contains something that looks secret. */
 export function looksSecret(input: unknown): boolean {
   const s = String(input ?? '');

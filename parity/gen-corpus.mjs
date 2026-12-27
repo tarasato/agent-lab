@@ -14,6 +14,7 @@
 // - parseJsonl:    { text, sid, aid, now }
 // - tokenRate:     [records, { main, cut }] output = { tps, at } | null
 // - progressOf:    [text]                  output = { n, of } | { pct } | null
+// - lastLine:      [text]                  output = string
 // - jobEvents:     { ses, jobs, now }      output = events
 // - classifyProcs: [procs]                 output = [[pid, tag], ...] (Map entries)
 // - linkShells:    { shells, agents, sidRoot: [[sid, pid]], sticky: [[pid, {sid, aid, at}]], before, after }
@@ -42,7 +43,7 @@ import {
 } from '../lib/sysparse.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
 import { rateOf } from '../lib/tokrate.mjs';
-import { jobEvents, progressOf } from '../lib/bgtasks.mjs';
+import { jobEvents, lastLine, progressOf } from '../lib/bgtasks.mjs';
 import { assetVersions } from '../server.mjs';
 import { schedule, roundMs } from './demo-schedule.mjs';
 
@@ -755,6 +756,16 @@ for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e2
     }
     if (r.chance(0.5)) text = text.trimEnd();
     add('progressOf', [text], progressOf(text));
+    add('lastLine', [text], lastLine(text));
+  }
+  // the last line: what stands in front of it, what is masked in it, and lines that say nothing
+  const stamp = () => r.pick(['2026-12-27T13:35:11.123Z ', '2026-12-27 13:35:11,5 - ', '[2026/12/27 13:35] ', '(2026-12-27 13:35:11 +07:00) | ', '[13:35:11] ', '[1:35:11 PM]: ', '1:35:11 PM ', '13:35:11 ', '2026-12-27 ', '00:12:30 ', '', '', '']);
+  const piece = () => r.pick(['ready', 'ไทย', 'port 3000', '/home/anna/app/x.ts:12', 'C:\\Users\\Bob\\x', '/Users/eve', '/srv/x', 'token=hunter2hunter2', 'API_KEY: abc123', 'https://u:p@h.example/x', 'v=abcDEF123ghiJKL456mnoPQR789', '⠋', '=====', '…', '✓', '٣', 'Ⅳ', '\x1b[1m', '\x1b(B', '\x1b[>4;2m', '\x1b]0;x\x1b\\', '\x1b', '\x07', '\t', '\u00a0', '"', R('y', 130), R('z ', 90)]);
+  for (let i = 0; i < 3000; i++) {
+    let text = r.pick(['', '', '-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\n']);
+    for (let k = r.int(4); k >= 0; k--) text += stamp() + Array.from({ length: r.int(4) }, piece).join(r.pick([' ', ' ', '', ': '])) + r.pick(['\n', '\r', '\r\n', '\x08', '\n\n']);
+    if (!r.int(3)) text += r.pick(['\n[exited with code 0]\n', '[exited with code -1]\n', '\n[killed]\n', '[killed]', '[exited with code 1] \n']);
+    add('lastLine', [text], lastLine(text));
   }
   for (let i = 0; i < 150; i++) {
     const s = createState(), jobs = [], events = [], M = 60_000;
@@ -766,7 +777,7 @@ for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e2
       for (let j = r.pick([0, 1, 2, 2, 5, r.chance(0.1) ? 70 : 1]); j > 0; j--) jobs.push({ id: 'b' + jobs.length, aid: r.pick(['main', 'main', 'a1', 'gone']), tool: r.pick(['Bash', 'Bash', 'Monitor', 'PowerShell']), label: r.pick(['Draw the maps', 'make', '']), station: r.pick(['flask', 'centrifuge', 'rocket']), at: now - r.int(6) * 1000, endedAt: null, state: 'running' });
       for (const j of jobs) {
         if (j.endedAt !== null) continue;
-        if (r.chance(0.4)) { delete j.n; delete j.of; delete j.pct; Object.assign(j, r.pick([{ n: 1 + r.int(8), of: 9 }, { pct: r.int(1000) / 10 }, {}, { n: 3, of: 9, pct: 33.3 }]), { said: now - r.int(9000) }); }
+        if (r.chance(0.4)) { delete j.n; delete j.of; delete j.pct; delete j.last; Object.assign(j, r.pick([{ n: 1 + r.int(8), of: 9 }, { pct: r.int(1000) / 10 }, {}, { last: 'map ' + r.int(99) + ' drawn' }, { last: 'token=hunter2hunter2 ' + R('x ', 80) }, { n: 3, of: 9, pct: 33.3 }]), { said: now - r.int(9000) }); }
         if (r.chance(0.3)) { j.endedAt = Math.max(j.at, now - r.int(5000)); j.state = r.pick(['done', 'done', 'failed', 'stopped']); }
       }
       const ses = s.sessions.s1, known = r.chance(0.1) ? jobs.filter(() => r.chance(0.7)) : jobs, evs = jobEvents(ses, known, now);
@@ -777,7 +788,7 @@ for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e2
     }
     applySeq('jobs:' + i, events, NOW, 7);
   }
-  const bgs = [null, 5, [], {}, { id: '' }, { id: 'a b' }, { id: 5 }, { id: 'b1' }, { id: 'b1', n: 3, of: 2 }, { id: 'b1', n: 0, of: 0 }, { id: 'b1', n: 1.5, of: 3 }, { id: 'b1', n: 2, of: 3, pct: 66.66, said: 5.5, text: 'private' }, { id: 'b1', pct: 101 }, { id: 'b1', pct: '5' }, { id: 'b1', n: 1, of: 2e9, said: -1 }, { id: 'b1', n: 2 }, { id: 'b1', said: NaN }];
+  const bgs = [null, 5, [], {}, { id: '' }, { id: 'a b' }, { id: 5 }, { id: 'b1' }, { id: 'b1', n: 3, of: 2 }, { id: 'b1', n: 0, of: 0 }, { id: 'b1', n: 1.5, of: 3 }, { id: 'b1', n: 2, of: 3, pct: 66.66, said: 5.5, text: 'private' }, { id: 'b1', pct: 101 }, { id: 'b1', pct: '5' }, { id: 'b1', n: 1, of: 2e9, said: -1 }, { id: 'b1', n: 2 }, { id: 'b1', said: NaN }, { id: 'b1', last: '' }, { id: 'b1', last: 5 }, { id: 'b1', last: ' a\n b ' }, { id: 'b1', n: 1, of: 2, last: '-p password=hunter2hunter2 API_KEY=abc ' + R('long ', 40) }];
   for (const bg of bgs) for (const runState of ['running', 'done', 'x', undefined]) { const ev = { type: 'background', ts: 5, sid: 's1', aid: 'main', tool: 'Bash', station: 'flask', label: 'password=hunter2hunter2', runState, bg }; add('sanitizeEvent', { ev, now: NOW }, sanitizeEvent(ev)); }
   applySeq('jobs:alone', [{ type: 'background', ts: 5, sid: 's9', aid: 'main', runState: 'running', bg: { id: 'b1' } }, { type: 'prompt', ts: 6, sid: 's9', aid: 'main' }, { type: 'background', ts: 7, sid: 's9', aid: 'main', runState: 'done', bg: { id: 'b1' } }, { type: 'background', ts: 8, sid: 's9', aid: 'main', runState: 'running' }]);
 }

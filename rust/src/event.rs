@@ -63,12 +63,15 @@ pub struct Progress {
     pub said: Option<JsNum>,
 }
 
-/// `background` event payload `{id, n?, of?, pct?, said?}`.
+/// `background` event payload `{id, n?, of?, pct?, said?, last?}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JobNews {
     pub id: String,
     #[serde(flatten)]
     pub progress: Progress,
+    /// What it wrote last, when it tells no numbers: one line, masked and cut.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last: Option<String>,
 }
 
 /// `tokens: {ctx, out, outDelta}` (each may be undefined).

@@ -74,12 +74,12 @@ pub enum Cmd {
     Hook(Value),
     /// POST /statusline body
     Statusline(Value),
-    /// GET /stream: snapshot + subscribe in one step
-    Subscribe(oneshot::Sender<(ClientId, SseBody)>),
+    /// GET /stream: snapshot + subscribe in one step; with what background jobs wrote last?
+    Subscribe(oneshot::Sender<(ClientId, SseBody)>, bool),
     /// /stream client went away
     Unsubscribe(ClientId),
-    /// GET /api/state
-    Hello(oneshot::Sender<Hello>),
+    /// GET /api/state; with what background jobs wrote last?
+    Hello(oneshot::Sender<Hello>, bool),
     /// dev: state for the next server process
     Handoff(oneshot::Sender<Handoff>),
     /// dev: pick up the previous process's state; replies true when restored
@@ -116,14 +116,14 @@ impl LabHandle {
     pub fn publish(&self, evs: Vec<Value>) {
         self.send(Cmd::Publish(evs));
     }
-    pub async fn hello(&self) -> Option<Hello> {
+    pub async fn hello(&self, output: bool) -> Option<Hello> {
         let (tx, rx) = oneshot::channel();
-        self.send(Cmd::Hello(tx));
+        self.send(Cmd::Hello(tx, output));
         rx.await.ok()
     }
-    pub async fn subscribe(&self) -> Option<(ClientId, SseBody)> {
+    pub async fn subscribe(&self, output: bool) -> Option<(ClientId, SseBody)> {
         let (tx, rx) = oneshot::channel();
-        self.send(Cmd::Subscribe(tx));
+        self.send(Cmd::Subscribe(tx, output));
         rx.await.ok()
     }
     pub async fn handoff(&self) -> Option<Handoff> {
@@ -414,11 +414,11 @@ impl Lab {
                 Cmd::Publish(evs) => self.publish(evs),
                 Cmd::Hook(j) => self.on_hook(j),
                 Cmd::Statusline(j) => self.on_statusline(j),
-                Cmd::Subscribe(reply) => {
+                Cmd::Subscribe(reply, output) => {
                     if self.clients.len() >= MAX_STREAM_CLIENTS {
                         continue; // reply dropped: the route answers 503
                     }
-                    if let Err((id, _body)) = reply.send(self.subscribe()) {
+                    if let Err((id, _body)) = reply.send(self.subscribe(output)) {
                         // the request went away before it got its stream
                         if self.clients.remove(id) {
                             self.sys_watch();
@@ -430,8 +430,8 @@ impl Lab {
                         self.sys_watch();
                     }
                 }
-                Cmd::Hello(reply) => {
-                    let _ = reply.send(self.hello());
+                Cmd::Hello(reply, output) => {
+                    let _ = reply.send(self.hello(output));
                 }
                 Cmd::Handoff(reply) => {
                     let _ = reply.send(self.handoff());
@@ -468,9 +468,19 @@ impl Lab {
     }
 
     /// `hello()`.
-    pub fn hello(&self) -> Hello {
+    /// What a job wrote last is text of a program: a browser on another device gets everything else.
+    pub fn hello(&self, output: bool) -> Hello {
+        let mut state = crate::state::snapshot(&self.state);
+        if !output {
+            let sessions = state.get_mut("sessions").and_then(Value::as_object_mut);
+            for s in sessions.into_iter().flat_map(|m| m.values_mut()) {
+                for j in s.get_mut("background").and_then(Value::as_array_mut).into_iter().flatten() {
+                    j.as_object_mut().and_then(|j| j.shift_remove("last"));
+                }
+            }
+        }
         Hello {
-            state: crate::state::snapshot(&self.state),
+            state,
             server_now: crate::js::JsNum(self.clock.now_ms()),
             modes: self.modes.clone(),
             boot: self.boot.clone(),
@@ -480,23 +490,28 @@ impl Lab {
     }
 
     /// `/stream`: frames [retry (dev)], snapshot, [last sys], then live; runs sysWatch.
-    pub fn subscribe(&mut self) -> (ClientId, SseBody) {
+    pub fn subscribe(&mut self, output: bool) -> (ClientId, SseBody) {
         let mut initial = Vec::new();
         if self.opts.dev {
             initial.push(frame::RETRY.to_string());
         }
-        initial.push(frame::event("snapshot", &self.hello()));
+        initial.push(frame::event("snapshot", &self.hello(output)));
         if let Some(s) = &self.last_sys {
             initial.push(frame::event("sys", s));
         }
-        let out = self.clients.add(initial);
+        let out = self.clients.add(initial, output);
         self.sys_watch();
         out
     }
 
     /// Write a frame to every client; a client found gone counts as a close (sysWatch).
     fn broadcast(&mut self, data: &str) {
-        if !self.clients.broadcast(data).is_empty() {
+        self.broadcast_both(data, None);
+    }
+
+    /// The same with another frame for those that do not get the output of jobs.
+    fn broadcast_both(&mut self, data: &str, less: Option<&str>) {
+        if !self.clients.broadcast(data, less).is_empty() {
             self.sys_watch();
         }
     }
@@ -555,7 +570,12 @@ impl Lab {
         }
         self.changed();
         let data = frame::event("ev", &out);
-        self.broadcast(&data);
+        let mut told = false;
+        for bg in out.iter_mut().filter_map(|e| e.bg.as_mut()) {
+            told |= bg.last.take().is_some();
+        }
+        let less = told.then(|| frame::event("ev", &out));
+        self.broadcast_both(&data, less.as_deref());
     }
 
     /// `countryFile(sid)`: the learnt main transcript, else (tail mode) `<root>/<tailed project>/<sid>.jsonl`.

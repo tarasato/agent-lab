@@ -24,11 +24,12 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_SCENARIOS = ['default', 'swarm', 'world'];
 
 export function parseArgs(argv) {
-  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false };
+  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false, lanOutput: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '--lan') o.lan = true;
+    else if (a === '--lan-output') o.lanOutput = true;
     else if (a === '--demo') { o.demo = 'default'; if (DEMO_SCENARIOS.includes(argv[i + 1])) o.demo = argv[++i]; }
     else if (a.startsWith('--demo=')) o.demo = DEMO_SCENARIOS.includes(a.slice(7)) ? a.slice(7) : 'default';
     else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
@@ -69,9 +70,14 @@ export function assetVersions(root = ROOT) {
   return { css: css.digest('hex').slice(0, 12), js: js.digest('hex').slice(0, 12) };
 }
 
+// What a job wrote last is text of a program: a browser on another device gets everything else.
+const noLast = ({ last, ...rest }) => rest;
+const eventsWithoutOutput = (evs) => evs.map((e) => (e.bg ? { ...e, bg: noLast(e.bg) } : e));
+const stateWithoutOutput = (st) => ({ ...st, sessions: Object.fromEntries(Object.entries(st.sessions).map(([id, s]) => [id, s.background ? { ...s, background: s.background.map(noLast) } : s])) });
+
 export function createLabServer(opts) {
   const state = createState();
-  const clients = new Set();
+  const clients = new Set(), others = new WeakSet(); // others: those that do not get the output of jobs
   const usageThrottle = new Map();
   const transcripts = new Map(); // sid -> transcript path (from hook posts)
   const AGENT_IDLE_MS = opts.agentIdleMs || 20 * 60 * 1000;
@@ -88,7 +94,7 @@ export function createLabServer(opts) {
   if (opts.tail) modes.push('tail');
   const boot = crypto.randomBytes(6).toString('hex'); // changes on every server start: browsers spot a restart
   let assets = opts.dev ? assetVersions() : null;
-  const hello = () => ({ state: snapshot(state), serverNow: Date.now(), modes, boot, dev: !!opts.dev, assets });
+  const hello = (full) => ({ state: full ? snapshot(state) : stateWithoutOutput(snapshot(state)), serverNow: Date.now(), modes, boot, dev: !!opts.dev, assets });
 
   function pruneSessions() {
     const list = Object.values(state.sessions).sort(sessionPriority);
@@ -201,8 +207,9 @@ export function createLabServer(opts) {
     pruneSessions();
     if (!out.length) return;
     if (opts.onChange) opts.onChange();
-    const data = `event: ev\ndata: ${JSON.stringify(out)}\n\n`;
-    for (const res of clients) res.write(data);
+    const frame = (evs) => `event: ev\ndata: ${JSON.stringify(evs)}\n\n`, data = frame(out);
+    const less = out.some((e) => e.bg && e.bg.last) ? frame(eventsWithoutOutput(out)) : data;
+    for (const res of clients) res.write(others.has(res) ? less : data);
   }
 
   function hookUsage(sid, transcriptPath) {
@@ -261,11 +268,21 @@ export function createLabServer(opts) {
   const THOUGHTS_RE = /^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/;
   const SAFE_ID = /^[\w-]{1,64}$/;
   const thoughtHits = new WeakMap(); // socket → recent request times
+  const hostName = (req) => String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
   function localOnly(req) {
     const ip = String(req.socket && req.socket.remoteAddress || '');
     const loop = /^(?:127\.|::ffff:127\.)/.test(ip) || ip === '::1';
-    const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    const h = hostName(req);
     return loop && (h === 'localhost' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h));
+  }
+  /**
+   * May this browser see what background jobs wrote last? On this machine it may: by loopback, or by the
+   * LAN address of the machine itself (a connection from the very address that it came to). The Host has
+   * to name that address, so a page from elsewhere or a tunnel does not pass. Others need --lan-output.
+   */
+  function seesOutput(req) {
+    const { remoteAddress: from, localAddress: to } = req.socket || {};
+    return !!opts.lanOutput || localOnly(req) || (!!from && from === to && hostName(req) === from);
   }
   function thoughtsRoute(req, res, m, url) {
     const send = (code, body) => {
@@ -299,7 +316,7 @@ export function createLabServer(opts) {
 
   function hostAllowed(req) {
     if (opts.lan) return true;
-    const h = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    const h = hostName(req);
     return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
   }
 
@@ -344,7 +361,9 @@ export function createLabServer(opts) {
     if (url.pathname === '/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       if (opts.dev) res.write('retry: 700\n\n'); // dev restarts: reconnect quickly
-      res.write(`event: snapshot\ndata: ${JSON.stringify(hello())}\n\n`);
+      const full = seesOutput(req);
+      if (!full) others.add(res);
+      res.write(`event: snapshot\ndata: ${JSON.stringify(hello(full))}\n\n`);
       if (lastSys) res.write(`event: sys\ndata: ${JSON.stringify(lastSys)}\n\n`);
       clients.add(res);
       sysWatch();
@@ -354,7 +373,7 @@ export function createLabServer(opts) {
 
     if (url.pathname === '/api/state') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify(hello()));
+      return res.end(JSON.stringify(hello(seesOutput(req))));
     }
 
     let rel = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -601,7 +620,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
@@ -626,6 +645,7 @@ async function main() {
   if (opts.lan) {
     console.log('LAN mode: viewable from other devices at ' + lanAddresses().map((a) => `http://${a}:${opts.port}`).join(' , '));
     console.log('(hook posts are still accepted from this machine only)');
+    if (opts.lanOutput) console.log('(other devices also see the last line that a background command wrote)');
   }
   const bye = async () => {
     if (ipc) { clearTimeout(handoffTimer); await new Promise((r) => sendHandoff(r)); }

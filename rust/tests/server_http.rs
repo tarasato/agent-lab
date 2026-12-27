@@ -182,7 +182,7 @@ async fn modes_and_boot_per_process() {
     let a = start(o).await;
     let b = start(opts(tmp.path())).await;
     assert_ne!(a.boot, b.boot);
-    assert_eq!(a.h.hello().await.unwrap().modes, ["demo", "tail"]);
+    assert_eq!(a.h.hello(true).await.unwrap().modes, ["demo", "tail"]);
     a.h.close().await;
     b.h.close().await;
 }

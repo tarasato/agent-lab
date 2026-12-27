@@ -1,11 +1,11 @@
 //! What Claude Code runs in the background (owner: files). Port of lib/bgtasks.mjs: where a job starts
 //! and ends, and how far it says it is, is documented there. Read-only; only an id, a masked
-//! description, times, a state and numbers leave this module.
+//! description, times, a state, numbers and the last line of its output (masked, cut) leave this module.
 
 use crate::event::{JobNews, Progress};
 use crate::js::{date_parse, js_regex, js_round, mtime_ms, truthy, utf16_len, JsNum};
 use crate::mapping::{command_head, safe_key, station_for};
-use crate::redact::{short_value, NAME_MAX};
+use crate::redact::{redact_text, short_line, short_value, NAME_MAX};
 use crate::state::{job_rank, Job, Session, DONE_KEEP_MS, JOBS_MAX};
 use crate::workflow::{field, num_value, parse_line, read_from, read_tail_text, READ_CHUNK_MAX};
 use indexmap::IndexMap;
@@ -49,7 +49,7 @@ fn pattern(src: &str) -> Regex {
 }
 
 static ANSI: LazyLock<Regex> =
-    LazyLock::new(|| js_regex(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", ""));
+    LazyLock::new(|| js_regex(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-Z\\^-~]", ""));
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| {
     pattern("{WORD}(?:pass|passed|passing|ok|fail|failed|failing|failure|failures|succeeded|skipped|correct)(?:[^A-Za-z]|$)")
 });
@@ -110,6 +110,28 @@ pub fn progress_of(text: &str) -> Option<Progress> {
     p.of.map_or(more(p.pct, 100.0), |of| more(p.n, of.0)).then_some(p)
 }
 
+/// A date with a time, or a time in brackets or with AM / PM, in front of a line: the lab knows when it came.
+static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    let src = r"^\s*(?:[\[(]?[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]+)?(?:Z| ?[+-][0-9]{2}:?[0-9]{2})?[\])]?|[\[(][0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?(?: ?[AP]M)?[\])]|[0-9]{1,2}:[0-9]{2}:[0-9]{2} ?[AP]M)[\s:|,-]*";
+    js_regex(src, "")
+});
+static HOME: LazyLock<Regex> =
+    LazyLock::new(|| js_regex(r#"(?:\/home|\/Users|[A-Za-z]:\\Users)[\\/][^\\/\s:"']+"#, ""));
+static CONTROL: LazyLock<Regex> = LazyLock::new(|| js_regex(r"[\x00-\x1f\x7f]+", ""));
+static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]").unwrap());
+/// Claude Code closes the output file of a command that is over with a line like this.
+static CLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(?:exited with code -?[0-9]+|killed)\]$").unwrap());
+
+/// `lastLine(text)`: the last line of an output with something to read in it, masked and cut, else "".
+/// A spinner or a ruler says nothing.
+pub fn last_line(text: &str) -> String {
+    let all = redact_text(&ANSI.replace_all(text, "")); // a key can take several lines
+    let line = all.rsplit(['\r', '\n', '\u{8}']).find(|l| WORDS.is_match(l) && !CLOSING.is_match(l)).unwrap_or("");
+    let bare = STAMP.replace(line, "");
+    let line = if WORDS.is_match(&bare) { &bare } else { line };
+    short_line(&CONTROL.replace_all(&HOME.replace_all(line, "~"), " "))
+}
+
 // ------------------------------------------------------------ what the lab does not know yet
 
 /// A job as the files tell it.
@@ -139,7 +161,7 @@ pub fn job_events<'a>(ses: &Session, jobs: impl IntoIterator<Item = &'a Found>, 
             continue;
         }
         let mut tell = |ts: f64, run: &str| {
-            let bg = JobNews { id: job.id.clone(), progress: job.progress };
+            let bg = JobNews { id: job.id.clone(), progress: job.progress, last: job.last.clone() };
             out.push((
                 ts,
                 json!({ "ts": num_value(ts), "sid": ses.id, "aid": job.aid, "type": "background", "tool": tool,
@@ -313,7 +335,7 @@ impl Jobs {
     }
 }
 
-/// When a job last wrote something, and how far it says it is.
+/// When a job last wrote something, and how far it says it is, else what it wrote.
 fn look(dir: Option<&Path>, found: &mut Found) {
     let watch = found.tool == "Monitor";
     let own = || dir.map(|d| d.join(format!("{}.output", found.job.id)));
@@ -324,15 +346,14 @@ fn look(dir: Option<&Path>, found: &mut Found) {
         return;
     }
     found.seen = now;
-    let p = &mut found.job.progress;
-    p.said = Some(JsNum(js_round(mtime_ms(&st))));
-    if watch {
-        return; // the lines of a watch are news, not progress
-    }
+    let said = Some(JsNum(js_round(mtime_ms(&st))));
+    found.job.progress.said = said;
     let Some((text, from, _)) = read_tail_text(&file, TAIL_BYTES) else { return };
     // not half a line
-    let first = if from > 0 { text.find(['\r', '\n', '\u{8}']).unwrap_or(text.len()) } else { 0 };
-    *p = Progress { said: p.said, ..progress_of(&text[first..]).unwrap_or_default() };
+    let text = &text[if from > 0 { text.find(['\r', '\n', '\u{8}']).unwrap_or(text.len()) } else { 0 }..];
+    let far = if watch { None } else { progress_of(text) }; // the lines of a watch are news, not progress
+    found.job.last = if far.is_some() { None } else { Some(last_line(text)).filter(|l| !l.is_empty()) };
+    found.job.progress = Progress { said, ..far.unwrap_or_default() };
 }
 
 /// The transcripts of the head and of the sub-agents at work of a session (a job ends with the agent

@@ -49,6 +49,43 @@ async fn headers_and_frame_order_retry_snapshot_then_live() {
 }
 
 #[tokio::test]
+async fn what_a_job_wrote_last_only_for_this_machine_unless_the_option_says_so() {
+    use agent_lab::server::http::HttpOpts;
+    let tmp = TempDir::new("sse");
+    for lan_output in [false, true] {
+        let mut o = opts(tmp.path());
+        o.lan = true;
+        let http_opts = HttpOpts { root: o.root.clone(), lan: true, lan_output, port: 0 };
+        let s = serve(o, http_opts, T0, |_| {}).await;
+        let addr = format!("127.0.0.1:{}", s.port()).parse().unwrap();
+        let job = |last: &str| {
+            let bg = json!({ "id": "b1", "said": T0, "last": last });
+            json!({ "ts": T0, "sid": "s1", "aid": "main", "type": "background", "runState": "running", "label": "App", "bg": bg })
+        };
+        s.h.publish(vec![tool("s1", "main", T0), job("ready on :3000")]);
+        s.flush().await;
+        let (mut here, mut there) = (Sse::connect(addr).await, Sse::connect_as(addr, "192.168.1.5:6767").await);
+        s.h.publish(vec![job("GET /login 200"), tool("s1", "main", T0 + 1.0)]);
+        for (c, host, sees) in [(&mut here, "localhost", true), (&mut there, "192.168.1.5:6767", lan_output)] {
+            let state = request(addr, "GET", "/api/state", Some(host), &[], b"").await.unwrap().json();
+            let (hello, evs) = (parse_frame(&c.frame().await).1, parse_frame(&c.frame().await).1);
+            let row = |v: &Value| v["state"]["sessions"]["s1"]["background"][0].clone();
+            assert_eq!(
+                (row(&hello)["label"].as_str(), evs[0]["bg"]["said"].as_f64()),
+                (Some("App"), Some(T0)),
+                "all the rest"
+            );
+            assert_eq!(evs.as_array().unwrap().len(), 2);
+            let got = [row(&state)["last"].clone(), row(&hello)["last"].clone(), evs[0]["bg"]["last"].clone()];
+            let want = ["GET /login 200", "ready on :3000", "GET /login 200"];
+            assert_eq!(got, want.map(|w| if sees { json!(w) } else { Value::Null }), "{host} {lan_output}");
+            assert!(sees || evs[0]["bg"].get("last").is_none());
+        }
+        s.h.close().await;
+    }
+}
+
+#[tokio::test]
 async fn no_retry_frame_outside_dev() {
     let tmp = TempDir::new("sse");
     let s = start(opts(tmp.path())).await;

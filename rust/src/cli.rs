@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm", "world"];
 pub const DEFAULT_PORT: u16 = 6767;
 pub const USAGE: &str =
-    "agent-lab [--port 6767] [--lan] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]";
+    "agent-lab [--port 6767] [--lan] [--lan-output] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--no-agents] [--dev]";
 
 /// Parsed options (parseArgs + hidden test flags).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opts {
     pub port: u16,
     pub lan: bool,
+    /// other devices get the last line of background commands too
+    pub lan_output: bool,
     /// Some("default" | "swarm" | "world") with --demo
     pub demo: Option<String>,
     pub tail: bool,
@@ -86,6 +88,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
     let mut o = Opts {
         port: DEFAULT_PORT,
         lan: false,
+        lan_output: false,
         demo: None,
         tail: false,
         project: None,
@@ -112,6 +115,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
             // Number(undefined) = NaN
             "--port" => port = next(&mut i).map(|v| js_number_arg(&v)).unwrap_or(f64::NAN),
             "--lan" => o.lan = true,
+            "--lan-output" => o.lan_output = true,
             "--demo" => {
                 o.demo = Some("default".into());
                 if let Some(n) = argv.get(i + 1).filter(|n| DEMO_SCENARIOS.contains(&n.as_str())) {
@@ -198,13 +202,17 @@ pub fn banner(port: u16, modes: &[String], project: Option<&str>) -> String {
     format!("Agent Lab running: http://localhost:{port}  (mode: {}{p})", modes.join(" + "))
 }
 
-/// The two --lan lines printed after the banner.
-pub fn lan_lines(port: u16, addrs: &[String]) -> [String; 2] {
+/// The --lan lines printed after the banner. `output`: with --lan-output.
+pub fn lan_lines(port: u16, addrs: &[String], output: bool) -> Vec<String> {
     let urls: Vec<String> = addrs.iter().map(|a| format!("http://{a}:{port}")).collect();
-    [
+    let mut lines = vec![
         format!("LAN mode: viewable from other devices at {}", urls.join(" , ")),
         "(hook posts are still accepted from this machine only)".to_string(),
-    ]
+    ];
+    if output {
+        lines.push("(other devices also see the last line that a background command wrote)".to_string());
+    }
+    lines
 }
 
 /// Non-internal IPv4 addresses, in `Object.values(os.networkInterfaces())` order: libuv walks
@@ -401,13 +409,14 @@ mod tests {
         );
         assert_eq!(banner(6870, &["demo".to_string()], None), "Agent Lab running: http://localhost:6870  (mode: demo)");
         assert_eq!(
-            lan_lines(6767, &["192.168.1.5".into(), "10.0.0.2".into()]),
+            lan_lines(6767, &["192.168.1.5".into(), "10.0.0.2".into()], false),
             [
                 "LAN mode: viewable from other devices at http://192.168.1.5:6767 , http://10.0.0.2:6767".to_string(),
                 "(hook posts are still accepted from this machine only)".to_string(),
             ]
         );
-        assert_eq!(lan_lines(1, &[])[0], "LAN mode: viewable from other devices at ");
+        assert_eq!(lan_lines(1, &[], false)[0], "LAN mode: viewable from other devices at ");
+        assert_eq!(lan_lines(1, &[], true).len(), 3);
         assert_eq!(
             no_project_message(Path::new("/x/projects")),
             "no Claude Code project transcripts found under /x/projects"

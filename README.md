@@ -31,7 +31,7 @@ Claude Code can leave a command running beside the conversation: a Bash call wit
 
 A bar that fills shows numbers that the program printed itself, such as `6/12` or `45%` near the end of its output. Most programs print none. Then the bar only moves, and the card says how long ago the last output came. The Lab estimates nothing. What is over stays for a while: ten minutes in the side panel and on a node, one minute in a city.
 
-No hook reports the end of such a command, so the server follows the transcripts (`lib/bgtasks.mjs`): the launch, the notice at the end, and the last 4 KB of the output file for the numbers. A job ends with its session and with the sub-agent that started it. Try `npm run demo:world`.
+No hook reports the end of such a command, so the server follows the transcripts (`lib/bgtasks.mjs`): the launch, the notice at the end, and the last 4 KB of the output file for the numbers or the last line. A job ends with its session and with the sub-agent that started it. Try `npm run demo:world`.
 
 ## What you see
 
@@ -186,6 +186,7 @@ npm run demo:world # demo of three countries: one asleep, messages across the se
 npm run tail       # read the latest project's transcripts (read-only), no hooks needed
 node server.mjs --tail <folder under ~/.claude/projects>   # pick the project
 node server.mjs --lan  # also viewable from a phone on the LAN (default: 127.0.0.1 only)
+node server.mjs --lan --lan-output  # the phone also sees the last line that a background command wrote
 npm test           # unit tests (node:test)
 npm run dev        # for working on Agent Lab: auto restart + live reload (see Dev mode below)
 npm run build:web  # after editing web/: type check + compile to public/*.js and lib/*.mjs (needs npm install)
@@ -337,7 +338,7 @@ $s.Save()
 - Nothing leaves the machine: the server listens on `127.0.0.1` only (unless `--lan`) and makes no outbound calls.
 - `POST /hook` and `POST /statusline` are accepted only from this machine and refused for browser requests (an `Origin` header or a non-JSON content type), so other web pages cannot inject events.
 - **No message text on the live stream, in the event log, cards or tooltips.** Tool inputs are reduced to short summaries: file name (no path), the first word(s) of a command (e.g. `git push`), the host of a URL, the MCP tool name. Prompts and messages are never shown there — only where they came from (Telegram / terminal).
-- **Background work** shows the description that the agent gave the command (redacted, at most as long as an agent's name), or the first word(s) of the command when it has none. Of the output only the progress numbers and the time of the last line leave the server.
+- **Background work** shows the description that the agent gave the command (redacted, at most as long as an agent's name), or the first word(s) of the command when it has none. Of the output only the progress numbers, the time of the last line and, when there are no numbers, that line itself leave the server. The line is redacted like the thought log, cut to 120 letters and has `~` instead of a home folder. It goes only to a browser on this machine (by a loopback address, or by the machine's own LAN address); other devices get everything else, unless the server runs with `--lan-output`.
 - **The thought log is the only place message text appears, and it is local-only.** `GET /api/agent/<sid>/<aid>/thoughts` reads the transcript on demand (at most 2 MB scanned, 64 KB per answer, 5 requests / s), answers only a loopback socket on an allowed host (LAN devices get 403 even with `--lan`), sends `Cache-Control: no-store` and no CORS headers, and every text passes through redaction and a 2000-character cap. It is never put on the SSE stream, in snapshots, in the dev hand-over or in the state; system reminders and meta records are dropped.
 - **Repos:** repo events carry only the folder name, the branch and a hashed key (`sha1(root)`, 12 hex). Absolute paths stay in server memory; the hook's file paths are used for the lookup and never stored in events.
 - **Cross-session messages** carry session ids / names only (who sent to whom, and when), never the body.

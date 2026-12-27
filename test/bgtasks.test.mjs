@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { JobReader, jobEvents, progressOf } from '../lib/bgtasks.mjs';
+import http from 'node:http';
+import { JobReader, jobEvents, lastLine, progressOf } from '../lib/bgtasks.mjs';
 import { createState, applyEvent, snapshot, DONE_KEEP_MS, JOBS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
-import { createLabServer } from '../server.mjs';
+import { createLabServer, parseArgs } from '../server.mjs';
 
 const T0 = Date.parse('2026-12-19T10:00:00Z'), SID = 'abc-1';
 const iso = (s) => new Date(T0 + s * 1000).toISOString();
@@ -100,7 +101,20 @@ test('how far: the last word counts, a finished part says nothing about the next
   assert.deepEqual(progressOf('[1/9] a\n' + '\n\r\n'.repeat(90) + 'x\n'.repeat(19)), { n: 1, of: 9 });
 });
 
-test('a job: who, what, since when and how it ended; never its command, output or path', (t) => {
+test('what it wrote last: a line with something to read, without its time, masked and cut', () => {
+  for (const [text, want] of [
+    ['one\ntwo\n\n', 'two'], [' 10 files\r 20 files\r', '20 files'], ['ready\n⠋\x08⠙\x08⠹', 'ready'], ['done\n=====\n  \n', 'done'], ['', ''], ['***\n---', ''],
+    ['\x1b[32m✓\x1b[0m built in 231 ms\x1b(B\x1b[m', '✓ built in 231 ms'], ['\x1b[>4;2mhi\x1b]0;title\x07', 'hi'], ['a\tb\x07c', 'a b c'], ['สวัสดี', 'สวัสดี'],
+    ['2026-12-19T10:00:05.123Z INFO ready', 'INFO ready'], ['[2026-12-19 10:00:05] ready', 'ready'], ['2026-12-19 10:00:05,5 - ready', 'ready'], ['[10:00:05] ready', 'ready'], ['1:00:05 PM [vite] ready', '[vite] ready'],
+    ['00:12:30 elapsed', '00:12:30 elapsed'], ['2026-12-19 10:00:05', '2026-12-19 10:00:05'], // a duration, and a line that is nothing else
+    ['error in /home/anna/app/src/map.ts:12', 'error in ~/app/src/map.ts:12'], ['C:\\Users\\Bob\\app and "/Users/eve"', '~\\app and "~"'],
+    ['login with password=hunter2hunter2 as anna', 'login with password=*** as anna'], ['export API_KEY=hunter2', 'export API_KEY=***'], ['-----BEGIN PRIVATE KEY-----\nMIIEabc\nxyz12\n', ''],
+    ['ready on :3000\n\n[exited with code 0]\n', 'ready on :3000'], ['ready\n[killed]\n', 'ready'], ['\n[exited with code -1]\n', ''], ['[killed] 3 jobs\n', '[killed] 3 jobs'], // the first three end with a line of Claude Code
+    ['word '.repeat(60), 'word '.repeat(23) + 'word…'],
+  ]) assert.equal(lastLine(text), want, JSON.stringify(text));
+});
+
+test('a job: who, what, since when and how it ended; never its command or a path to its files', (t) => {
   const h = lab(t);
   h.start(5, 'b1', { command: 'cd /srv/maps && ./draw --key hunter2hunter2 harbour > /srv/out.log', description: 'Draw the harbour, password=hunter2hunter2' });
   h.start(6, 'b2', { command: 'npm run build -- --secret-flag' }, 'main', 120); // moved there after two minutes
@@ -151,7 +165,7 @@ test('a watch: what it sees ends nothing, its time does', (t) => {
   h.write('w1', 'ship 3/9 came in\n', 4);
   h.round(5);
   const w = h.jobs.find((j) => j.id === 'w1');
-  assert.deepEqual([w.kind, w.label, w.station, w.said, w.n], ['watch', 'Watch the harbour', 'flask', T0 + 4000, undefined]);
+  assert.deepEqual([w.kind, w.label, w.station, w.said, w.n, w.last], ['watch', 'Watch the harbour', 'flask', T0 + 4000, undefined, 'ship 3/9 came in']);
   h.notice(6, '<task-id>w1</task-id>\n<summary>Monitor event: "Watch the harbour"</summary>\n<event><status>failed</status></event>');
   assert.deepEqual(h.round(7), []);
   h.notice(1801, '<task-id>w1</task-id>\n<summary>Monitor event: "Watch the harbour"</summary>\n<event>[Monitor expired after 30m with 1 event]</event>');
@@ -177,6 +191,67 @@ test('the numbers of a job: what it prints and when it last did', (t) => {
   h.end(15, 'b1', 'failed');
   h.round(16);
   assert.deepEqual([h.jobs[0].state, h.jobs[0].pct], ['failed', 55.5], 'it ended there');
+});
+
+test('a job without numbers tells what it wrote last, also after its end; one with numbers does not', (t) => {
+  const h = lab(t), last = () => h.jobs[0].last;
+  h.start(1, 'b1', { command: 'make' });
+  h.write('b1', 'listening on :8080\n', 2);
+  h.round(3);
+  assert.equal(last(), 'listening on :8080');
+  h.write('b1', 'token=hunter2hunter2 for /home/anna/x\n', 4);
+  h.round(5);
+  assert.deepEqual([last(), h.jobs[0].said], ['token=*** for ~/x', T0 + 4000]);
+  assert.deepEqual(h.round(6), []);
+  h.write('b1', '[1/9] a\n', 7);
+  h.round(8);
+  assert.deepEqual([last(), h.jobs[0].n], [undefined, 1]);
+  h.write('b1', 'cannot find map.ts\n', 9);
+  h.round(10);
+  h.write('b1', 'cannot find map.ts\n\n[exited with code 1]\n', 11); h.end(11, 'b1', 'failed');
+  assert.deepEqual(h.round(12), [['failed', 'b1']]);
+  assert.equal(last(), 'cannot find map.ts');
+  assert.doesNotMatch(JSON.stringify([snapshot(h.state), h.sent]), /hunter2|anna/);
+  const ev = (bg) => sanitizeEvent({ ts: T0, sid: SID, type: 'background', runState: 'running', bg: { id: 'b', ...bg } }).bg;
+  assert.deepEqual([ev({ last: 5 }), ev({ last: ' ' }), ev({ last: 'password=hunter2hunter2\nx' })], [{ id: 'b' }, { id: 'b' }, { id: 'b', last: 'password=*** x' }], 'masked once more on its way in');
+});
+
+test('what a job wrote last goes to a browser on this machine, to other devices only with --lan-output', async (t) => {
+  const make = (more) => {
+    const l = createLabServer({ port: 0, projectsRoot: os.tmpdir(), sys: false, backfill: false, repos: false, ...more });
+    const job = (last) => l.publish([{ ts: Date.now(), sid: SID, aid: 'main', type: 'background', runState: 'running', label: 'App', station: 'flask', bg: { id: 'b1', said: Date.now(), last } }]);
+    t.after(() => l.close());
+    l.publish([{ ts: Date.now(), sid: SID, aid: 'main', type: 'prompt' }]); job('ready on :3000');
+    return { l, job };
+  };
+  /** Who asks: from this address, to that one, by this name. What comes: the job in the state, in the stream, and in its news. */
+  const ask = ({ l, job }, from, to, host) => {
+    const got = [], call = (url) => {
+      let body = '';
+      const res = { writeHead() { return res; }, write(s) { body += s; got.push(s); return true; }, end(s = '') { body += s; }, on() { return res; }, once() { return res; } };
+      const req = Object.assign(new http.IncomingMessage(null), { method: 'GET', url, headers: { host } });
+      Object.defineProperty(req, 'socket', { value: { remoteAddress: from, localAddress: to, setTimeout() {}, setNoDelay() {}, setKeepAlive() {}, on() {} } });
+      l.server.emit('request', req, res);
+      return body;
+    };
+    const state = JSON.parse(call('/api/state')).state.sessions[SID].background[0];
+    call('/stream'); job('GET /login 200');
+    const frame = (event) => JSON.parse(got.find((s) => s.startsWith(`event: ${event}\n`)).split('data: ')[1]);
+    assert.equal(state.label, 'App'); assert.ok(frame('ev')[0].bg.said, 'everything else is told');
+    const seen = [state.last, frame('snapshot').state.sessions[SID].background[0].last, frame('ev')[0].bg.last];
+    assert.ok(seen.every((x) => !!x === !!seen[0]), seen.join());
+    return !!seen[0];
+  };
+  const lan = make({ lan: true }), here = '192.168.1.2', phone = '192.168.1.20';
+  assert.ok(ask(lan, '127.0.0.1', '127.0.0.1', 'localhost:6767') && ask(lan, '::1', '::1', '[::1]:6767') && ask(make({}), '127.0.0.1', '127.0.0.1', '127.0.0.1'));
+  assert.ok(ask(lan, here, here, here + ':6767'), 'the machine itself, by its LAN address');
+  assert.equal(ask(lan, phone, here, here + ':6767'), false, 'a phone');
+  assert.equal(ask(lan, phone, here, phone), false);
+  assert.equal(ask(lan, phone, here, 'localhost'), false);
+  assert.equal(ask(lan, '127.0.0.1', '127.0.0.1', here + ':6767'), false, 'a tunnel');
+  for (const from of ['127.0.0.1', here]) assert.equal(ask(lan, from, from, 'evil.example'), false, 'a page that got a name for this address');
+  assert.ok(ask(make({ lan: true, lanOutput: true }), phone, here, here + ':6767'));
+  assert.deepEqual([parseArgs(['--lan']).lanOutput, parseArgs(['--lan', '--lan-output']).lanOutput], [false, true]);
 });
 
 test('half lines wait, long transcripts take several rounds, a replaced file starts again', (t) => {
@@ -280,6 +355,8 @@ test('jobEvents: nothing for a list that is up to date', () => {
   assert.deepEqual(jobEvents({ id: 's', background: [row] }, [job], 20), []);
   assert.equal(jobEvents({ id: 's', background: [row] }, [{ ...job, n: 2 }], 20)[0].bg.n, 2);
   assert.equal(jobEvents({ id: 's', background: [row] }, [{ ...job, n: undefined, of: undefined }], 20)[0].bg.n, undefined);
+  assert.equal(jobEvents({ id: 's', background: [{ ...row, said: 8 }] }, [{ ...job, last: 'x' }], 20)[0].bg.last, 'x');
+  assert.deepEqual(jobEvents({ id: 's', background: [row] }, [{ ...job, last: 'x' }], 20), [], 'a text without a newer time is no news');
   assert.deepEqual(jobEvents({ id: 's' }, [{ ...job, endedAt: 7, state: 'done' }], 20).map((e) => [e.ts, e.runState]), [[5, 'running'], [7, 'done']]);
 });
 

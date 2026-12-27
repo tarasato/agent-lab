@@ -6,7 +6,7 @@
 #[path = "server_util.rs"]
 mod util;
 
-use agent_lab::server::http::{query_param, safe_id, thoughts_local, thoughts_path};
+use agent_lab::server::http::{query_param, safe_id, sees_output, thoughts_local, thoughts_path};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -187,6 +187,25 @@ fn local_only_needs_a_loopback_socket_and_a_loopback_host() {
         assert!(!thoughts_local(ip("127.0.0.1"), Some(host)), "{host}");
     }
     assert!(!thoughts_local(ip("127.0.0.1"), None));
+}
+
+#[test]
+fn the_output_of_jobs_needs_a_browser_on_this_machine() {
+    let sees = |peer: &str, local: &str, host: &str| {
+        sees_output(peer.parse().unwrap(), Some(local.parse().unwrap()), Some(host), false)
+    };
+    let (here, phone) = ("192.168.1.2", "192.168.1.20");
+    assert!(sees("127.0.0.1", "127.0.0.1", "localhost:6767") && sees("::1", "::1", "[::1]"));
+    assert!(sees(here, here, "192.168.1.2:6767"), "the machine itself, by its LAN address");
+    assert!(!sees(phone, here, "192.168.1.2:6767"), "a phone");
+    assert!(!sees(phone, here, phone) && !sees(phone, here, "localhost"));
+    assert!(!sees("127.0.0.1", "127.0.0.1", "192.168.1.2:6767"), "a tunnel");
+    assert!(
+        !sees("127.0.0.1", "127.0.0.1", "evil.example") && !sees(here, here, "evil.example"),
+        "a page that got a name for it"
+    );
+    assert!(!sees_output(here.parse().unwrap(), None, Some(here), false));
+    assert!(sees_output(phone.parse().unwrap(), None, None, true));
 }
 
 #[test]

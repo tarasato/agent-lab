@@ -63,6 +63,8 @@ export interface JobNews {
   pct?: number;
   /** when it last wrote something, ms */
   said?: number;
+  /** what it wrote last, when it tells no numbers: one line, masked and cut. Other devices do not get it (server) */
+  last?: string;
 }
 
 /** One event after sanitizeEvent (hook / transcript / demo → reducer → SSE `ev`). */

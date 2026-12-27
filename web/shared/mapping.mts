@@ -1,6 +1,6 @@
 // Event -> lab animation mapping and tool-input summaries.
 // Pure ES module (no Node imports) so the hook script, server, browser (guide) and tests share it.
-import { short, redact, NAME_MAX } from './redact.mjs';
+import { short, shortLine, redact, NAME_MAX } from './redact.mjs';
 import type { JobNews, LabEvent, PromptSource, StatusLine, TalkKind, TokenRate } from './types.mjs';
 
 // Raw JSON from Claude Code (hook payloads, statusline stdin, tool inputs): read field by field,
@@ -408,13 +408,15 @@ export function statuslineFields(d: Json | null | undefined): StatusLine {
   return out as StatusLine;
 }
 
-/** News of a background job: its id and plain numbers, nothing else gets through. */
+/** News of a background job: its id, plain numbers and its last line, nothing else gets through. */
 function jobNews(b: Json | null | undefined): JobNews | null {
   if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !SAFE_KEY.test(b.id)) return null;
   const out: JobNews = { id: b.id };
   if (Number.isInteger(b.n) && Number.isInteger(b.of) && b.n >= 0 && b.n <= b.of && b.of > 0 && b.of <= 1e9) { out.n = b.n; out.of = b.of; }
   if (Number.isFinite(b.pct) && b.pct >= 0 && b.pct <= 100) out.pct = Math.round(b.pct * 10) / 10;
   if (Number.isFinite(b.said) && b.said > 0) out.said = Math.round(b.said);
+  const last = typeof b.last === 'string' ? shortLine(b.last) : '';
+  if (last) out.last = last;
   return out;
 }
 

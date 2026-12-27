@@ -78,7 +78,8 @@ impl Queue {
 #[derive(Debug, Default)]
 pub struct Clients {
     next: ClientId,
-    map: IndexMap<ClientId, Shared>,
+    /// queue, and does it get the output of jobs?
+    map: IndexMap<ClientId, (Shared, bool)>,
 }
 
 impl Clients {
@@ -86,17 +87,18 @@ impl Clients {
         Self::default()
     }
     /// Register a client whose queue already holds `initial` frames (written before any live frame).
-    pub fn add(&mut self, initial: Vec<String>) -> (ClientId, SseBody) {
+    /// `output`: may it see what background jobs wrote?
+    pub fn add(&mut self, initial: Vec<String>, output: bool) -> (ClientId, SseBody) {
         let q = Queue { q: initial.into_iter().map(|f| (Bytes::from(f), false)).collect(), ..Queue::default() };
         let shared = Arc::new(Mutex::new(q));
         self.next += 1;
-        self.map.insert(self.next, shared.clone());
+        self.map.insert(self.next, (shared.clone(), output));
         (self.next, SseBody { q: shared, on_drop: None })
     }
     /// Returns true when the client was known (the caller then runs sysWatch).
     pub fn remove(&mut self, id: ClientId) -> bool {
         match self.map.shift_remove(&id) {
-            Some(s) => {
+            Some((s, _)) => {
                 lock(&s).close();
                 true
             }
@@ -109,12 +111,13 @@ impl Clients {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
-    /// Write one frame to every client; clients whose body is gone, or that stalled past
-    /// [`MAX_QUEUED_BYTES`], are dropped (ids returned).
-    pub fn broadcast(&mut self, frame: &str) -> Vec<ClientId> {
+    /// Write one frame to every client, or `less` to those that do not get the output of jobs; clients
+    /// whose body is gone, or that stalled past [`MAX_QUEUED_BYTES`], are dropped (ids returned).
+    pub fn broadcast(&mut self, frame: &str, less: Option<&str>) -> Vec<ClientId> {
         let b = Bytes::copy_from_slice(frame.as_bytes());
-        let gone: Vec<ClientId> =
-            self.map.iter().filter(|(_, s)| !lock(s).push_live(b.clone())).map(|(id, _)| *id).collect();
+        let less = less.map_or(b.clone(), |f| Bytes::copy_from_slice(f.as_bytes()));
+        let write = |(s, output): &(Shared, bool)| lock(s).push_live(if *output { b.clone() } else { less.clone() });
+        let gone: Vec<ClientId> = self.map.iter().filter(|(_, c)| !write(c)).map(|(id, _)| *id).collect();
         for id in &gone {
             self.map.shift_remove(id);
         }
@@ -122,7 +125,7 @@ impl Clients {
     }
     /// `res.end()` for everyone (close()).
     pub fn close_all(&mut self) {
-        for s in self.map.values() {
+        for (s, _) in self.map.values() {
             lock(s).close();
         }
         self.map.clear();
@@ -191,9 +194,9 @@ mod tests {
     #[tokio::test]
     async fn initial_frames_first_then_live_then_end() {
         let mut c = Clients::new();
-        let (id, mut body) = c.add(vec!["a".into(), "b".into()]);
+        let (id, mut body) = c.add(vec!["a".into(), "b".into()], true);
         assert_eq!(c.len(), 1);
-        assert!(c.broadcast("c").is_empty());
+        assert!(c.broadcast("c", None).is_empty());
         c.close_all();
         let mut got = Vec::new();
         while let Some(f) = body.frame().await {
@@ -206,30 +209,43 @@ mod tests {
     #[test]
     fn drop_guard_runs_once_and_dead_clients_are_pruned() {
         let mut c = Clients::new();
-        let (id, mut body) = c.add(Vec::new());
+        let (id, mut body) = c.add(Vec::new(), true);
         let hit = Arc::new(AtomicBool::new(false));
         let h = hit.clone();
         body.on_drop(move || h.store(true, Ordering::SeqCst));
         drop(body);
         assert!(hit.load(Ordering::SeqCst));
-        assert_eq!(c.broadcast("x"), vec![id]);
+        assert_eq!(c.broadcast("x", None), vec![id]);
         assert!(c.is_empty());
+    }
+
+    #[tokio::test]
+    async fn who_does_not_get_the_output_of_jobs_gets_the_other_frame() {
+        let mut c = Clients::new();
+        let ((_, mut here), (_, mut there)) = (c.add(Vec::new(), true), c.add(Vec::new(), false));
+        c.broadcast("all", None);
+        c.broadcast("full", Some("less"));
+        for (body, want) in [(&mut here, "full"), (&mut there, "less")] {
+            for w in ["all", want] {
+                assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), w);
+            }
+        }
     }
 
     #[tokio::test]
     async fn stalled_client_is_cut_and_its_queue_freed() {
         let mut c = Clients::new();
         let big = "x".repeat(MAX_QUEUED_BYTES); // initial frames do not count
-        let (id, mut body) = c.add(vec![big]);
-        let (ok, mut ok_body) = c.add(Vec::new());
+        let (id, mut body) = c.add(vec![big], true);
+        let (ok, mut ok_body) = c.add(Vec::new(), true);
         let frame = "y".repeat(64 * 1024);
         let mut cut = Vec::new();
         for _ in 0..(MAX_QUEUED_BYTES / frame.len()) {
-            assert!(c.broadcast(&frame).is_empty());
+            assert!(c.broadcast(&frame, None).is_empty());
             // the healthy client keeps reading
             assert_eq!(ok_body.frame().await.unwrap().unwrap().into_data().unwrap().len(), frame.len());
         }
-        cut.extend(c.broadcast(&frame));
+        cut.extend(c.broadcast(&frame, None));
         assert_eq!(cut, vec![id], "the stalled one goes, the reader stays");
         assert_eq!(c.len(), 1);
         assert_eq!(lock(&body.q).q.len(), 0, "queue freed at once");

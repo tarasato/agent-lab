@@ -39,6 +39,8 @@ fn is_connection_error(e: &std::io::Error) -> bool {
 pub struct HttpOpts {
     pub root: PathBuf,
     pub lan: bool,
+    /// other devices get the last line of background commands too
+    pub lan_output: bool,
     pub port: u16,
 }
 
@@ -56,19 +58,20 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-/// `hostAllowed(req)`: strip a trailing `:\d+`, lowercase; localhost / 127.0.0.1 / [::1] (always true with --lan).
-pub fn host_allowed(host: Option<&str>, lan: bool) -> bool {
-    if lan {
-        return true;
-    }
+/// `hostName(req)`: the Host header without a trailing `:\d+`, in lower case.
+fn host_name(host: Option<&str>) -> String {
     let h = host.unwrap_or("");
     let digits = h.trim_end_matches(|c: char| c.is_ascii_digit());
     let h = match digits.strip_suffix(':') {
         Some(rest) if digits.len() < h.len() => rest,
         _ => h,
     };
-    let h = h.to_lowercase();
-    h == "localhost" || h == "127.0.0.1" || h == "[::1]"
+    h.to_lowercase()
+}
+
+/// `hostAllowed(req)`: localhost / 127.0.0.1 / [::1] (always true with --lan).
+pub fn host_allowed(host: Option<&str>, lan: bool) -> bool {
+    lan || matches!(host_name(host).as_str(), "localhost" | "127.0.0.1" | "[::1]")
 }
 
 /// Peer is 127.0.0.1, ::1 or ::ffff:127.0.0.1.
@@ -86,6 +89,8 @@ pub const THOUGHTS_WINDOW: std::time::Duration = std::time::Duration::from_milli
 /// Per-connection state (Node keys it by the socket in a WeakMap).
 #[derive(Default)]
 pub struct Conn {
+    /// the address of this machine that the connection came to
+    local: Option<IpAddr>,
     /// recent thought-log request times
     thought_hits: std::sync::Mutex<Vec<std::time::Instant>>,
 }
@@ -125,19 +130,20 @@ pub fn thoughts_local(peer: IpAddr, host: Option<&str>) -> bool {
     if !loop_ip {
         return false;
     }
-    let h = host.unwrap_or("");
-    // `.replace(/:\d+$/, '')`
-    let digits = h.trim_end_matches(|c: char| c.is_ascii_digit());
-    let h = match digits.strip_suffix(':') {
-        Some(rest) if digits.len() < h.len() => rest,
-        _ => h,
-    };
-    let h = h.to_lowercase();
+    let h = host_name(host);
     let dotted = || {
         let mut parts = h.strip_prefix("127.").map(|r| r.split('.').collect::<Vec<_>>()).unwrap_or_default();
         parts.len() == 3 && parts.iter_mut().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     };
     h == "localhost" || h == "[::1]" || dotted()
+}
+
+/// `seesOutput(req)`: may this browser see what background jobs wrote last? On this machine it may: by
+/// loopback, or by the LAN address of the machine itself (a connection from the very address that it
+/// came to). The Host has to name that address, so a page from elsewhere or a tunnel does not pass.
+/// Others need --lan-output.
+pub fn sees_output(peer: IpAddr, local: Option<IpAddr>, host: Option<&str>, lan_output: bool) -> bool {
+    lan_output || thoughts_local(peer, host) || (local == Some(peer) && host_name(host) == peer.to_string())
 }
 
 /// `url.searchParams.get(k)` (form-urlencoded: `+` = space, percent-decoded, first match).
@@ -463,8 +469,9 @@ pub async fn handle(
         return Ok(thoughts_route(&req, peer, conn, &lab, sid, aid).await);
     }
 
+    let output = sees_output(peer.ip(), conn.local, header_str(&req, HOST).as_deref(), opts.lan_output);
     if pathname == "/stream" {
-        let Some((id, mut sse)) = lab.subscribe().await else {
+        let Some((id, mut sse)) = lab.subscribe(output).await else {
             return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));
         };
         let l = lab.clone();
@@ -479,7 +486,7 @@ pub async fn handle(
     }
 
     if pathname == "/api/state" {
-        let Some(hello) = lab.hello().await else {
+        let Some(hello) = lab.hello(output).await else {
             return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));
         };
         return Ok(with_type(StatusCode::OK, "application/json", Bytes::from(crate::js::stringify(&hello))));
@@ -525,7 +532,8 @@ pub async fn serve(lab: LabHandle, opts: HttpOpts) -> std::io::Result<SocketAddr
             };
             let lab = lab.clone();
             let opts = opts.clone();
-            let conn = std::sync::Arc::new(Conn::default());
+            let local = stream.local_addr().ok().map(|a| a.ip());
+            let conn = std::sync::Arc::new(Conn { local, ..Default::default() });
             tokio::spawn(async move {
                 let svc = hyper::service::service_fn(move |req| {
                     let lab = lab.clone();

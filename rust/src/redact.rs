@@ -192,6 +192,14 @@ pub fn redact_text(input: &str) -> String {
     mask_opaque_values(&s)
 }
 
+/// Room for a line that a program wrote.
+pub const LINE_MAX: usize = 120;
+
+/// `shortLine(input)`: one line of free text, masked as such and cut.
+pub fn short_line(input: &str) -> String {
+    short(&redact_text(input), LINE_MAX)
+}
+
 #[cfg(test)]
 mod redact_text_tests {
     use super::*;

@@ -4,7 +4,7 @@
 
 use crate::event::{JobNews, LabEvent, Lines, Progress, RepoRef, Tokens, EVENT_TYPES};
 use crate::js::{is_finite, js_regex, js_round, js_string, num, truthy, utf16_prefix, JsNum};
-use crate::redact::{short, short_value, NAME_MAX};
+use crate::redact::{short, short_line, short_value, NAME_MAX};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -903,7 +903,7 @@ fn model_ok(m: &str) -> bool {
         && m.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-' | b'[' | b']' | b' '))
 }
 
-/// `jobNews(b)`: the id of a background job and its numbers, else None.
+/// `jobNews(b)`: the id of a background job, its numbers and its last line, else None.
 fn job_news(b: Option<&Value>) -> Option<JobNews> {
     let id = get(b?, "id")?.as_str().filter(|k| safe_key(k))?;
     let f = |k: &str| get(b?, k).filter(|v| is_finite(v)).and_then(num);
@@ -914,7 +914,8 @@ fn job_news(b: Option<&Value>) -> Option<JobNews> {
         }
     }
     p.pct = f("pct").filter(|x| (0.0..=100.0).contains(x)).map(|x| JsNum(js_round(x * 10.0) / 10.0));
-    Some(JobNews { id: id.into(), progress: p })
+    let last = get(b?, "last").and_then(Value::as_str).map(short_line).filter(|l| !l.is_empty());
+    Some(JobNews { id: id.into(), progress: p, last })
 }
 
 /// `sanitizeEvent(ev)`: validate + re-redact; None for anything that is not a known event.

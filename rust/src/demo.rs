@@ -304,6 +304,7 @@ pub fn world_script() -> Vec<Step> {
     let repo =
         |key: &str, name: &str, branch: &str| json!({ "key": key, "name": name, "branch": branch, "kind": "repo" });
     let said = json!({ "said": true });
+    let wrote = |last: &str| json!({ "said": true, "last": last });
     // the sleeping country: active long ago, then quiet
     add(&mut out, 0.0, sc, "main", "session", json!({ "cwd": "cinder-docs", "old": true }));
     add(&mut out, 0.0, sc, "main", "country", json!({ "name": "Cinder", "key": "demo-cinder", "old": true }));
@@ -318,9 +319,9 @@ pub fn world_script() -> Vec<Step> {
     tool(&mut out, 0.1, sc, "main", "Read", "GUIDE.md", 0.2, true);
     add(&mut out, 0.4, sc, "main", "stop", json!({ "old": true }));
     job(&mut out, sc, "main", ["docs", "Docs preview server", "Bash", "npm start"], &[(0.3, "running", said.clone())]);
-    // two servers and a watch run all the time
+    // two servers and a watch run all the time; what the first one wrote last cannot be shown
     let server = ["server", "App dev server", "Bash", "npm start"];
-    job(&mut out, sa, "main", server, &[(0.5, "running", said.clone())]);
+    job(&mut out, sa, "main", server, &[(0.5, "running", wrote("ready on http://localhost:3000"))]);
     let watch = ["deploy", "Watch the deploy", "Monitor", ""];
     job(&mut out, sb, "main", watch, &[(0.5, "running", json!({}))]);
     for r in &mut out {
@@ -369,7 +370,9 @@ pub fn world_script() -> Vec<Step> {
         add(&mut out, 18.0, sa, aid, "agent_stop", json!({}));
     }
     add(&mut out, 11.5, sa, "wa2", "wait", json!({ "tool": "Bash" }));
-    job(&mut out, sa, "main", server, &[(5.0, "running", said.clone()), (13.0, "running", said.clone())]);
+    let news =
+        [(5.0, "running", wrote("GET /login 200 in 12 ms")), (13.0, "running", wrote("compiled /login in 231 ms"))];
+    job(&mut out, sa, "main", server, &news);
     // one job counts its tests, two say a percentage
     let mut news = vec![(2.5, "running", json!({}))];
     for (i, n) in [3, 6, 9, 12, 15, 18, 21, 23].into_iter().enumerate() {
@@ -384,9 +387,11 @@ pub fn world_script() -> Vec<Step> {
     job(&mut out, sa, "wa3", ["build-r", "Production build", "Bash", "npm run build"], &news);
     let mut news = vec![(7.0, "running", json!({}))];
     news.extend([20, 45, 80].into_iter().enumerate().map(|(i, p)| (8.3 + i as f64 * 1.3, "running", share(p))));
-    news.push((12.4, "done", said.clone()));
+    news.push((12.4, "done", said));
     job(&mut out, sb, "wb1", ["contract-r", "Contract tests", "Bash", "npm test"], &news);
-    job(&mut out, sb, "main", watch, &[(9.0, "running", said.clone()), (17.0, "running", said)]);
+    let news =
+        [(9.0, "running", wrote("pod api-7 is ready")), (17.0, "running", wrote("all 3 pods run the new version"))];
+    job(&mut out, sb, "main", watch, &news);
     let jobs = ["Read", "Edit", "Bash", "WebFetch", "mcp__demo__check", "TodoWrite"];
     for i in 2..=50 {
         let aid = format!("wb{i}");

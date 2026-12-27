@@ -316,6 +316,7 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
             tokrate::rate_of(recs, a1["main"] == true, a1["cut"] == true).map_or(Value::Null, |r| r.value())
         }
         "progressOf" => bgtasks::progress_of(&s_of(a0)).map_or(Value::Null, |p| to_value(&p)),
+        "lastLine" => Value::from(bgtasks::last_line(&s_of(a0))),
         "jobEvents" => {
             let ses: state::Session = serde_json::from_value(input["ses"].clone()).expect("session");
             let jobs: Vec<bgtasks::Found> = serde_json::from_value(input["jobs"].clone()).expect("jobs");

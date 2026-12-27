@@ -616,7 +616,7 @@ async fn the_server_ties_panes_and_never_names_a_foreign_session_after_a_claude_
         l.sync();
     })
     .await;
-    let st = s.h.hello().await.unwrap().state;
+    let st = s.h.hello(true).await.unwrap().state;
     let ses = st["sessions"].as_object().unwrap();
     assert_eq!(ses.keys().collect::<Vec<_>>(), ["codex-p1", "herdr-amp-b"]);
     assert_eq!(ses["codex-p1"]["agents"]["main"]["status"], "waiting");

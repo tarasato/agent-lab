@@ -94,7 +94,7 @@ impl Lab {
 }
 
 #[test]
-fn who_what_since_when_and_how_it_ended_but_never_command_output_or_path() {
+fn who_what_since_when_and_how_it_ended_but_never_a_command_or_path() {
     let mut l = Lab::new("job");
     l.tell(json!({ "ts": T0, "sid": SID, "aid": "a7", "type": "agent_start", "label": "Check the maps" }));
     l.follow("a7");
@@ -133,11 +133,37 @@ fn a_watch_ends_with_its_time_a_stopped_task_without_a_notice() {
     assert_eq!(l.round(2), ["b1 running", "w1 running"]);
     let w = &l.jobs()[1];
     assert_eq!((w.kind.as_str(), w.progress.n, w.progress.said.is_some()), ("watch", None, true));
+    assert_eq!(w.last.as_deref(), Some("ship 3/9 came in"));
     l.notice(3, "<task-id>w1</task-id>\n<summary>x</summary>\n<event><status>failed</status></event>");
     l.result("main", 4, "stop", json!({ "message": "Stopped", "task_id": "b1", "task_type": "local_bash" }));
     assert_eq!(l.round(5), ["b1 stopped"]);
     l.notice(1801, "<task-id>w1</task-id>\n<summary>x</summary>\n<event>[Monitor expired after 30m]</event>");
     assert_eq!(l.round(1802), ["w1 stopped"]);
+}
+
+#[test]
+fn without_numbers_the_last_line_is_told_masked_and_kept_at_the_end() {
+    let mut l = Lab::new("last");
+    l.start("main", 1, "b1", json!({ "command": "make" }));
+    // each text with its own time: one that is no newer than the last is no news
+    let mut look = |s: u32, text: &str| {
+        fs::write(l.output("b1"), text).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(T0 as u64 / 1000 + u64::from(s));
+        fs::File::options().write(true).open(l.output("b1")).unwrap().set_modified(at).unwrap();
+        l.round(s);
+        (l.jobs()[0].last.clone(), l.jobs()[0].progress.n.map(|n| n.0))
+    };
+    assert_eq!(look(2, ""), (None, None));
+    assert_eq!(look(3, "one\nlistening on :8080\n").0.as_deref(), Some("listening on :8080"));
+    let secret = look(4, "x\ntoken=hunter2hunter2 for /home/anna/x\n");
+    assert_eq!(secret.0.as_deref(), Some("token=*** for ~/x"));
+    assert_eq!(look(5, "[1/9] a\n"), (None, Some(1.0)), "its own numbers say more");
+    assert_eq!(look(6, &"x".repeat(5000)), (None, None), "not the end of a line that is too long");
+    assert_eq!(look(7, "cannot find map.ts\n").0.as_deref(), Some("cannot find map.ts"));
+    fs::write(l.output("b1"), "cannot find map.ts\n\n[exited with code 1]\n").unwrap();
+    l.end(8, "b1", "failed");
+    assert_eq!(l.round(9), ["b1 failed"]);
+    assert_eq!(l.jobs()[0].last.as_deref(), Some("cannot find map.ts"));
 }
 
 #[test]

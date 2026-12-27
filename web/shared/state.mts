@@ -121,12 +121,12 @@ function background(state: LabState, ev: LabEvent, ts: number): void {
   const i = rows.findIndex((j) => j.id === bg.id), was = rows[i], over = runState !== 'running';
   if (was ? was.endedAt !== null : over) return;
   const { n, of, pct } = over && was && bg.n === undefined && bg.pct === undefined ? was : bg as JobNews; // it ended there
-  const said = bg.said ?? was?.said;
+  const said = bg.said ?? was?.said, last = bg.last ?? (over ? was?.last : undefined);
   const job: BackgroundJob = {
     id: bg.id, aid: was ? was.aid : ev.aid || 'main', kind: was ? was.kind : ev.tool === 'Monitor' ? 'watch' : 'shell',
     label: was ? was.label : ev.label || '', station: was ? was.station : ev.station || 'flask',
     at: was ? was.at : ts, endedAt: over ? Math.max(ts, was!.at) : null, state: runState,
-    ...(n !== undefined && { n, of }), ...(pct !== undefined && { pct }), ...(said !== undefined && { said }),
+    ...(n !== undefined && { n, of }), ...(pct !== undefined && { pct }), ...(said !== undefined && { said }), ...(last !== undefined && { last }),
   };
   if (was) rows[i] = job; else rows.push(job);
   if (rows.length > JOBS_MAX) rows.splice(rows.indexOf([...rows].sort(jobRank)[JOBS_MAX]), 1);
