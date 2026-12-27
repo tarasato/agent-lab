@@ -197,6 +197,34 @@ test('Claude StopFailure is a failed turn, without the error text', () => {
   assert.equal(send('stop'), null);
 });
 
+test('setting a watch again after it ran out is no finished work', () => {
+  const send = stream();
+  const hook = (hook_event_name, fields) => {
+    const [ev] = normalizeHook({ hook_event_name, session_id: 's', ...fields }, { now: 101 });
+    return send(ev.type, ev);
+  };
+  const told = prompt => ['UserPromptSubmit', { prompt }], uses = tool_name => ['PreToolUse', { tool_name }];
+  const turn = (...steps) => { for (const step of steps) hook(...step); return hook('Stop'); };
+  const notice = text => told(`<task-notification>\n<task-id>b1</task-id>\n${text}\n</task-notification>`);
+  const saw = event => notice(`<summary>Monitor event: "new lines in the log"</summary>\n<event>${event}</event>`);
+  const ranOut = saw('[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch.]');
+  const finished = notice('<status>completed</status>\n<summary>Agent "Write tests" finished</summary>');
+  const again = uses('Monitor'), work = uses('Bash'), order = told('fix the bug please');
+
+  assert.equal(turn(ranOut, again), null);
+  assert.equal(turn(ranOut, work, again, work), null, 'a look at things on the way');
+  assert.equal(turn(ranOut, work), 'main', 'the wait is over');
+  assert.equal(turn(ranOut, again, order), 'main', 'an order came in the middle');
+  assert.equal(turn(ranOut, again, finished), 'main', 'so did a result');
+  assert.equal(turn(order, ranOut, again), 'main', 'the watch ran out during the work');
+  assert.equal(turn(saw('ERROR: disk full'), again), 'main', 'the watch saw something');
+  assert.equal(turn(order, again), 'main');
+  assert.equal(turn(ranOut, again), null);
+  assert.equal(turn(work), 'main', 'the next turn counts for itself');
+  hook(...ranOut); hook(...again);
+  assert.equal(hook('StopFailure'), 'failed');
+});
+
 test('history, including delayed events after a new snapshot, is silent', () => {
   const send = stream();
   send('think');

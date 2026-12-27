@@ -264,7 +264,9 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       a.status = 'idle'; setActivity(a, 'coffee', '', '', ts);
       break;
     case 'prompt':
-      s.mail = { at: ts, source: ev.source || 'terminal' };
+      if (ev.source !== 'watch') delete a.watch;
+      else if (a.status === 'idle') a.watch = 'over';
+      if (ev.source !== 'watch' && ev.source !== 'task') s.mail = { at: ts, source: ev.source || 'terminal' };
       a.status = 'working'; a.waiting = false; setActivity(a, 'console', '', '', ts);
       break;
     case 'think':
@@ -276,6 +278,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       setActivity(a, ev.station || 'console', ev.summary, ev.tool, ts);
       a.toolAt = ts; // every tool call (since only moves when the activity changes)
       if (ev.tool) { a.tools[ev.tool] = (a.tools[ev.tool] || 0) + 1; a.toolTotal++; }
+      if (a.watch && ev.tool === 'Monitor') a.watch = 'again';
       if (ev.lines) { s.status.add += ev.lines.add || 0; s.status.del += ev.lines.del || 0; }
       if (ev.talkKind) {
         const to = resolveAgent(s, ev.talkTo);
@@ -325,7 +328,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
       setActivity(a, 'console', '', '', ts);
       break;
     case 'stop':
-      a.status = 'idle'; a.waiting = false;
+      a.status = 'idle'; a.waiting = false; delete a.watch;
       setActivity(a, 'coffee', '', '', ts);
       break;
     case 'compact':

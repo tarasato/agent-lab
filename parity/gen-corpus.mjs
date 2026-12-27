@@ -216,7 +216,10 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
   for (const t of [null, 1, true]) add('stationFor', [t, {}], stationFor(t, {}));
 
   const TG = '<channel source="plugin:telegram:telegram" chat_id="1" message_id="2" user="someone">please do the thing</channel>';
-  for (const p of [TG, '<channel source="telegram">x</channel>', '<CHANNEL SOURCE="Telegram">', '<channel source="plugin:slack:slack">hi</channel>', '<channel>', '<channelx', 'fix the bug please', '', null, 42, 'x'.repeat(395) + '<channel source="telegram">', 'x'.repeat(401) + '<channel>', '😀'.repeat(199) + '<channel>', '😀'.repeat(200) + '<channel>']) add('promptSource', [p], promptSource(p));
+  const watch = (event, name = 'the log') => `<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: "${name}"</summary>\n<event>${event}</event>\n</task-notification>`;
+  const RAN_OUT = watch('[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch.]');
+  const NOTICES = [RAN_OUT, watch('ERROR: disk full'), watch(TG), watch('[Monitor expired', 'é'.repeat(500)), watch('[Monitor expired', '😀'.repeat(1000)), watch('[Monitor expiredly'), ' ' + RAN_OUT, TG + RAN_OUT, '<task-notification>', '<task-notification'];
+  for (const p of [TG, '<channel source="telegram">x</channel>', '<CHANNEL SOURCE="Telegram">', '<channel source="plugin:slack:slack">hi</channel>', '<channel>', '<channelx', 'fix the bug please', '', null, 42, 'x'.repeat(395) + '<channel source="telegram">', 'x'.repeat(401) + '<channel>', '😀'.repeat(199) + '<channel>', '😀'.repeat(200) + '<channel>', ...NOTICES]) add('promptSource', [p], promptSource(p));
 
   const SL_JSON = {
     session_id: 'sess-1', cwd: '/home/u/work/secret-client/app', workspace: { current_dir: '/home/u/work/secret-client/app' },
@@ -264,7 +267,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     f('talkTo', sr.pick(['a2', '', 7, null, fuzzString(sr)]));
     f('talkKind', sr.pick(['task', 'report', 'chat', 'other', null]));
     f('ok', sr.pick([true, false, 'true', 1, null]));
-    f('source', sr.pick(['telegram', 'terminal', 'channel', 'evil', null]));
+    f('source', sr.pick(['telegram', 'terminal', 'channel', 'task', 'watch', 'evil', null]));
     f('model', sr.pick(['claude-opus-5-5', 'claude-opus-4-7[1m]', 'm o d e l', 'bad/model', '', 'x'.repeat(61), 'x'.repeat(60), 'ไทย', 5]));
     f('lines', sr.pick([{ add: 3, del: 1 }, { add: -1, del: 2.5 }, { add: 2e6, del: 'x' }, {}, null, 'x', { add: NaN, del: 1e21 }]));
     f('sl', sr.pick([SL_JSON, { folder: 'x' }, null, 'x', {}]));
@@ -284,7 +287,7 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
   const base = { session_id: SID, transcript_path: `/home/u/.claude/projects/-home-u-demo/${SID}.jsonl`, cwd: '/home/u/demo', permission_mode: 'default' };
   const payloads = [
     { ...base, hook_event_name: 'SessionStart', source: 'resume' }, { ...base, hook_event_name: 'SessionStart' },
-    { ...base, hook_event_name: 'UserPromptSubmit', prompt: TG }, { ...base, hook_event_name: 'UserPromptSubmit', prompt: 'password=x' },
+    { ...base, hook_event_name: 'UserPromptSubmit', prompt: TG }, { ...base, hook_event_name: 'UserPromptSubmit', prompt: 'password=x' }, { ...base, hook_event_name: 'UserPromptSubmit', prompt: RAN_OUT },
     { ...base, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'toolu_A', tool_input: { description: 'Map the routes', prompt: 'secret', subagent_type: 'Explore' } },
     { ...base, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/a/b.ts', old_string: 'x', new_string: 'y\nz' } },
     { ...base, hook_event_name: 'PreToolUse', tool_name: 'SendMessage', tool_input: { to: 'a2', message: 'password=hunter2 do X' } },
@@ -418,6 +421,9 @@ function applySeq(name, events, now = NOW, every = 1) {
   // test/mail-statusline.test.mjs
   const SL = statuslineFields({ cwd: '/home/u/work/secret-client/app', model: { display_name: 'Opus 5.5' }, effort: { level: 'high' }, context_window: { used_percentage: 37.4, total_input_tokens: 70000, total_output_tokens: 4800, context_window_size: 200000 }, rate_limits: { five_hour: { used_percentage: 42, resets_at: 2000000000 }, seven_day: { used_percentage: 18, resets_at: 2000300000 } }, cost: { total_cost_usd: 1.234, total_duration_ms: 3900000, total_lines_added: 120, total_lines_removed: 30 } });
   applySeq('mail:prompt', [{ sid: 's', aid: 'main', type: 'prompt', source: 'telegram', ts: 10 }, { sid: 's', aid: 'main', type: 'prompt', ts: 11 }]);
+  // a watch that runs out: alone, during an order, with an order or a result on top, and seen by no idle agent
+  applySeq('mail:watch', ['watch', 'Monitor', 'stop', 'watch', 'Bash', 'Monitor', 'telegram', 'stop', 'terminal', 'watch', 'Monitor', 'task', 'stop', 'watch', 'watch', 'Monitor', 'watch', 'task', 'Monitor', 'stop', 'Monitor', 'watch', 'stop']
+    .map((x, i) => ({ sid: 's', aid: 'main', ts: 10 + i, ...(x === 'stop' ? { type: x } : /^[A-Z]/.test(x) ? { type: 'tool_start', tool: x, station: 'flask' } : { type: 'prompt', source: x }) })));
   applySeq('mail:statusline', [
     { sid: 'x', aid: 'main', type: 'usage', ts: 1, tokens: { ctx: 50000 }, model: 'claude-opus-5-5', branch: 'main' },
     { sid: 'x', aid: 'main', type: 'statusline', ts: 1000, sl: SL },
@@ -468,7 +474,7 @@ function applySeq(name, events, now = NOW, every = 1) {
     const n = 20 + r.int(60);
     for (let i = 0; i < n; i++) {
       ts += r.pick([0, 1, 7, 250, 1000, 60_000, 700_000]);
-      const tool = r.pick(['Read', 'Bash', 'Agent', 'SendMessage', 'SubagentHandback', 'mcp__a__b', 'Edit', undefined]);
+      const tool = r.pick(['Read', 'Bash', 'Agent', 'SendMessage', 'SubagentHandback', 'mcp__a__b', 'Edit', 'Monitor', undefined]);
       const raw = {
         ts, sid: r.pick(sids), aid: r.pick(aids), type: r.pick(T), tool, station: tool ? stationFor(tool, { command: r.pick(HEADS) }) : undefined,
         summary: r.chance(0.5) ? r.pick(['npm test', '', 'a.md', fuzzString(r)]) : undefined,
@@ -478,7 +484,7 @@ function applySeq(name, events, now = NOW, every = 1) {
         parentToolUseId: r.chance(0.2) ? 'tu' + r.int(20) : undefined,
         talkTo: r.chance(0.3) ? r.pick(['a1', 'main', '1', 'Review', '']) : undefined, talkKind: r.chance(0.3) ? r.pick(['task', 'report', 'chat']) : undefined,
         agentType: r.chance(0.2) ? 'general-purpose' : undefined, phase: r.chance(0.1) ? 'Implement' : undefined, batch: r.chance(0.1) ? 'wf_1' : undefined,
-        cwd: r.chance(0.1) ? 'app' : undefined, ok: r.chance(0.6) ? r.chance(0.7) : undefined, source: r.chance(0.3) ? r.pick(['telegram', 'channel']) : undefined,
+        cwd: r.chance(0.1) ? 'app' : undefined, ok: r.chance(0.6) ? r.chance(0.7) : undefined, source: r.chance(0.5) ? r.pick(['telegram', 'channel', 'task', 'watch']) : undefined,
         model: r.chance(0.2) ? 'claude-opus-5-5' : undefined, branch: r.chance(0.2) ? 'main' : undefined,
         lines: r.chance(0.2) ? { add: r.int(50), del: r.int(50) } : undefined, sl: r.chance(0.2) ? { folder: 'f', ctxPct: r.next() * 100 } : undefined,
         tokens: r.chance(0.3) ? { ctx: r.int(200000), outDelta: r.int(500) } : undefined,

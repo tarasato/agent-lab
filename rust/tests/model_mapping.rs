@@ -106,7 +106,7 @@ fn stations_table() {
     assert_eq!(STATIONS.len(), 13);
     assert_eq!(STATIONS[0], "microscope");
     assert_eq!(STATIONS[12], "recycle");
-    assert_eq!(PROMPT_SOURCES, &["telegram", "terminal", "channel"]);
+    assert_eq!(PROMPT_SOURCES, &["telegram", "terminal", "channel", "task", "watch"]);
     assert_eq!(segments("a && b || c; d | e\nf ((g; ((h"), vec!["a", "b", "c", "d", "e", "f ((g", "h"]);
 }
 
@@ -376,6 +376,11 @@ fn prompt_source_telegram_vs_terminal() {
     assert_eq!(prompt_source(TG), "telegram");
     assert_eq!(prompt_source(r#"<channel source="plugin:slack:slack">hi</channel>"#), "channel");
     assert_eq!(prompt_source("fix the bug please"), "terminal");
+    let watch = |event: &str| {
+        format!("<task-notification>\n<summary>Monitor event: \"the log\"</summary>\n<event>{event}</event>\n</task-notification>")
+    };
+    assert_eq!(prompt_source(&watch("[Monitor expired after 30m with no events delivered.]")), "watch");
+    assert_eq!(prompt_source(&watch(TG)), "task");
     let ev = normalize_hook(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": TG }), None)
         .remove(0);
     assert_eq!([&ev["type"], &ev["source"], &ev["summary"]], [&json!("prompt"), &json!("telegram"), &json!("")]);

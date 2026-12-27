@@ -32,6 +32,24 @@ test('a prompt drops mail into the tube (reducer)', () => {
   assert.deepEqual(s.sessions.s.mail, { at: 10, source: 'telegram' });
 });
 
+test('a notice of background work is no letter: nobody wrote it', () => {
+  const notice = (id, rest) => `<task-notification>\n<task-id>${id}</task-id>\n${rest}\n</task-notification>`;
+  const watch = (event, name = 'new lines in the log') => notice('b1', `<summary>Monitor event: "${name}"</summary>\n<event>${event}</event>`);
+  const ranOut = '[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch.]';
+  assert.equal(promptSource(watch(ranOut)), 'watch');
+  assert.equal(promptSource(watch(ranOut, 'x'.repeat(500))), 'watch');
+  assert.equal(promptSource(watch('ERROR: disk full')), 'task');
+  assert.equal(promptSource(watch(TG)), 'task', 'a quoted message is not a message');
+  assert.equal(promptSource(notice('a1', '<status>completed</status>\n<summary>Agent "Write tests" finished</summary>')), 'task');
+  assert.equal(promptSource(TG.replace('please', watch(ranOut))), 'telegram', 'nor is a quoted notice a notice');
+  assert.equal(promptSource('what is a <task-notification>?'), 'terminal');
+  const s = createState();
+  const prompt = (source, ts) => applyEvent(s, sanitizeEvent({ sid: 's', aid: 'main', type: 'prompt', source, ts }));
+  prompt('telegram', 10); prompt('task', 20); prompt('watch', 30);
+  assert.deepEqual(s.sessions.s.mail, { at: 10, source: 'telegram' });
+  assert.equal(s.sessions.s.agents.main.status, 'working');
+});
+
 test('line deltas for edits (numbers only)', () => {
   assert.deepEqual(lineDelta('Edit', { old_string: 'a\nb', new_string: 'a\nb\nc' }), { add: 3, del: 2 });
   assert.deepEqual(lineDelta('Write', { content: 'x\ny' }), { add: 2, del: 0 });

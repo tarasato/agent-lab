@@ -93,6 +93,9 @@ export function soundFor(ev, session, since) {
         return null;
     if (ev.ok === false)
         return 'failed';
+    // A watch ran out and was set again: the agent still waits, nothing is finished.
+    if (previous.watch === 'again')
+        return null;
     return main ? 'main' : 'sub';
 }
 /** Track live edges even while muted, before audio unlock or while the manifest is loading. */

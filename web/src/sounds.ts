@@ -79,6 +79,8 @@ export function soundFor(ev: LabEvent, session: Session | undefined, since: numb
   const previous = session?.agents[ev.aid];
   if (!previous || previous.status === 'done' || (main && previous.status === 'idle')) return null;
   if (ev.ok === false) return 'failed';
+  // A watch ran out and was set again: the agent still waits, nothing is finished.
+  if (previous.watch === 'again') return null;
   return main ? 'main' : 'sub';
 }
 

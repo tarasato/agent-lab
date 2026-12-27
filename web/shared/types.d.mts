@@ -14,7 +14,7 @@ export type EventType =
   | 'session_gone' | 'workflow';
 export type TalkKind = 'task' | 'report' | 'chat';
 export type LinkKind = 'send' | 'handback' | 'xsession';
-export type PromptSource = 'telegram' | 'terminal' | 'channel';
+export type PromptSource = 'telegram' | 'terminal' | 'channel' | 'task' | 'watch';
 export type RepoKind = 'repo' | 'submodule' | 'worktree';
 
 /** Tokens per second of the latest finished reply (lib/tokrate.mjs); at = when that reply ended, ms. */
@@ -123,6 +123,8 @@ export interface Agent {
   /** sub-agents: the permission mode its own hooks report */
   perm?: string;
   rate?: TokenRate;
+  /** head: only the end of a watch (Monitor) began this turn; 'again' once the watch is set again */
+  watch?: 'over' | 'again';
   tools: Record<string, number>;
   toolTotal: number;
   tokens: { ctx: number; out: number };

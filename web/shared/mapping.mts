@@ -119,16 +119,18 @@ export function stationFor(tool: unknown, input: Json | null = {}): string {
 /**
  * Where a user turn came from, judged only from the wrapper markup (the text itself is
  * never kept): 'telegram' for Telegram channel messages, 'channel' for other channels,
- * 'terminal' otherwise.
+ * 'terminal' otherwise. Claude Code also starts turns with notices that nobody wrote: 'watch' when
+ * a watch (Monitor) ran out, 'task' when a watch saw something or background work ended.
  */
 export function promptSource(text: unknown): PromptSource {
-  const s = String(text || '').slice(0, 400);
+  const all = String(text || ''), s = all.slice(0, 400);
+  if (s.startsWith('<task-notification>')) return /<event>\[Monitor expired\b/.test(all.slice(0, 2000)) ? 'watch' : 'task';
   if (/<channel\b[^>]*source="(?:plugin:)?telegram/i.test(s)) return 'telegram';
   if (/<channel\b/i.test(s)) return 'channel';
   return 'terminal';
 }
 
-export const PROMPT_SOURCES: PromptSource[] = ['telegram', 'terminal', 'channel'];
+export const PROMPT_SOURCES: PromptSource[] = ['telegram', 'terminal', 'channel', 'task', 'watch'];
 
 /** Who is being talked to, and what kind of talk. Message content is never kept. */
 export function talkInfo(tool: unknown, input: Json | null = {}, fromAid = 'main'): { talkTo: string; talkKind: TalkKind } | null {

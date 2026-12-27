@@ -28,7 +28,7 @@ pub const STATIONS: &[&str] = &[
 ];
 
 /// PROMPT_SOURCES.
-pub const PROMPT_SOURCES: &[&str] = &["telegram", "terminal", "channel"];
+pub const PROMPT_SOURCES: &[&str] = &["telegram", "terminal", "channel", "task", "watch"];
 
 /// TOOL_TABLE (station → tool names).
 pub const TOOL_TABLE: &[(&str, &[&str])] = &[
@@ -144,6 +144,7 @@ static SKIP_HEAD: LazyLock<Regex> =
 static SEG_SPLIT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"&&|\|\||;|\||\n", ""));
 static TG_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"<channel\b[^>]*source="(?:plugin:)?telegram"#, "i"));
 static CHANNEL_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<channel\b", "i"));
+static RAN_OUT_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<event>\[Monitor expired\b", ""));
 static HOST_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]*@)?([^/:?#\s]+)", "i"));
 static WAITING_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"waiting for your input", "i"));
 
@@ -260,7 +261,10 @@ pub fn station_for(tool: &str, input: &Value) -> String {
 /// `promptSource(text)` → one of PROMPT_SOURCES (judged from the wrapper markup only).
 pub fn prompt_source(text: &str) -> String {
     let s = utf16_prefix(text, 400);
-    if TG_RE.is_match(s) {
+    if s.starts_with("<task-notification>") {
+        // a notice of Claude Code itself: a watch ran out, or it saw something / background work ended
+        if RAN_OUT_RE.is_match(utf16_prefix(text, 2000)) { "watch" } else { "task" }.into()
+    } else if TG_RE.is_match(s) {
         "telegram".into()
     } else if CHANNEL_RE.is_match(s) {
         "channel".into()

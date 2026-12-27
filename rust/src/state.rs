@@ -629,7 +629,14 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         }
         "prompt" => {
             let src = ev.source.as_deref().filter(|x| !x.is_empty()).unwrap_or("terminal");
-            s.mail = Some(obj(&[("at", jnum(ts)), ("source", Value::String(src.into()))]));
+            if src != "watch" {
+                a.extra.shift_remove("watch");
+            } else if a.status == "idle" {
+                set_extra(&mut a, "watch", "over".into());
+            }
+            if src != "watch" && src != "task" {
+                s.mail = Some(obj(&[("at", jnum(ts)), ("source", Value::String(src.into()))]));
+            }
             a.status = "working".into();
             a.waiting = false;
             set_activity(&mut a, "console", Some(""), "", ts);
@@ -652,6 +659,9 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
                     let n = a.tools.get(ev_tool).map(|n| n.0).filter(|n| *n != 0.0 && !n.is_nan()).unwrap_or(0.0);
                     a.tools.insert(ev_tool, JsNum(n + 1.0));
                     a.tool_total = JsNum(a.tool_total.0 + 1.0);
+                }
+                if ev_tool == "Monitor" && a.extra.contains_key("watch") {
+                    set_extra(&mut a, "watch", "again".into());
                 }
                 if let Some(l) = &ev.lines {
                     let z = |x: JsNum| if x.0 != 0.0 && !x.0.is_nan() { x.0 } else { 0.0 };
@@ -767,6 +777,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
         "stop" => {
             a.status = "idle".into();
             a.waiting = false;
+            a.extra.shift_remove("watch");
             set_activity(&mut a, "coffee", Some(""), "", ts);
         }
         "compact" => {
