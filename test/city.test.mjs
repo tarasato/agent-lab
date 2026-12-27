@@ -260,6 +260,8 @@ test('hitTest: agents win over the building behind them; the one in front wins; 
   const two = [{ kind: 'agent', id: 'L', ...personBox(0, 40) }, { kind: 'agent', id: 'R', ...personBox(40, 40) }];
   assert.equal(hitTest(two, 12, 30, { touchPx: 30 }).id, 'L', 'the nearer of two slopped agents');
   assert.equal(hitTest(two, 28, 30, { touchPx: 30 }).id, 'R');
+  const node = [{ kind: 'island', id: 'i', x: -500, y: -500, w: 1000, h: 1000 }, { kind: 'block', id: 'talk', x: 0, y: 0, w: 100, h: 40 }, { kind: 'agent', id: 'chip', x: 110, y: 0, w: 50, h: 40 }];
+  assert.deepEqual([50, 104, 106, 300].map((x) => hitTest(node, x, 20, { touchPx: 60 }).id), ['talk', 'talk', 'chip', 'i'], 'a finger between a block and a chip gets the nearer one');
   assert.equal(hitTest([{ kind: 'control', id: 'uplink', x: 0, y: 0, w: 18, h: 46 }, { kind: 'building', id: 'b', x: -50, y: -50, w: 200, h: 200 }], 5, 5).kind, 'control', 'controls win over buildings');
   assert.deepEqual(boundsOf([{ x: 1, y: 2 }, { x: 5, y: -1 }], 1), { x: 0, y: -2, w: 6, h: 5 });
   assert.equal(boundsOf([]), null);

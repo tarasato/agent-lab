@@ -15,7 +15,7 @@ import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { colors, elapsed, jobHTML, jobLine, jobNote, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import { jobsFor, share, shipments } from '/lib/runs.mjs';
-import { buildCityLegend } from '/lib/legend.mjs';
+import { buildCityLegend, buildLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS, SECOND_TAP_MS, SECOND_TAP_SLOP, slideZoom } from '/lib/touch.mjs';
 import { ambience } from '/lib/ambience.mjs';
 import * as C from '/lib/city.mjs';
@@ -1156,14 +1156,19 @@ export function createWorld(env) {
     const local = (e) => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) * (view.width / r.width), y: (e.clientY - r.top) * (view.height / r.height) }; };
     const countryInView = (K, m = 0) => K.wc && C.inView(cam, { x: K.wc.x, y: K.wc.y, w: K.wc.w, h: K.wc.h }, m, aspect());
     /** Hit-test entities in world px (countries on screen only). */
-    function entities() {
-        const out = [];
+    function entities(touch) {
+        const out = [], tiny = touch && N.blocks[0].h * (view.width / cam.w) < 12 * dpr(); // for a finger: a tap flies to the island first
         const add = (K, kind, id, r, extra = {}) => out.push({ kind, id, sid: K.sid, x: K.wc.x + r.x, y: K.wc.y + r.y, w: r.w, h: r.h, ...extra });
         for (const K of countries.values()) {
             if (!K.city || !countryInView(K, 40))
                 continue;
             const city = K.city;
             if (K.node) {
+                if (!tiny) {
+                    for (const b of N.blocks)
+                        add(K, 'block', b.id, b);
+                    add(K, 'control', 'uplink', K.node.socket, { act: 'btop' });
+                }
                 for (const [id, chip] of K.node.chips)
                     add(K, 'agent', K.sid + '/' + id, chip.box);
                 for (const e of K.node.expansions) {
@@ -1178,7 +1183,6 @@ export function createWorld(env) {
                         add(K, 'job', p.job.id, p.box);
                 if (K.node.more.length)
                     add(K, 'overflow', K.sid, K.node.overflow);
-                add(K, 'control', 'uplink', K.node.socket, { act: 'btop' });
                 add(K, 'island', K.sid, city.land);
                 continue;
             }
@@ -1244,7 +1248,7 @@ export function createWorld(env) {
             return target;
         const w = C.screenToWorld(cam, p.x, p.y, view.width);
         const k = view.width / cam.w;
-        const targets = entities();
+        const targets = entities(touch);
         const port = targets.find(r => r.kind === 'board' && r.id.startsWith('header:') && w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h);
         const e = port || C.hitTest(targets, w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
         if (!e)
@@ -1545,7 +1549,7 @@ export function createWorld(env) {
     // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
     let hoverTipKey = '';
     function hoverTip(h, e) {
-        const key = h && (h.kind === 'control' || h.kind === 'board' || h.kind === 'run' || h.kind === 'job' || h.kind === 'overflow' || (h.kind === 'agent' && countries.get(sidOf(h))?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+        const key = h && (['control', 'board', 'run', 'job', 'overflow', 'block', 'building'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h))?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
         if (key === hoverTipKey)
             return;
         hoverTipKey = key;
@@ -1558,6 +1562,11 @@ export function createWorld(env) {
             showTip(text, e.clientX, e.clientY);
     }
     const legendText = (id) => { const [name, meaning] = T.city.legend[id] || [id, '']; return meaning ? `${name} — ${meaning}` : name; };
+    /** What the block of a computer node stands for: the word on it, what it means, and the id of that work. */
+    function blockText(hit) {
+        const board = countries.get(hit.sid)?.node, id = hit.id, work = board ? N.workOf(board, id) : id;
+        return [T.island.stations[work], T.island.does[work], work];
+    }
     /** Tooltip text for a picked entity: the same facts the hover highlight / info card show. */
     function tipFor(hit) {
         if (!hit)
@@ -1591,6 +1600,8 @@ export function createWorld(env) {
             return T.island.more;
         if (hit.kind === 'building')
             return legendText(hit.id);
+        if (hit.kind === 'block')
+            return blockText(hit).slice(0, 2).join(' — ');
         if (hit.kind === 'amenity')
             return legendText(AMENITY_LEGEND[hit.id] || hit.id);
         if (hit.kind === 'control') {
@@ -2173,7 +2184,7 @@ export function createWorld(env) {
                 NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping);
                 if (K.node.bay)
                     NA.drawBay(c, K.node.bay, T, (aid) => jobBy(s, aid), nowMs, reduced.matches, (id) => isHot('job', K.sid, id));
-                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, id => [hovered, selected].some(e => e?.kind === 'agent' && e.id === K.sid + '/' + id), nowMs, K.sleeping);
+                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, K.sleeping);
                 c.restore();
                 continue;
             }
@@ -3239,19 +3250,21 @@ export function createWorld(env) {
             html = `<div class="row"><b>${esc(T.island.more)} (${board.more.length})</b>${closeX()}</div>` +
                 board.more.map(a => `<button type="button" data-aid="${esc(a.id)}">${esc(board.names[a.id] || a.label || a.id)} · ${esc(T.status[a.status])}</button>`).join(' ');
         }
-        else if (selected.kind === 'building' || selected.kind === 'repo') {
-            const b = K.city.byId[selected.id];
-            if (!b) {
+        else if (selected.kind === 'building' || selected.kind === 'repo' || selected.kind === 'block') {
+            const { kind, id } = selected, b = K.city.byId[id];
+            if (kind === 'block' ? !K.node : !b) {
                 selected = null;
                 card.hidden = true;
                 return;
             }
-            const [name, meaning] = selected.kind === 'repo' ? [`${T.city.repo}: ${b.label}`, T.city.repoNote] : T.city.legend[b.id] || [b.id, ''];
+            const [name, meaning, work] = kind === 'block' ? blockText(selected) : kind === 'repo' ? [`${T.city.repo}: ${b.label}`, T.city.repoNote] : T.city.legend[id] || [id, ''];
             const names = getNames(sid);
-            const here = [...K.actors.values()].filter((a) => a.mode === 'live' && !a.path.length && ((a.dest && a.dest.district === b.id) || (b.id === 'citadel' && a.head && (a.destKey === 'citadel' || a.destKey === 'well')) || (b.id === 'gate' && a.head && a.reading)));
-            const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.head ? headName(s, T.island.main) : names[a.aid] || a.agent.label || T.researcher)}</span>`).join(' ');
-            const leg = selected.kind === 'building' ? buildCityLegend().find((e) => e.id === b.id) : null;
-            const tools = leg && leg.tools.length ? `<div class="tools">${esc(T.guide.tools)}: ${leg.tools.slice(0, 8).map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
+            const here = kind === 'block' ? Object.values(s?.agents || {}).filter((a) => N.activeStation(a, effectiveStation(a)) === id)
+                : [...K.actors.values()].filter((a) => a.mode === 'live' && !a.path.length && ((a.dest && a.dest.district === id) || (id === 'citadel' && a.head && (a.destKey === 'citadel' || a.destKey === 'well')) || (id === 'gate' && a.head && a.reading))).map((a) => a.agent);
+            const who = here.slice(0, 8).map((a) => `<span class="chip">${esc(a.kind === 'head' ? headName(s, T.island.main) : names[a.id] || a.label || T.researcher)}</span>`).join(' ');
+            const leg = kind === 'repo' ? null : kind === 'block' ? buildLegend().find((e) => e.id === work) : buildCityLegend().find((e) => e.id === id);
+            const calls = leg ? leg.triggers.length ? leg.triggers : leg.tools : []; // a test is a shell command too: which ones says more
+            const tools = calls.length ? `<div class="tools">${esc(leg.triggers.length ? T.guide.triggers : T.guide.tools)}: ${calls.slice(0, 8).map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
             html = `<div class="row"><b>${esc(name)}</b>${closeX()}</div><div class="sub">${esc(meaning)}</div>
         <div class="sub">${here.length ? `${esc(T.city.here)} (${here.length}): ${who}${here.length > 8 ? ` +${here.length - 8}` : ''}` : esc(T.city.nobody)}</div>${tools}`;
         }

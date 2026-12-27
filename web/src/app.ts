@@ -519,6 +519,21 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       const f = flagFor('demo', '#3ef0ff');
       sc.fillStyle = '#c9d4ff'; sc.fillRect(58, 12, 2, 32);
       f.bands.forEach((c, i) => { sc.fillStyle = c; sc.fillRect(60, 12 + i * 5, 24, 5); });
+    } else if (id === 'node') {
+      // the main chip with its traces to three blocks: the last one is lit, somebody talks there
+      sc.fillStyle = '#075036'; sc.fillRect(0, 0, 120, 96);
+      (['microscope', 'flask', 'talk'] as const).forEach((st, i) => {
+        const y = 6 + i * 30, { icon, color } = signs[st], lit = st === 'talk';
+        for (const [w, c] of [[5, lit ? color + '66' : '#301e18'], [2, lit ? color : '#d39a58']] as const) {
+          sc.strokeStyle = c; sc.lineWidth = w; sc.beginPath(); sc.moveTo(44, 40 + i * 8); sc.lineTo(56, 40 + i * 8); sc.lineTo(66, y + 12); sc.lineTo(78, y + 12); sc.stroke();
+        }
+        sc.fillStyle = '#708494'; sc.fillRect(76, y, 40, 24); sc.fillStyle = '#122336'; sc.fillRect(78, y + 2, 36, 20);
+        sc.fillStyle = color; icon.forEach((row, j) => { for (let k = 0; k < row.length; k++) if (row[k] === '1') sc.fillRect(87 + k * 2, y + 4 + j * 2, 2, 2); });
+      });
+      sc.fillStyle = '#ffd480'; for (let j = 0; j < 5; j++) { sc.fillRect(4, 30 + j * 8, 44, 4); sc.fillRect(10 + j * 7, 24, 4, 48); }
+      sc.fillStyle = '#5b6b7c'; sc.fillRect(7, 27, 38, 42); sc.fillStyle = '#091524'; sc.fillRect(9, 29, 34, 38);
+      sc.fillStyle = '#55ffce'; sc.fillRect(14, 39, 24, 18); sc.fillStyle = '#06111f'; sc.fillRect(17, 42, 18, 12);
+      sc.fillStyle = '#eef8ff'; sc.fillRect(20, 45, 4, 6); sc.fillRect(28, 45, 4, 6);
     } else if (id === 'quarter') {
       sc.fillStyle = CA.DAY.roadD; sc.fillRect(0, 65, 120, 20); sc.fillStyle = CA.DAY.road; sc.fillRect(0, 66, 120, 18);
       [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
@@ -627,6 +642,7 @@ function guideText() {
   return {
     title: th ? th.city.title : T.city.title, note: th ? `${th.city.note} · ${th.city.hint}` : `${T.city.note} · ${T.city.hint}`,
     env: th ? th.city.env : T.city.env, legend: (th ? th.city.legend : T.city.legend) as Record<string, string[]>,
+    does: (th ? th.island : T.island).does,
     guide: th ? th.guide : T.guide, privacy: th ? th.city.privacy : T.city.privacy, lang: th ? th.city.lang : T.city.lang,
   };
 }
@@ -654,7 +670,11 @@ function renderGuide() {
     const tools = e.tools.length ? `<div class="tools"><span>${esc(e.env ? G.guide.source : G.guide.tools)}:</span> ${e.tools.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
     const trig = e.triggers.length ? `<div class="tools"><span>${esc(e.env ? G.guide.levels : G.guide.triggers)}:</span> ${e.triggers.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
     const sign = e.env ? null : signOf(e.id);
-    body.innerHTML = `${sign ? `<span class="sign" style="--c:${sign.color}">${esc(sign.text)}</span> ` : ''}<b>${esc(name)}</b><p>${esc(meaning)}</p>${tools}${trig}`;
+    const word = (text: string, color: string) => `<span class="sign" style="--c:${color}">${esc(text)}</span> `;
+    // the word on every block, and what it stands for
+    const words = e.id !== 'node' ? '' : `<div class="words">${Object.entries(G.does).map(([st, does]) =>
+      `${word((T.island.stations as Record<string, string>)[st], (signs[st as Station] || signs.console).color)}<span>${esc(does)}</span>`).join('')}</div>`;
+    body.innerHTML = `${sign ? word(sign.text, sign.color) : ''}<b>${esc(name)}</b><p>${esc(meaning)}</p>${words}${tools}${trig}`;
     li.append(cnv, body);
     box.appendChild(li);
   }

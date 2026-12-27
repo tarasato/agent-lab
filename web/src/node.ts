@@ -331,6 +331,10 @@ export function parcel(b: NodeBoard, sid: string): City {
     grid: { cell: 1, cols: 0, rows: 0, walk: new Uint8Array(0) } };
 }
 
+/** The work that the word on a block names: the block of thinking says so while a context is compacted there. */
+export const workOf = (b: NodeBoard, id: Station) => id === 'console'
+  && [...b.chips.values()].some(c => !c.end && c.agent.station === 'recycle' && c.agent.status === 'working') ? 'recycle' : id;
+
 export function activeStation(a: Agent, station: string): Station | null {
   if (a.status !== 'working' || station === 'coffee' || station === 'waiting') return null;
   return stations.find(id => id === station) || 'console';

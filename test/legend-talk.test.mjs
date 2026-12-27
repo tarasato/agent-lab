@@ -91,10 +91,21 @@ test('UI strings are English (Thai only in the guide table I18N.th)', async () =
   for (const e of buildCityLegend()) assert.ok(/[\u0E00-\u0E7F]/.test(I18N.th.city.legend[e.id][1]), `th ${e.id}`);
   assert.ok(I18N.th.city.privacy.items.length >= 4);
   // the words on the signs of a village and the stations of a computer node
-  for (const k of ['stations', 'places']) assert.deepEqual(Object.keys(I18N.th.island[k]), Object.keys(I18N.en.island[k]), k);
+  for (const k of ['stations', 'places', 'does']) assert.deepEqual(Object.keys(I18N.th.island[k]), Object.keys(I18N.en.island[k]), k);
   assert.equal(I18N.en.monitor.agents, 'Agents:');
   assert.equal(I18N.en.mail.read, 'New message');
   assert.equal(I18N.en.talk.task, 'New task');
+});
+
+test('every word on a block is explained: on the map, in the guide (English and Thai) and in the README', async () => {
+  const { readFileSync } = await import('node:fs');
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8'), { stations, does } = I18N.en.island;
+  assert.deepEqual(Object.keys(does).sort(), Object.keys(stations).sort());
+  for (const [id, text] of Object.entries(does)) {
+    assert.ok(readme.includes(`| **${stations[id]}** | ${text} |`), `README: ${stations[id]}`);
+    assert.match(I18N.th.island.does[id], /[\u0E00-\u0E7F]/, id);
+  }
+  assert.ok(buildCityLegend().some((e) => e.id === 'node'));
 });
 
 test('event log controls exist: hide/show (L) and expand/collapse', async () => {

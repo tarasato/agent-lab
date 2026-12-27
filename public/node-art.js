@@ -3,7 +3,7 @@ import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
 import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, BURST, FLASHES, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FLASHES, TRAVEL } from './node.js';
 const palettes = [
     ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
     ['#181d28', '#55452c', '#c4994e'], ['#351e51', '#593978', '#b881d9'],
@@ -688,18 +688,18 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
         g.fillStyle = color;
         g.fillText(s, p.x + dx, p.y + dy, r.w - 20 - dx * 2);
     };
-    const compacting = [...b.chips.values()].some(c => !c.end && c.agent.station === 'recycle' && c.agent.status === 'working');
-    for (const b of blocks)
-        text(strings.stations[b.id === 'console' && compacting ? 'recycle' : b.id], b, 26, white, 20);
+    const frame = (r) => { g.strokeStyle = white; g.lineWidth = 2 * dpr / scale; g.strokeRect(r.x, r.y, r.w, r.h); };
+    for (const block of blocks) {
+        text(strings.stations[workOf(b, block.id)], block, 26, white, 20);
+        if (hot('block', block.id))
+            frame(block);
+    }
     for (const c of b.chips.values()) {
         const { agent: a, box: r } = c;
         if (c.end && now - c.end > TRAVEL)
             continue;
-        if (hot(a.id)) {
-            g.strokeStyle = white;
-            g.lineWidth = 2 * dpr / scale;
-            g.strokeRect(r.x, r.y, r.w, r.h);
-        }
+        if (hot('agent', a.id))
+            frame(r);
         if (c.slot === -1) {
             text(head, r, 31, white, 0, 36);
             continue;

@@ -9,7 +9,7 @@ import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
 import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, BURST, FLASHES, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FLASHES, TRAVEL } from './node.js';
 import type { Bay, Chip, LinePath, NodeBoard, PhaseBlock, Station } from './node.js';
 
 const palettes = [
@@ -528,19 +528,22 @@ function drawSent(g: Ctx2D, b: NodeBoard, now: number, effective: (a: Agent) => 
 }
 
 export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.island, head: string, scale: number, dpr: number,
-  hot: (id: string) => boolean, now: number, asleep: boolean) {
+  hot: (kind: 'agent' | 'block', id: string) => boolean, now: number, asleep: boolean) {
   g.textAlign = 'center'; g.textBaseline = 'middle';
   const text = (s: string, r: Rect, size: number, color: string, dx = 0, dy = 0) => {
     const p = centre(r);
     g.font = 'bold ' + Math.min(r.h * 0.58, Math.max(size, 7 * dpr / scale)) + 'px "Leelawadee UI", "Segoe UI", sans-serif';
     g.fillStyle = color; g.fillText(s, p.x + dx, p.y + dy, r.w - 20 - dx * 2);
   };
-  const compacting = [...b.chips.values()].some(c => !c.end && c.agent.station === 'recycle' && c.agent.status === 'working');
-  for (const b of blocks) text(strings.stations[b.id === 'console' && compacting ? 'recycle' : b.id], b, 26, white, 20);
+  const frame = (r: Rect) => { g.strokeStyle = white; g.lineWidth = 2 * dpr / scale; g.strokeRect(r.x, r.y, r.w, r.h); };
+  for (const block of blocks) {
+    text(strings.stations[workOf(b, block.id)], block, 26, white, 20);
+    if (hot('block', block.id)) frame(block);
+  }
   for (const c of b.chips.values()) {
     const { agent: a, box: r } = c;
     if (c.end && now - c.end > TRAVEL) continue;
-    if (hot(a.id)) { g.strokeStyle = white; g.lineWidth = 2 * dpr / scale; g.strokeRect(r.x, r.y, r.w, r.h); }
+    if (hot('agent', a.id)) frame(r);
     if (c.slot === -1) { text(head, r, 31, white, 0, 36); continue; }
     const name = b.names[a.id] || a.label || a.id;
     const color = asleep ? '#90a1b5' : a.status === 'waiting' ? CPAL.amber : failed(a, now) ? CPAL.red : white;

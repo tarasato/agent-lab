@@ -13,6 +13,8 @@ register('data:text/javascript,' + encodeURIComponent(`export async function res
 const texts = [];
 /** What was filled as high as a beam into the sky: [x, y, width, height]. */
 const beams = [];
+/** What got an outline: [x, y, width, height, ink]. */
+const outlines = [];
 function fakeCtx() {
   const store = {};
   const p = new Proxy(store, {
@@ -21,6 +23,7 @@ function fakeCtx() {
       if (k === 'measureText') return (s) => ({ width: String(s).length * 6 });
       if (k === 'fillText') return (s, x, y) => texts.push({ s: String(s), x, y, ink: t.fillStyle });
       if (k === 'fillRect') return (...r) => { if (r[3] > 500 && r[2] > 20 && r[2] < 200) beams.push(r); };
+      if (k === 'strokeRect') return (...r) => outlines.push([...r, t.strokeStyle]);
       if (k === 'getImageData' || k === 'createImageData') return (x, y, w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h });
       return () => p;
     },
@@ -60,6 +63,7 @@ const { createWorld, MSG_MAX } = await import('../public/city.js');
 const { lightOf, riverFlow } = await import('../public/city-art.js');
 const { buildCity } = await import('../lib/city.mjs');
 const M = await import('../public/magic.js');
+const N = await import('../public/node.js');
 
 function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   let clock = 1_000_000;
@@ -134,6 +138,65 @@ test('workflow phase opens a timeline, finished rows open cards, then the board 
   h.bar.children.at(-1).fire('click', {});
   assert.match(dialog.innerHTML, /Recent runs/);
   assert.match(dialog.innerHTML, /wf_1/);
+});
+
+test('a block of a computer node tells what it stands for, who is there and which tools it counts; so does a house of a village', () => {
+  const h = harness({ islands: true, w: 1500, h: 940 }), picker = h.bar.children[0], { stations, does } = I18N.en.island;
+  const style = (v) => { picker.value = v; picker.fire('change'); h.tick(80, 20); };
+  h.session = mkSession('s1', [agent('a', 0, { label: 'audit', station: 'talk' }), agent('b', 1, { label: 'page 2', station: 'talk', batch: 'wf_1', phase: 'Review' }), agent('c', 2, { label: 'gone', station: 'talk', status: 'done' })]);
+  style('node');
+  const at = (r) => { const { cam, countries } = h.city.debug, { wc } = [...countries.values()][0], k = h.view.width / cam.w; return [(wc.x + r.x + r.w / 2 - cam.x) * k, (wc.y + r.y + r.h / 2 - cam.y) * k]; };
+  const block = (id) => N.blocks.find((b) => b.id === id);
+  const mouse = (type, r) => { const [x, y] = at(r); h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y }); };
+  const click = (r) => { mouse('pointermove', r); mouse('pointerdown', r); mouse('pointerup', r); return h.card.innerHTML; };
+  for (const b of N.blocks) {
+    mouse('pointermove', b);
+    assert.equal(h.tips.at(-1).text, `${stations[b.id]} — ${does[b.id]}`);
+    outlines.length = 0; h.tick();
+    assert.deepEqual(outlines.filter((r) => r[4] === '#eef8ff'), [[b.x, b.y, b.w, b.h, '#eef8ff']], b.id + ' alone has the white outline');
+  }
+  assert.match(click(block('talk')), /<b>Chat<\/b>[\s\S]*Talk to another agent[\s\S]*Here now \(2\)[\s\S]*audit[\s\S]*page 2[\s\S]*SendMessage/);
+  assert.doesNotMatch(h.card.innerHTML, /gone/);
+  assert.equal(h.city.debug.flySid, null, 'the view stays where it is');
+  assert.match(click(block('microscope')), /<b>Read<\/b>[\s\S]*Nobody here[\s\S]*Grep/);
+  assert.match(click(block('centrifuge')), /<b>Test<\/b>[\s\S]*Triggered by[\s\S]*npm test/);
+  // the block of thinking says another word while the context is compacted
+  assert.match(click(block('console')), /<b>Think<\/b>[\s\S]*Main agent/);
+  h.session.agents.main.station = 'recycle'; h.tick(80, 2); h.interval();
+  assert.match(h.card.innerHTML, /<b>Compact<\/b>[\s\S]*Main agent[\s\S]*PreCompact/);
+  mouse('pointermove', block('flask')); mouse('pointermove', block('console'));
+  assert.match(h.tips.at(-1).text, /^Compact — Shorten the context/);
+  // the same island as a village: no block is left, and a house explains itself in the same way
+  style('city');
+  assert.ok(h.card.hidden);
+  mouse('pointermove', h.city.debug.countries.get('s1').city.byId.guild);
+  assert.match(h.tips.at(-1).text, /^Guild hall — Sub-agents are called here/);
+});
+
+test('a finger flies to a computer node first, then its blocks are large enough to tap or to hold', () => {
+  const h = harness({ islands: true, w: 390, h: 700 }), picker = h.bar.children[0];
+  h.sessions = ['a', 'b', 'c'].map((id, i) => mkSession(id, [agent('x', 1)], { startedAt: i }));
+  picker.value = 'node'; picker.fire('change'); h.tick(80, 20); h.city.onKey({ key: '0' }); h.tick(80, 40);
+  const at = (id) => { const { cam, countries } = h.city.debug, { wc } = countries.get('a'), k = h.view.width / cam.w, b = N.blocks.find((x) => x.id === id); return [(wc.x + b.x + b.w / 2 - cam.x) * k, (wc.y + b.y + b.h / 2 - cam.y) * k]; };
+  const [x, y] = at('talk');
+  h.view.fire('pointermove', { type: 'pointermove', pointerId: 9, pointerType: 'mouse', clientX: x, clientY: y });
+  assert.match(h.tips.at(-1).text, /^Chat — /, 'a mouse is fine enough at any size');
+  h.tap(x, y);
+  assert.equal(h.city.debug.flySid, 'a');
+  assert.deepEqual(h.acts, [], 'the socket beside it does not answer either');
+  assert.doesNotMatch(h.card.innerHTML, /<b>Chat<\/b>/);
+  h.tick(80, 60);
+  h.tap(...at('talk'));
+  assert.match(h.card.innerHTML, /<b>Chat<\/b>/);
+  const timers = [], realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+  try {
+    h.touch('pointerdown', ...at('tube'));
+    timers.shift()(); // held long enough
+  } finally { globalThis.setTimeout = realSetTimeout; }
+  assert.match(h.tips.at(-1).text, /^MCP — Use a tool of another program/);
+  h.touch('pointerup', ...at('tube')); h.tick(16, 30);
+  assert.match(h.card.innerHTML, /<b>Chat<\/b>/, 'holding is no tap');
 });
 
 test('node: no actors, paths or walkers, stable cached packages, chip, board and +N taps', () => {

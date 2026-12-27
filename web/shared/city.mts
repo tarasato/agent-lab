@@ -1129,13 +1129,14 @@ export function touchSlop(e: { w: number; h: number }, touchPx: number): { sx: n
 
 /**
  * The thing under world point (wx, wy): agents first (the one in front = largest y), then houses,
- * controls and landmarks, then buildings / quarter signs. `slop` widens agent boxes (mouse: a pixel
+ * controls and landmarks, then buildings / quarter signs. The blocks of a computer node rank with its
+ * agents: they lie side by side. `slop` widens agent boxes (mouse: a pixel
  * or two); `touchPx` gives every box the touch slop above. Within a rank the box nearest the point
  * wins (a box hit dead-on beats one reached through its slop), then the one in front.
  * Returns the entity or null.
  */
 export function hitTest<E extends HitBox>(entities: Iterable<E>, wx: number, wy: number, { slop = 0, touchPx = 0 }: { slop?: number; touchPx?: number } = {}): E | null {
-  const rank: Record<string, number> = { agent: 3, overflow: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1, run: 1, job: 1 };
+  const rank: Record<string, number> = { agent: 3, block: 3, overflow: 3, messenger: 3, control: 2, house: 2, landmark: 2, flag: 2, building: 1, amenity: 1, repo: 1, quarter: 1, run: 1, job: 1 };
   let best: E | null = null, bestD = 0;
   for (const e of entities) {
     const a = e.kind === 'agent' ? slop : 0;

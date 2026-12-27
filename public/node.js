@@ -318,6 +318,9 @@ export function parcel(b, sid) {
         bridges: [], roundabouts: [], lots: [], fields: [], pad: port, harbour: door, gate, portal: door,
         grid: { cell: 1, cols: 0, rows: 0, walk: new Uint8Array(0) } };
 }
+/** The work that the word on a block names: the block of thinking says so while a context is compacted there. */
+export const workOf = (b, id) => id === 'console'
+    && [...b.chips.values()].some(c => !c.end && c.agent.station === 'recycle' && c.agent.status === 'working') ? 'recycle' : id;
 export function activeStation(a, station) {
     if (a.status !== 'working' || station === 'coffee' || station === 'waiting')
         return null;
