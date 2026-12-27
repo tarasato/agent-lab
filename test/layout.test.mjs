@@ -95,7 +95,7 @@ test('T1-T3 routes avoid benches, sofas and the rocket pad / bin, and end on tar
         const d = Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y));
         for (let s = 0; s <= d; s++) {
           const pt = { x: p.x + ((q.x - p.x) * s) / Math.max(1, d), y: p.y + ((q.y - p.y) * s) / Math.max(1, d) };
-          for (const bx of boxes) if (!own.includes(bx)) assert.ok(!inside(pt, bx), `T${t} ${JSON.stringify(a)}->${JSON.stringify(b)} crosses ${JSON.stringify(bx)} at ${JSON.stringify(pt)}`);
+          for (const bx of boxes) if (inside(pt, bx) && !own.includes(bx)) assert.fail(`T${t} ${JSON.stringify(a)}->${JSON.stringify(b)} crosses ${JSON.stringify(bx)} at ${JSON.stringify(pt)}`);
         }
         if (p.y === q.y) for (const bl of L.blocked) if (p.y === bl.lane) assert.ok(Math.max(p.x, q.x) <= bl.x0 || Math.min(p.x, q.x) >= bl.x1, `T${t} walks through the rocket pad / bin: ${JSON.stringify(a)}->${JSON.stringify(b)}`);
         p = q;

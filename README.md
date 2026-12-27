@@ -176,7 +176,7 @@ GPU (nvtop) sources, all read-only and without root: **AMD** (amdgpu) `/sys/clas
 
 ## Run
 
-Node.js 18+, no dependencies to install for running it (the compiled page is committed; TypeScript is only needed to change it — see *Working on the page (TypeScript)*).
+Node.js 18+ (the tests need 20+), no dependencies to install for running it (the compiled page is committed; TypeScript is only needed to change it — see *Working on the page (TypeScript)*).
 
 ```bash
 npm start          # receive hook events → http://localhost:6767

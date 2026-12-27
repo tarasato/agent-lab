@@ -21,7 +21,7 @@
     "hooks:dry-run": "node scripts/install-hooks.mjs --dry-run",
     "hooks:install": "node scripts/install-hooks.mjs --apply",
     "hooks:uninstall": "node scripts/install-hooks.mjs uninstall",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "build:web": "node scripts/web-build.mjs",
     "check:web": "tsc",
     "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
