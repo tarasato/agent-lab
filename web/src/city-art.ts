@@ -789,24 +789,25 @@ export function drawPortalFlash(x: number, y: number, p: number) {
   ctx.globalAlpha = 1;
 }
 
-/** The airship of the skyport: docked, lifting off (ok) or tilting with smoke (failed). */
-export function drawAirship(b: { body: Rect }, t: number, res: PropResult, now: number, fx: FxSink) {
-  const cx = b.body.x + 6 + (b.body.w - 30) / 2, baseY = b.body.y + 40;
-  const age = res ? now - res.at : Infinity;
-  let dy = Math.sin(t * 1.5) * 1, tilt = 0;
-  if (age < 3000 && res!.ok) { dy -= Math.pow(age / 1000, 2) * 40; if (Math.random() < 0.8) fx.spawn('smoke', cx, baseY + dy + 6, {}); }
-  else if (age < 3000) { tilt = 4; if (Math.random() < 0.5) fx.spawn('smoke', cx + 6, baseY + dy - 4, { dark: true }); }
-  if (age >= 3000 && age < 6000 && res!.ok) return; // away on its trip, back in a moment
-  const y0 = baseY + dy;
+/**
+ * The airship of the skyport. `up` = how far above its pad it is, `level` = how much light the pad has gathered
+ * (it trembles in it), `failed` = it tilts in smoke instead of leaving.
+ */
+export function drawAirship(b: { body: Rect }, t: number, fx: FxSink, { up = 0, alpha = 1, level = 0, failed = false } = {}) {
+  const cx = b.body.x + 6 + (b.body.w - 30) / 2 + (level && !up ? (Math.floor(t * 22) % 2 ? 0.8 : -0.8) * level : 0), baseY = b.body.y + 40;
+  const tilt = failed ? 4 : 0, y0 = baseY + Math.sin(t * 1.5) - up;
+  if (failed && Math.random() < 0.6) fx.spawn('smoke', cx + 6, y0 - 4, { dark: true });
+  if (up > 4 && alpha === 1 && Math.random() < 0.8) fx.spawn('smoke', cx, y0 + 6, {});
+  ctx.globalAlpha = alpha;
   ellipse(cx + tilt, y0 - 8, 16, 6, lit('#b4c0d8')); ellipse(cx + tilt, y0 - 9, 15, 5, lit('#f6f8fc')); r(cx - 12 + tilt, y0 - 9, 24, 2, lit('#f0755a'));
   r(cx + 13 + tilt, y0 - 12, 3, 8, lit('#4a7fc4'));
   r(cx - 6, y0 - 2, 12, 4, lit(DAY.wood)); r(cx - 4, y0 - 1, 2, 2, CPAL.warm); r(cx + 2, y0 - 1, 2, 2, CPAL.warm);
   r(cx - 5, y0 - 3, 1, 2, '#666'); r(cx + 4, y0 - 3, 1, 2, '#666');
-  if (age < 3000 && res!.ok) { r(cx - 1, y0 + 3, 3, 4, CPAL.amber); px(cx, y0 + 7, CPAL.red); }
   // rocket boosters under the envelope (the airship is also a rocket)
   r(cx - 12 + tilt, y0 - 4, 3, 4, lit('#6f7a8b')); r(cx + 9 + tilt, y0 - 4, 3, 4, lit('#6f7a8b'));
-  const burn = age < 3000 && res!.ok ? 1 : 0.35 + 0.25 * Math.sin(t * 9);
-  ctx.globalAlpha = burn; px(cx - 11 + tilt, y0, CPAL.amber); px(cx + 10 + tilt, y0, CPAL.amber); ctx.globalAlpha = 1;
+  const fire = up ? 1 : level;
+  if (fire) for (const dx of [-11, 10]) { r(cx + dx - 1 + tilt, y0, 3, 2 + fire * 3, CPAL.amber); r(cx + dx + tilt, y0, 1, 3 + Math.random() * 4, '#ffffff'); }
+  ctx.globalAlpha = alpha * (fire ? 1 : 0.35 + 0.25 * Math.sin(t * 9)); px(cx - 11 + tilt, y0, CPAL.amber); px(cx + 10 + tilt, y0, CPAL.amber); ctx.globalAlpha = 1;
 }
 
 // ------------------------------------------------------------ activity glyphs (over heads)

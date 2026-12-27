@@ -14,7 +14,7 @@ import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { colors, elapsed, jobBar, jobLine, jobNote, lasted, progress, runPanel, runPlaque, runTitle } from './runs.js';
-import { jobsFor, share } from '/lib/runs.mjs';
+import { jobsFor, sentOff, share, shipments } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS, SECOND_TAP_MS, SECOND_TAP_SLOP, slideZoom } from '/lib/touch.mjs';
 import { ambience } from '/lib/ambience.mjs';
@@ -24,6 +24,7 @@ import * as A from './art.js';
 import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
+import * as M from './magic.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import { I18N } from './i18n.js';
@@ -33,6 +34,7 @@ const MAIL_MS = 7000;
 const FRESH_MS = 20 * 1000;
 const SPAWN_GAP_MS = 160; // summoned one after another, not all in the same frame
 const FLASH_MS = 700;
+const SHIP_FRESH_MS = 5000; // an end that is older when it is first seen launches nothing
 const SPEED = { head: 105, sub: 85 };
 const MIN_W = 120; // closest zoom (world px across the view)
 const FOLLOW_W = 300;
@@ -606,7 +608,8 @@ export function createWorld(env) {
             act.agent = ag;
             updateShown(act);
         }
-        // arrivals: fresh ones are summoned through the guild portal one by one; old ones are just home
+        // arrivals: fresh ones rise out of the magic circle one after another; old ones are just home
+        const ring = () => K.circle ||= { from: nowP, until: 0, power: 0, turn: 0 };
         K.spawnQueue = K.spawnQueue.filter((k) => s.agents[k.slice(s.id.length + 1)] && !K.actors.has(k));
         while (K.spawnQueue.length) {
             const key = K.spawnQueue[0];
@@ -616,17 +619,19 @@ export function createWorld(env) {
                 break;
             K.spawnQueue.shift();
             const h = city.houses[ag.id];
-            const p = fresh || !h ? city.portal : h.door;
-            const act = newActor(key, ag, false, p);
+            const act = newActor(key, ag, false, fresh ? placeInCircle(K, nowP) : h ? h.door : city.portal);
             if (fresh) {
-                act.flashAt = nowP;
+                act.riseAt = K.lastSpawn = Math.max(nowP, ring().from + M.OPEN_MS);
                 act.scroll = true;
-                K.lastSpawn = nowP;
-                for (let i = 0; i < 10; i++)
-                    K.fx.spawn('confetti', p.x, p.y - 12);
+                ring().until = act.riseAt + M.RISE_MS + M.STAND_MS;
             }
             K.actors.set(key, act);
         }
+        // the circle also glimmers while someone stands there and calls
+        if ([...K.actors.values()].some((a) => a.mode === 'live' && a.shown === 'summon'))
+            ring().until = Math.max(ring().until, nowP + 300);
+        if (K.circle && nowP >= K.circle.until + M.CLOSE_MS)
+            K.circle = null;
         for (const [k, a] of K.actors)
             if (!seen.has(k)) {
                 releaseSpot(K, a);
@@ -686,11 +691,13 @@ export function createWorld(env) {
         K.frameInfo = {
             n,
             mail: mail ? { age: nowMs - mail.at, source: mail.source, opened: head && head.openedMail === mail.at } : null,
-            summon: !!(head && head.shown === 'summon') || [...K.actors.values()].some((a) => a.flashAt && nowP - a.flashAt < 1500),
+            summon: !!K.circle,
             recycle: !!(head && head.shown === 'recycle'),
         };
         if (K.frameInfo.summon)
             n.guild ||= 1;
+        if (syncPort(K, s, nowMs, nowP))
+            n.skyport ||= 1;
         // what runs in the background is work of its house too, and its end rings there
         const ran = K.atWork;
         K.atWork = new Set();
@@ -705,6 +712,38 @@ export function createWorld(env) {
                 rang[at] = nowP;
         }
     }
+    /** What is pushed or deployed: the pad charges until it is over, for a moment at least, then the beam goes up. Is it at work? */
+    function syncPort(K, s, nowMs, nowP) {
+        const list = shipments(s, nowMs), ended = list.filter((x) => x.end !== null), open = list.filter((x) => x.end === null);
+        const port = K.port ||= { charge: null, shots: [], seen: new Set(ended.map((x) => x.id)) };
+        if (open.length)
+            port.charge ??= nowP - Math.max(0, nowMs - Math.min(...open.map((x) => x.at)));
+        for (const { id, aid, end, ok } of ended)
+            if (!port.seen.has(id) && ok !== null && nowMs - end < SHIP_FRESH_MS) {
+                port.charge ??= nowP;
+                port.shots.push({ id, aid, end: end, ok, at: Math.max(nowP, port.charge + M.CHARGE_MIN) });
+            }
+        port.seen = new Set(ended.map((x) => x.id));
+        // a call that turns out to have sent a job into the background launches nothing: its job will
+        port.shots = port.shots.filter((x) => nowP - x.at < M.TRIP_MS && (x.gone || !list.some((j) => j.job && j.id !== x.id && sentOff(j, x.aid, x.end))));
+        for (const x of port.shots)
+            if (!x.gone && x.at <= nowP) {
+                x.gone = true;
+                port.charge = nowP;
+            } // all of the light is let go
+        if (!open.length && port.shots.every((x) => x.gone))
+            port.charge = null;
+        return port.charge !== null;
+    }
+    /** The magic circle lies in the yard of the guild hall. */
+    const circleAt = (city) => ({ x: city.portal.x, y: city.portal.y + 8 });
+    /** A place in it: those who come up at the same time do not stand in each other. */
+    function placeInCircle(K, nowP) {
+        const m = circleAt(K.city), busy = [...K.actors.values()].filter((a) => rising(a, nowP));
+        const [x, y] = M.PLACES_IN_CIRCLE.find(([px, py]) => !busy.some((a) => Math.hypot(a.x - m.x - px, a.y - m.y - py) < 6)) || M.PLACES_IN_CIRCLE[busy.length % M.PLACES_IN_CIRCLE.length];
+        return { x: m.x + x, y: m.y + y };
+    }
+    const rising = (a, nowP) => a.riseAt !== undefined && nowP < a.riseAt + M.RISE_MS + M.STAND_MS;
     /** The house where a background job runs. */
     const houseOf = (K, j) => { const id = C.districtFor(j.station); return id && K.city.byId[id] ? id : null; };
     /** The place of a background job on its island: its card, or that house. */
@@ -746,7 +785,7 @@ export function createWorld(env) {
                 }
                 continue;
             }
-            if (K.sleeping) {
+            if (K.sleeping || rising(a, nowP)) {
                 a.walking = false;
                 continue;
             }
@@ -781,7 +820,7 @@ export function createWorld(env) {
                         K.fx.spawn('steam', a.x, a.y - 10, {});
                 }
             }
-            if (a.scroll && !a.walking && a.mode === 'live' && nowP - (a.flashAt || 0) > 1500)
+            if (a.scroll && !a.walking && a.mode === 'live' && nowP - (a.riseAt || 0) > 1500)
                 a.scroll = false; // scroll handed over: on the job
         }
     }
@@ -1742,7 +1781,7 @@ export function createWorld(env) {
         const city = K.city, s = getSession(K.sid), amb = K.amb, info = K.frameInfo;
         const asp = aspect();
         const vis = (r, m = 24) => C.inView(camL, r, m, asp);
-        const sys = sysInfo();
+        const sys = sysInfo(), still = reduced.matches;
         if (!K.sleeping) {
             for (const l of city.lots) {
                 const w = workAt(K, l.id);
@@ -1801,32 +1840,54 @@ export function createWorld(env) {
                 const p = CA.golemPos(city, i, t);
                 CA.drawGolem(p.x, p.y, t, p.dir);
             }
+        const ring = K.circle, mid = circleAt(city);
+        let open = 0;
+        if (ring) {
+            open = Math.min(1, (nowP - ring.from) / M.OPEN_MS) * Math.min(1, 1 - (nowP - ring.until) / M.CLOSE_MS);
+            ring.power += ((nowP < ring.until && [...K.actors.values()].some((a) => rising(a, nowP)) ? 1 : 0.3) - ring.power) * Math.min(1, lastDt * 9);
+            if (!still)
+                ring.turn += lastDt * M.spinOf(ring.power);
+            M.drawCircle(bctx, mid.x, mid.y, open, ring.power, ring.turn);
+        }
         // people (depth-sorted): lab coat in the phase colour, the main agent in a pointed hat, visors on the crew
         const people = [...K.actors.values()].filter((a) => a.mode !== 'gone' && vis({ x: a.x - 10, y: a.y - 40, w: 20, h: 44 })).sort((p, q) => p.y - q.y);
         const kind = foreignAgent(getSession(K.sid)); // another agent than Claude Code: its colour on the hat + a badge
         for (const a of people) {
             const pose = poseOf(K, a);
             const gc = groupColorOf(K, a);
-            if (gc)
+            const age = a.riseAt === undefined ? Infinity : nowP - a.riseAt, below = age < M.RISE_MS, lit = rising(a, nowP) && !still;
+            if (age <= 0)
+                continue; // still down there
+            if (gc && !below)
                 CA.drawFootRing(a.x, a.y, gc);
             if (hl(a))
                 CA.drawSelectRing(a.x, a.y, t, a.head ? CA.CPAL.cyan : '#ffffff');
             if (!a.walking && a.dest && a.dest.home && a.mode === 'live' && pose === 'work')
                 CA.drawHoloDesk(a.x, a.y - 1, t);
-            let alpha = 1;
-            if (a.flashAt && nowP - a.flashAt < FLASH_MS)
-                alpha = a.mode === 'gone' ? 0 : Math.min(1, (nowP - a.flashAt) / FLASH_MS);
+            if (lit) {
+                M.drawRiseLight(bctx, a.x, a.y, age);
+                if (Math.random() < 0.7)
+                    M.rising(K.fx, a, 10, M.CIRCLE_SPARKS, 70);
+                bctx.save();
+                bctx.beginPath();
+                bctx.rect(a.x - 20, a.y - 90, 40, 91);
+                bctx.clip(); // the ground hides the rest
+            }
             const face = a.walking || pose === 'sit' || pose === 'read' ? 'front' : (a.dest && a.dest.face) || 'front';
-            A.drawPerson(a.x, a.y, {
+            A.drawPerson(a.x, a.y + (lit ? (1 - M.riseOf(age)) * 32 : 0), {
                 t, pose: face === 'back' && pose === 'sip' ? 'work' : pose, facing: face, coat: a.head ? a.coat : gc || a.coat, skin: a.skin, hair: a.hair, head: a.head,
                 hairStyle: a.head ? 'silver' : a.hairStyle, goggles: a.head ? null : a.goggles, hat: a.head ? 'wizard' : null, hatColor: kind ? kind.color : '#5a3e8a',
-                visor: a.head ? null : CA.CPAL.cyan, clipboard: !a.head && a.scroll, alpha, phase: a.phase,
+                visor: a.head ? null : CA.CPAL.cyan, clipboard: !a.head && a.scroll, alpha: still && below ? age / M.RISE_MS : 1, phase: a.phase,
             });
+            if (lit)
+                bctx.restore();
             if (kind && a.head && a.mode !== 'gone')
                 CA.drawKindBadge(a.x, a.y, kind.color);
             if (pose === 'sip' || pose === 'sit')
                 CA.drawMug(a.x, a.y - (pose === 'sit' ? 4 : 0));
         }
+        if (ring)
+            M.drawCircle(bctx, mid.x, mid.y, open, ring.power, ring.turn, true);
         // the harbour pier with its lighthouse (beam while a courier flies to / from here) and the river mouths
         if (K.coast) {
             const L = city.land, hb = city.harbour;
@@ -1843,15 +1904,25 @@ export function createWorld(env) {
             }
         }
         const sky = city.byId.skyport;
-        if (vis(sky, 80))
-            CA.drawAirship(sky, t, K.sleeping ? null : K.results.rocket || null, nowMs, K.fx);
+        if (vis(sky, 240)) {
+            const pad = M.padOf(sky), port = K.sleeping ? undefined : K.port, ms = port && port.charge !== null ? nowP - port.charge : 0;
+            const shot = port?.shots.filter((x) => x.gone).at(-1), age = shot ? nowP - shot.at : 0, trip = shot?.ok ? M.tripOf(age) : undefined;
+            if (ms)
+                M.drawPadCharge(bctx, pad, ms, still);
+            if (shot && !shot.ok)
+                M.drawMisfire(bctx, pad, age, still);
+            if (trip !== null && !(shot?.ok && age < M.LIFT_MS))
+                CA.drawAirship(sky, t, K.fx, { ...trip, level: still ? 0 : M.chargeOf(ms), failed: !!shot && !shot.ok && age < 3000 });
+            if (ms)
+                M.drawGathering(bctx, pad, ms, still);
+        }
         K.fx.step(Math.min(0.05, lastDt));
         K.fx.draw();
         if (!K.sleeping)
             for (const a of K.actors.values()) {
                 if (a.flashAt && nowP - a.flashAt < FLASH_MS * 1.4)
                     CA.drawPortalFlash(a.x, a.y, (nowP - a.flashAt) / (FLASH_MS * 1.4));
-                if (a.mode !== 'live' || !vis({ x: a.x - 12, y: a.y - 48, w: 24, h: 50 }))
+                if (a.mode !== 'live' || rising(a, nowP) || !vis({ x: a.x - 12, y: a.y - 48, w: 24, h: 50 }))
                     continue;
                 if (a.shown === 'waiting')
                     CA.drawBeacon(a.x, a.y, t);
@@ -1861,6 +1932,18 @@ export function createWorld(env) {
             }
         if (amb && !K.sleeping)
             CA.drawFog(city.land, t, amb.haze, amb.lampDim);
+    }
+    /** The beams that stand in the sky, each with the pad that it comes from. */
+    function beams(nowP) {
+        const list = [];
+        for (const K of countries.values())
+            if (K.wc && K.city && !K.node && !K.sleeping)
+                for (const x of K.port?.shots || []) {
+                    const pad = M.padOf(K.city.byId.skyport), age = nowP - x.at;
+                    if (x.ok && age >= 0 && age < M.BEAM_MS && C.inView(cam, { x: K.wc.x + pad.x - 90, y: K.wc.y + pad.y - M.BEAM_H, w: 180, h: M.BEAM_H + 60 }, 0, aspect()))
+                        list.push({ K: K, pad, age });
+                }
+        return list;
     }
     let restBs = 0; // the buffer scale of the last frame
     function draw(nowMs, nowP) {
@@ -1914,6 +1997,15 @@ export function createWorld(env) {
             CA.setLight();
         }
         restBs = bs;
+        // over all the islands: what is sent off crosses the sky
+        for (const { K, pad, age } of beams(nowP)) {
+            bctx.setTransform(bs, 0, 0, bs, K.wc.x * bs - ix, K.wc.y * bs - iy);
+            M.drawBeam(bctx, pad, age, reduced.matches);
+            if (!reduced.matches && age < 2000 && Math.random() < 0.8)
+                M.rising(K.fx, pad, 16, M.BEAM_SPARKS, 190);
+            if (age < M.LIFT_MS)
+                CA.drawAirship(K.city.byId.skyport, t, K.fx, M.tripOf(age));
+        }
         bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
         // messengers (world px)
         for (const m of messengers) {
@@ -2151,6 +2243,20 @@ export function createWorld(env) {
             }
         }
         drawBanners(c, D, flags);
+        for (const { K, pad, age } of beams(performance.now())) { // and shines through a herald board in front of it
+            const p = S(K.wc.x + pad.x, K.wc.y + pad.y, k), half = 75 * k, over = flags.filter(({ box: b }) => b.x < p.x + half && b.x + b.w > p.x - half && b.y < p.y && b.y + b.h > p.y - M.BEAM_H * k);
+            if (!over.length)
+                continue;
+            c.save();
+            c.beginPath();
+            for (const { box: b } of over)
+                c.rect(b.x, b.y, b.w, b.h);
+            c.clip();
+            c.translate(p.x - pad.x * k, p.y - pad.y * k);
+            c.scale(k, k);
+            M.drawBeam(c, pad, age, reduced.matches);
+            c.restore();
+        }
         drawCompass(c);
         minimap(c, D);
         drawProcsPanel(c, D); // over the minimap (it has its own ✕)
@@ -2705,7 +2811,8 @@ export function createWorld(env) {
         const ox = K.wc.x, oy = K.wc.y;
         const talk = s.talk && nowMs - s.talk.at < TALK_MS ? s.talk : null;
         const partnerId = talk ? (talk.from === 'main' ? talk.to : talk.from) : null;
-        const vis = [...K.actors.values()].filter((a) => a.mode !== 'gone' && C.inView(cam, { x: ox + a.x - 10, y: oy + a.y - 40, w: 20, h: 44 }, 0, aspect()));
+        const nowP = performance.now();
+        const vis = [...K.actors.values()].filter((a) => a.mode !== 'gone' && !(a.riseAt !== undefined && nowP < a.riseAt + M.RISE_MS * 0.6) && C.inView(cam, { x: ox + a.x - 10, y: oy + a.y - 40, w: 20, h: 44 }, 0, aspect()));
         const crowd = vis.filter((a) => !a.head).length;
         // a small team always gets full name tags; a crowd gets shorter ones (or none when zoomed out)
         const pol = labelPolicy({ n: crowd, k, dpr: D, pitchPx: crowd <= 8 ? Math.max(C.SPOT_DX * k * 3, 90 * D) : C.SPOT_DX * k * 1.6 });

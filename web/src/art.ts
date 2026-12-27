@@ -1100,7 +1100,7 @@ function shade(hex: Color) {
   return `rgb(${f((n >> 16) & 255)},${f((n >> 8) & 255)},${f(n & 255)})`;
 }
 
-export type ParticleKind = 'bubble' | 'smoke' | 'steam' | 'spark' | 'paper' | 'confetti';
+export type ParticleKind = 'bubble' | 'smoke' | 'steam' | 'spark' | 'paper' | 'confetti' | 'ember';
 export interface Particle { kind: ParticleKind; x: number; y: number; vx: number; vy: number; life: number; max: number; color: Color; size: number; dark?: boolean; tx?: number }
 /** Spawn options: any particle field, plus dark (smoke) and tx (paper: target x). */
 export type ParticleOpts = Partial<Omit<Particle, 'kind'>>;
@@ -1119,6 +1119,7 @@ export class Particles {
     if (kind === 'spark') { p.vy = 20 + Math.random() * 20; p.vx = (Math.random() - 0.5) * 16; p.max = 0.5; p.color = Math.random() < 0.5 ? PAL.amber : PAL.red; }
     if (kind === 'paper') { p.vy = -14; p.vx = ((o.tx || x) - x) / 0.9; p.max = 0.9; p.color = PAL.paper; p.size = 2; }
     if (kind === 'confetti') { p.vy = -20 - Math.random() * 20; p.vx = (Math.random() - 0.5) * 30; p.max = 1.2; p.color = [PAL.cyan, PAL.magenta, PAL.lime, PAL.amber][Math.floor(Math.random() * 4)]; }
+    if (kind === 'ember') { p.vx = (Math.random() - 0.5) * 8; p.max = 0.7 + Math.random() * 0.6; }
     this.list.push(p);
   }
   step(dt: number) {

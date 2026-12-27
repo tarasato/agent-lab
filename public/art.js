@@ -1559,6 +1559,10 @@ export class Particles {
             p.max = 1.2;
             p.color = [PAL.cyan, PAL.magenta, PAL.lime, PAL.amber][Math.floor(Math.random() * 4)];
         }
+        if (kind === 'ember') {
+            p.vx = (Math.random() - 0.5) * 8;
+            p.max = 0.7 + Math.random() * 0.6;
+        }
         this.list.push(p);
     }
     step(dt) {

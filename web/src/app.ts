@@ -16,6 +16,7 @@ import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
 import { mark, marks, signs, track } from './node-art.js';
+import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from './magic.js';
 import type { Station } from './node.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
@@ -508,7 +509,7 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       sc.translate(-ox, -oy);
       CA.drawDistrict(b);
       CA.drawBuildingFx(b, t, { n: 1, res: id === 'colosseum' ? { ok: true, at: 0 } : null, now: 600, mail: id === 'gate' ? { age: 400, source: 'telegram', opened: false } : null, summon: true, recycle: true }, fakeFx);
-      if (id === 'skyport') CA.drawAirship(b, t, null, 0, fakeFx);
+      if (id === 'skyport') { const pad = padOf(b); drawPadCharge(sc, pad, 800, true); CA.drawAirship(b, t, fakeFx); drawGathering(sc, pad, 800, true); }
       const p = { x: b.door.x, y: b.door.y + 10 };
       A.drawPerson(p.x, p.y, { t, pose: id === 'tavern' ? 'sip' : 'work', facing: id === 'tavern' ? 'front' : 'back', coat: A.COATS[0], skin: A.SKINS[1], hair: A.HAIRS[1], visor: CA.CPAL.cyan });
     } else if (id === 'country') {
@@ -531,8 +532,10 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
         track(sc, job, 36, y + 14, 72, 5, 600, true);
       });
     } else if (id === 'portal') {
-      A.drawPerson(60, 80, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], clipboard: true, alpha: 0.7 });
-      CA.drawPortalFlash(60, 80, 0.3);
+      drawCircle(sc, 60, 70, 1, 1, 0); drawRiseLight(sc, 60, 70, 500);
+      sc.save(); sc.beginPath(); sc.rect(0, 0, 120, 71); sc.clip();
+      A.drawPerson(60, 78, { t, pose: 'stand', coat: A.COATS[2], skin: A.SKINS[2], hair: A.HAIRS[3], visor: CA.CPAL.cyan });
+      sc.restore(); drawCircle(sc, 60, 70, 1, 1, 0, true);
     } else if (id === 'beacon') {
       A.drawPerson(60, 84, { t, pose: 'raise', coat: A.COATS[3], skin: A.SKINS[1], hair: A.HAIRS[2] }); CA.drawBeacon(60, 84, t);
     } else if (id === 'hud') {

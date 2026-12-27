@@ -11,6 +11,8 @@ const LIB = new URL('../lib/', import.meta.url).href;
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, next) { return s.startsWith('/lib/') ? next(${JSON.stringify(LIB)} + s.slice(5), c) : next(s, c); }`));
 
 const texts = [];
+/** What was filled as high as a beam into the sky: [x, y, width, height]. */
+const beams = [];
 function fakeCtx() {
   const store = {};
   const p = new Proxy(store, {
@@ -18,6 +20,7 @@ function fakeCtx() {
       if (k in t) return t[k];
       if (k === 'measureText') return (s) => ({ width: String(s).length * 6 });
       if (k === 'fillText') return (s, x, y) => texts.push({ s: String(s), x, y, ink: t.fillStyle });
+      if (k === 'fillRect') return (...r) => { if (r[3] > 500 && r[2] > 20 && r[2] < 200) beams.push(r); };
       if (k === 'getImageData' || k === 'createImageData') return (x, y, w = 1, h = 1) => ({ data: new Uint8ClampedArray(Math.max(1, w * h * 4)), width: w, height: h });
       return () => p;
     },
@@ -56,6 +59,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 const { createWorld, MSG_MAX } = await import('../public/city.js');
 const { lightOf, riverFlow } = await import('../public/city-art.js');
 const { buildCity } = await import('../lib/city.mjs');
+const M = await import('../public/magic.js');
 
 function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
   let clock = 1_000_000;
@@ -328,6 +332,134 @@ test('village: a job in the background stands over the house where it runs, that
   h.advance(61_000); h.session.lastAt = h.clock; h.tick(16, 2);
   assert.ok(!written(h).includes('Job b1') && written(h).includes('Job b2'));
   assert.ok(at('b1'), 'the panel still finds its house');
+});
+
+/** A village whose animations follow the clock of the test. `result`: how the last call of its main agent ended. */
+function village(t, list = [], result) {
+  const h = harness();
+  t.mock.method(performance, 'now', () => h.clock);
+  h.session = mkSession('s1', list);
+  h.session.agents.main.result = result;
+  h.tick(); h.city.onKey({ key: '0' }); // all of it in view
+  const K = () => h.city.debug.countries.get('s1');
+  /** Time goes by, and somebody does something every now and then. */
+  const pass = (ms) => { for (const end = h.clock + ms; h.clock < end;) { h.session.lastAt = h.clock; h.tick(Math.min(20, end - h.clock)); } };
+  return { h, K, pass, main: h.session.agents.main, beam: () => { beams.length = 0; pass(20); return beams.length > 0; } };
+}
+
+test('village: the pad of the skyport charges while something is pushed, then its light goes up into the sky, once; a failed push sends nothing', (t) => {
+  const { h, K, pass, main, beam } = village(t, [], { station: 'rocket', ok: true, at: 999_000 }), ship = I18N.en.island.stations.rocket;
+  const ink = () => { written(h); return texts.find((x) => x.s === ship).ink; };
+  const start = () => { Object.assign(main, { station: 'rocket', toolAt: h.clock }); return h.clock; };
+  const end = (ok) => { main.result = { station: 'rocket', ok, at: h.clock }; main.station = 'console'; };
+  pass(3000);
+  const plain = ink();
+  assert.deepEqual([K().port.charge, K().port.shots, beam()], [null, [], false], 'what was over before the page opened is no news');
+  // it runs
+  const from = start();
+  pass(5000);
+  assert.deepEqual([K().port.charge, beam()], [from, false]);
+  assert.notEqual(ink(), plain, 'the sign is lit, wherever the agent stands');
+  // it is over
+  end(true); pass(40);
+  assert.equal(K().port.charge, null, 'all of it is let go');
+  pass(300);
+  assert.ok(beam());
+  const pad = M.padOf(K().city.byId.skyport), [x, y, w, high] = beams[0];
+  assert.ok(Math.abs(x + w / 2 - pad.x) <= 1 && Math.abs(y + high - pad.y) <= 1, 'it stands on the pad');
+  pass(M.BEAM_MS);
+  assert.ok(!beam());
+  pass(M.TRIP_MS);
+  assert.deepEqual([K().port.shots, beam()], [[], false], 'once');
+  // over in no time: it is charged for a moment first
+  start(); h.advance(30); end(true); pass(M.CHARGE_MIN - 200);
+  assert.ok(K().port.charge !== null && !beam());
+  pass(600);
+  assert.ok(beam());
+  pass(M.TRIP_MS);
+  // failed
+  start(); pass(2000); end(false); pass(300);
+  assert.deepEqual([K().port.shots.map((s) => s.ok), K().port.charge, beam()], [[false], null, false]);
+  pass(M.TRIP_MS);
+  // a page in the background sees nothing for a while: no light for old news
+  start(); pass(100); end(true); h.advance(60_000); pass(3000);
+  assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], null, false]);
+});
+
+test('village: a deploy in the background charges the pad as long as it runs, and its call launches nothing', (t) => {
+  const { h, K, pass, main, beam } = village(t);
+  pass(100);
+  Object.assign(main, { station: 'rocket', toolAt: h.clock }); const at = h.clock;
+  pass(60); main.result = { station: 'rocket', ok: true, at: h.clock }; main.station = 'console';
+  pass(500);
+  assert.equal(K().port.shots.length, 1, 'it looks like a push that was over at once');
+  h.session.background = [job('d', { station: 'rocket', at })];
+  pass(M.CHARGE_MIN + 1000);
+  assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], at, false]);
+  pass(20_000);
+  assert.deepEqual([K().port.charge, beam()], [at, false]);
+  Object.assign(main, { station: 'rocket', toolAt: h.clock }); pass(2000);
+  main.result = { station: 'rocket', ok: true, at: h.clock }; main.station = 'console'; const pushed = h.clock; pass(300);
+  assert.ok(beam() && K().port.charge >= pushed, 'a push meanwhile: its light goes up, and the pad starts again');
+  pass(M.TRIP_MS);
+  Object.assign(h.session.background[0], { state: 'done', endedAt: h.clock }); pass(300);
+  assert.ok(beam());
+  pass(M.TRIP_MS);
+  h.session.background.push(job('e', { station: 'rocket', at: h.clock })); pass(2000);
+  assert.ok(K().port.charge);
+  Object.assign(h.session.background[1], { state: 'stopped', endedAt: h.clock }); pass(300);
+  assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], null, false], 'stopped: the light just goes out');
+});
+
+test('village: called agents rise out of a magic circle, each on a place of its own, and go to work when they stand', (t) => {
+  const { h, K, pass } = village(t, [agent('old', 0)]);
+  pass(400);
+  assert.ok(!K().circle && K().actors.get('s1/old').riseAt === undefined, 'who was there before is at home');
+  const call = (...ids) => ids.forEach((id, i) => { h.session.agents[id] = agent(id, i, { startedAt: h.clock, station: 'microscope', label: 'Smith ' + id }); });
+  const from = h.clock, { portal } = K().city;
+  call('a', 'b', 'c');
+  pass(860);
+  const crew = ['a', 'b', 'c'].map((id) => K().actors.get('s1/' + id)), places = () => crew.map((a) => [a.x, a.y]), first = places();
+  assert.ok(K().circle.from - from <= 40, 'the circle opens at once');
+  assert.ok(crew[0].riseAt >= K().circle.from + M.OPEN_MS, 'and the first one comes when it is drawn');
+  assert.ok(crew.every((a, i) => !i || a.riseAt - crew[i - 1].riseAt >= 160), 'one after another');
+  assert.ok(K().circle.turn > 0.2 && K().circle.turn < 1.3, 'it turns slowly, however long the page is open');
+  assert.ok(first.every(([x, y]) => Math.hypot((x - portal.x) / 46, (y - portal.y - 8) / 16) < 1), 'inside of it');
+  assert.ok(first.every(([x, y], i) => first.every(([p, q], j) => i === j || Math.hypot(x - p, y - q) >= 6)), 'nobody in somebody else');
+  pass(crew[0].riseAt + M.RISE_MS + M.STAND_MS - h.clock - 60);
+  assert.deepEqual(places(), first, 'nobody walks before they stand');
+  pass(crew[2].riseAt + M.RISE_MS + M.STAND_MS - h.clock + M.CLOSE_MS + 60);
+  assert.equal(K().circle, null, 'it closes behind the last one');
+  pass(4000);
+  assert.ok(places().every(([x, y], i) => Math.hypot(x - first[i][0], y - first[i][1]) > 40), 'off to work');
+  // the name comes with the head, not before
+  call('d');
+  pass(M.OPEN_MS + 150);
+  assert.ok(!written(h).includes('Smith d'));
+  pass(M.RISE_MS * 0.8);
+  assert.ok(written(h).includes('Smith d'));
+});
+
+test('the light of a push is one steady picture with reduced motion; who is called leaps out of the ground', () => {
+  const paint = (draw) => { const calls = [], g = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); return g; }, set: (_, k, v) => { calls.push([k, typeof v === 'object' ? 'light' : v]); return true; } }); draw(g); return calls; };
+  const at = { x: 200, y: 900 }, pictures = {
+    pad: (g, ms, still) => M.drawPadCharge(g, at, 600_000 + ms, still), gathering: (g, ms, still) => M.drawGathering(g, at, 600_000 + ms, still), beam: (g, ms, still) => M.drawBeam(g, at, 500 + ms, still),
+  };
+  for (const [name, draw] of Object.entries(pictures)) {
+    assert.notDeepEqual(paint((g) => draw(g, 100, false)), paint((g) => draw(g, 400, false)), name + ' moves');
+    assert.deepEqual(paint((g) => draw(g, 100, true)), paint((g) => draw(g, 400, true)), name + ' stands still');
+  }
+  assert.deepEqual([paint((g) => M.drawBeam(g, at, -1, false)), paint((g) => M.drawBeam(g, at, M.BEAM_MS, false))], [[], []]);
+  // the light streams in: from one picture to the next hardly any of it jumps, also after an hour
+  const motes = (ms) => paint((g) => M.drawGathering(g, at, ms, false)).filter(([k, , , w, h]) => k === 'fillRect' && w === 3 && h === 3);
+  for (const ms of [100, 1500, 3_600_000]) {
+    const now = motes(ms), next = motes(ms + 16), on = now.filter(([, x, y]) => next.some(([, p, q]) => Math.hypot(x - p, y - q) <= 4)).length;
+    assert.ok(now.length >= 16 && on >= now.length * 0.9, `${on} of ${now.length} at ${ms}`);
+  }
+  // out of the ground, a little too far, and down on it
+  const way = Array.from({ length: 21 }, (_, i) => M.riseOf(M.RISE_MS * i / 20));
+  assert.deepEqual([M.riseOf(-5), way[0], way[20], M.riseOf(9999)].map((v) => Math.round(v * 1000) / 1000), [0, 0, 1, 1]);
+  assert.ok(Math.max(...way) > 1.02 && Math.max(...way) < 1.12);
 });
 
 test('village: a sleeping town shows the houses where something still runs, and only those', () => {
