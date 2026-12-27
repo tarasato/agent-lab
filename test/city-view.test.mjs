@@ -390,29 +390,49 @@ test('village: the pad of the skyport charges while something is pushed, then it
   assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], null, false]);
 });
 
-test('village: a deploy in the background charges the pad as long as it runs, and its call launches nothing', (t) => {
+test('village: a push in the background charges the pad until it is over, however early its call returned', (t) => {
   const { h, K, pass, main, beam } = village(t);
   pass(100);
   Object.assign(main, { station: 'rocket', toolAt: h.clock }); const at = h.clock;
-  pass(60); main.result = { station: 'rocket', ok: true, at: h.clock }; main.station = 'console';
-  pass(500);
-  assert.equal(K().port.shots.length, 1, 'it looks like a push that was over at once');
-  h.session.background = [job('d', { station: 'rocket', at })];
-  pass(M.CHARGE_MIN + 1000);
-  assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], at, false]);
+  pass(M.CHARGE_MIN + 3000); // its call is over since long, without a result, and the lab has not looked for jobs yet
+  assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], at, false], 'nobody knows how it ends');
+  h.session.background = [job('d', { station: 'rocket', at })]; main.station = 'console';
   pass(20_000);
   assert.deepEqual([K().port.charge, beam()], [at, false]);
   Object.assign(main, { station: 'rocket', toolAt: h.clock }); pass(2000);
   main.result = { station: 'rocket', ok: true, at: h.clock }; main.station = 'console'; const pushed = h.clock; pass(300);
   assert.ok(beam() && K().port.charge >= pushed, 'a push meanwhile: its light goes up, and the pad starts again');
   pass(M.TRIP_MS);
-  Object.assign(h.session.background[0], { state: 'done', endedAt: h.clock }); pass(300);
-  assert.ok(beam());
+  Object.assign(h.session.background[0], { state: 'done', endedAt: h.clock - 6000 }); pass(300);
+  assert.ok(beam(), 'the news of its end may be some seconds old');
   pass(M.TRIP_MS);
   h.session.background.push(job('e', { station: 'rocket', at: h.clock })); pass(2000);
   assert.ok(K().port.charge);
   Object.assign(h.session.background[1], { state: 'stopped', endedAt: h.clock }); pass(300);
   assert.deepEqual([K().port.shots, K().port.charge, beam()], [[], null, false], 'stopped: the light just goes out');
+  h.session.background.push(job('f', { station: 'rocket', at: h.clock })); pass(2000);
+  Object.assign(h.session.background[2], { state: 'failed', endedAt: h.clock }); pass(300);
+  assert.deepEqual([K().port.shots.map((s) => s.ok), beam()], [[false], false]);
+});
+
+test('while a push runs its light stays at the pad: only a success goes up into the sky', () => {
+  /** How far a picture reaches above the pad. */
+  const reach = (draw) => {
+    const p = { x: 200, y: 900 }, kept = [], light = { addColorStop() {} };
+    let ty = 0, sy = 1, top = p.y;
+    const up = (y) => { top = Math.min(top, ty + y * sy); }, at = (_, y) => up(y);
+    const calls = {
+      save: () => kept.push([ty, sy]), restore: () => { [ty, sy] = kept.pop(); }, translate: (_, y) => { ty += y * sy; }, scale: (_, y) => { sy *= y; },
+      fillRect: at, moveTo: at, lineTo: at, ellipse: (x, y, rx, ry) => up(y - ry), createRadialGradient: () => light, createLinearGradient: () => light,
+    };
+    draw(new Proxy({}, { get: (_, k) => calls[k] || (() => {}), set: () => true }), p);
+    return p.y - top;
+  };
+  for (const still of [false, true]) {
+    for (let ms = 0; ms < 60_000; ms = ms * 1.3 + 40) for (const draw of [M.drawPadCharge, M.drawGathering]) assert.ok(reach((g, p) => draw(g, p, ms, still)) < 100, `${draw.name} at ${ms}`);
+    assert.ok(reach((g, p) => M.drawBeam(g, p, 1000, still)) >= M.BEAM_H);
+    assert.ok(reach((g, p) => M.drawMisfire(g, p, 100, still)) < 100);
+  }
 });
 
 test('village: called agents rise out of a magic circle, each on a place of its own, and go to work when they stand', (t) => {

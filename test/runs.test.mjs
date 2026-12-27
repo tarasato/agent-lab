@@ -249,30 +249,33 @@ test('background jobs: what one without numbers wrote last stands between its wo
 });
 
 test('what is shipped: a push that runs, its end, a job in the background instead of the call that started it, and no call that was lost', () => {
-  const { add, s } = fixture(), look = (now) => shipments(s, now).map(({ aid, job, at, end, ok }) => [aid, job, at, end, ok]);
+  const { add, s } = fixture(), look = (now) => shipments(s, now).map(({ at, end, ok }) => [at, end, ok]);
   add(1000, 'main', 'tool_start', { tool: 'Bash', station: 'flask' });
   assert.deepEqual(look(1100), [], 'any other command');
   add(2000, 'main', 'tool_start', { tool: 'Bash', station: 'rocket' });
-  assert.deepEqual(look(5000), [['main', false, 2000, null, null]]);
+  assert.deepEqual(look(5000), [[2000, null, null]]);
   assert.deepEqual(look(2000 + 16 * 60_000), [], 'its session was killed');
   add(6000, 'main', 'tool_end', { station: 'rocket', ok: true });
   const [first] = shipments(s, 6100);
-  assert.deepEqual(look(6100), [['main', false, 2000, 6000, true]]);
+  assert.deepEqual(look(6100), [[2000, 6000, true]]);
   add(7000, 'main', 'tool_start', { tool: 'Bash', station: 'rocket' });
-  assert.deepEqual(look(7100), [['main', false, 6000, 6000, true], ['main', false, 7000, null, null]], 'the next one runs, the end of the last one is still known');
+  assert.deepEqual(look(7100), [[6000, 6000, true], [7000, null, null]], 'the next one runs, the end of the last one is still known');
   assert.equal(shipments(s, 7100)[0].id, first.id, 'by the same name');
   add(8000, 'main', 'tool_end', { station: 'rocket', ok: false });
-  assert.deepEqual(look(8100), [['main', false, 7000, 8000, false]]);
+  assert.deepEqual(look(8100), [[7000, 8000, false]]);
   assert.notEqual(shipments(s, 8100)[0].id, first.id);
-  // a deploy in the background: its call is over at once
+  // a deploy in the background: its call is over at once and has no result
   add(20_000, 'a', 'agent_start');
   add(20_100, 'a', 'tool_start', { tool: 'Bash', station: 'rocket' });
-  add(20_150, 'a', 'tool_end', { station: 'rocket', ok: true });
-  const mine = (now) => look(now).filter(([aid]) => aid === 'a');
-  assert.deepEqual(mine(20_200), [['a', false, 20_100, 20_150, true]], 'not known yet');
+  add(20_150, 'a', 'tool_end', { station: 'rocket' });
+  const mine = (now) => look(now).filter(([at]) => at > 20_000);
+  assert.deepEqual(mine(20_200), [[20_100, null, null]], 'its job is not known yet: it runs');
   add(20_100, 'a', 'background', { station: 'rocket', runState: 'running', bg: { id: 'j' } });
-  assert.deepEqual(mine(20_300), [['a', true, 20_100, null, null]]);
-  assert.deepEqual(mine(20_100 + 60 * 60_000), [['a', true, 20_100, null, null]], 'as long as it takes');
+  assert.deepEqual(mine(20_300), [[20_100, null, null]], 'once');
+  assert.deepEqual(mine(20_100 + 60 * 60_000), [[20_100, null, null]], 'as long as it takes');
+  add(21_000, 'a', 'tool_start', { tool: 'Bash', station: 'rocket' });
+  add(22_000, 'a', 'tool_end', { station: 'rocket', ok: true });
+  assert.deepEqual(mine(22_100), [[20_100, null, null], [21_000, 22_000, true]], 'a push of its own meanwhile');
   add(90_000, 'a', 'background', { station: 'rocket', runState: 'stopped', bg: { id: 'j' } });
-  assert.deepEqual(mine(90_100), [['a', true, 20_100, 90_000, null]], 'neither done nor failed');
+  assert.deepEqual(mine(90_100)[0], [20_100, 90_000, null], 'neither done nor failed');
 });

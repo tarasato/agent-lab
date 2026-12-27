@@ -11,7 +11,7 @@
 use crate::clock::SharedClock;
 use crate::event::TailPos;
 use crate::js::{date_parse, js_string, mtime_ms, truthy};
-use crate::mapping::{is_agent_tool, line_delta, prompt_source, station_for, summarize, talk_info};
+use crate::mapping::{is_agent_tool, line_delta, prompt_source, push_refused, station_for, summarize, talk_info};
 use crate::meta::{read_agent_meta, safe_readdir, short_or_empty, workflow_dirs};
 use crate::repos::tool_paths;
 use crate::workflow::{
@@ -111,6 +111,23 @@ fn id_key(v: Option<&Value>) -> String {
     match v {
         None => "\u{0}undefined".into(),
         Some(v) => crate::js::stringify(v),
+    }
+}
+
+/// `textOf(content)`: a string, or the text blocks of a message.
+fn text_of(c: Option<&Value>) -> String {
+    match c {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter(|b| field(b, "type").and_then(Value::as_str) == Some("text"))
+            .map(|b| match field(b, "text") {
+                None | Some(Value::Null) => String::new(),
+                Some(t) => js_string(t),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
     }
 }
 
@@ -300,7 +317,13 @@ impl Parser {
                         ev.insert("station".into(), p.station.clone());
                     }
                     ev.insert("summary".into(), p.as_ref().map_or(Value::from(""), |p| p.summary.clone()));
-                    ev.insert("ok".into(), (field(b, "is_error") != Some(&Value::Bool(true))).into());
+                    let shipped = p.as_ref().is_some_and(|p| p.station == "rocket");
+                    let failed = field(b, "is_error") == Some(&Value::Bool(true))
+                        || (shipped && push_refused(&text_of(field(b, "content"))));
+                    // no result yet when it goes on in the background
+                    if failed || !truthy(g("toolUseResult").and_then(|r| field(r, "backgroundTaskId"))) {
+                        ev.insert("ok".into(), (!failed).into());
+                    }
                     if let Some(t) = tid {
                         ev.insert("toolUseId".into(), t.clone());
                     }
@@ -313,19 +336,7 @@ impl Parser {
             if truthy(g("isMeta")) {
                 return out;
             }
-            let text = match c {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .filter(|b| field(b, "type").and_then(Value::as_str) == Some("text"))
-                    .map(|b| match field(b, "text") {
-                        None | Some(Value::Null) => String::new(),
-                        Some(t) => js_string(t),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                _ => String::new(),
-            };
+            let text = text_of(c);
             let mut ev;
             if is_main {
                 ev = with("prompt");

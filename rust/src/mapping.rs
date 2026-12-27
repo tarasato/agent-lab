@@ -147,6 +147,19 @@ static CHANNEL_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<channel\b", "i
 static RAN_OUT_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<event>\[Monitor expired\b", ""));
 static HOST_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]*@)?([^/:?#\s]+)", "i"));
 static WAITING_RE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"waiting for your input", "i"));
+/// The words of git for a push that did not get through, and for one that did.
+static PUSH_REFUSED: LazyLock<Regex> = LazyLock::new(|| {
+    js_regex(
+        r"^\s*! \[|^error: failed to push|^hint: (?:Updates were rejected|See the 'Note about fast-forwards')|^fatal: (?:Could not read from remote|unable to access|Authentication failed|The current branch .+ has no upstream)",
+        "",
+    )
+});
+static PUSH_WENT: LazyLock<Regex> = LazyLock::new(|| {
+    js_regex(
+        r"^\s*(?:[*+] )?(?:\[new [a-z]+\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,})\s+(\S+)\s+-> (\S+)|^Everything up-to-date",
+        "",
+    )
+});
 
 // ---------------------------------------------------------------------------------------------
 // small JS helpers
@@ -225,6 +238,23 @@ pub fn bash_station(command: &str) -> String {
         return "centrifuge".into();
     }
     "flask".into()
+}
+
+/// `pushRefused(output)`: was the last push in this output refused? A pipe (`git push 2>&1 | tail -1`) hides
+/// the exit code of git, not what it says. After a refusal only a later push counts, not the branches of a
+/// fetch (`main -> origin/main`).
+pub fn push_refused(output: &str) -> bool {
+    let mut refused = false;
+    for line in output.split('\n') {
+        if PUSH_REFUSED.is_match(line) {
+            refused = true;
+        } else if refused {
+            refused = PUSH_WENT
+                .captures(line)
+                .is_none_or(|m| m.get(2).is_some_and(|to| to.as_str().ends_with(&format!("/{}", &m[1]))));
+        }
+    }
+    refused
 }
 
 /// `stationFor(tool, input = {})`.
@@ -653,27 +683,27 @@ fn normalize_hook_raw(p: &Value, read_meta: Option<ReadMeta<'_>>, now: f64) -> V
             vec![ev]
         }
         "PostToolUse" | "PostToolUseFailure" => {
-            let ok = if name == "PostToolUseFailure" {
-                false
-            } else {
-                let r = get(p, "tool_response");
-                let failed = r.is_some_and(|r| {
+            let station = station_for(&tool_s, input);
+            let r = get(p, "tool_response").filter(|r| r.is_object() || r.is_array());
+            let failed = name == "PostToolUseFailure"
+                || r.is_some_and(|r| {
                     let is = |k: &str, b: bool| get(r, k) == Some(&Value::Bool(b));
-                    (r.is_object() || r.is_array())
-                        && (is("is_error", true)
-                            || is("isError", true)
-                            || is("success", false)
-                            || get(r, "exit_code").and_then(num).is_some_and(|c| c != 0.0)
-                            || is("interrupted", true))
+                    let said = |k: &str| text_or_empty(get(r, k));
+                    is("is_error", true)
+                        || is("isError", true)
+                        || is("success", false)
+                        || get(r, "exit_code").and_then(num).is_some_and(|c| c != 0.0)
+                        || is("interrupted", true)
+                        || (station == "rocket" && push_refused(&format!("{}\n{}", said("stdout"), said("stderr"))))
                 });
-                !failed
-            };
+            // a call that goes on in the background is over, its command is not: nobody knows yet how that ends
+            let goes_on = !failed && truthy(r.and_then(|r| get(r, "backgroundTaskId")));
             let mut evs = vec![base()
                 .put("type", Some(s("tool_end")))
                 .put("tool", tool_v)
-                .put("station", Some(s(&station_for(&tool_s, input))))
+                .put("station", Some(s(&station)))
                 .put("summary", Some(s(&summarize(&tool_s, input))))
-                .put("ok", Some(Value::Bool(ok)))
+                .put("ok", (!goes_on).then_some(Value::Bool(!failed)))
                 .put("toolUseId", tool_use_id)];
             // the answer to a workflow launch names the run
             let of = |k: &str| get(p, "tool_response").and_then(|r| get(r, k)).filter(|v| truthy(Some(v)));

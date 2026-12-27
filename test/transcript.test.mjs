@@ -29,6 +29,16 @@ test('transcript lines become lab events', () => {
   assert.equal(evs.filter((e) => e.type === 'usage').length, 2, 'usage de-duplicated per message id');
 });
 
+test('the end of a push: refused behind a pipe is failed, and one that goes on in the background has no result yet', () => {
+  const push = (id, content, more) => [
+    L({ type: 'assistant', message: { id: 'm' + id, content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'git push 2>&1 | tail -1' } }] } }),
+    L({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] }, ...more })];
+  const refused = "error: failed to push some refs to 'git.example:anna/harbour.git'";
+  const evs = parseJsonl([...push('a', '   1a2b3c4..5d6e7f8  main -> main'), ...push('b', refused), ...push('c', [{ type: 'text', text: refused }]),
+    ...push('d', 'Command running in background with ID: b1', { toolUseResult: { stdout: '', stderr: '', backgroundTaskId: 'b1' } })].join('\n'), { sid: 's', aid: 'main' });
+  assert.deepEqual(evs.filter((e) => e.type === 'tool_end').map((e) => [e.station, e.ok]), [['rocket', true], ['rocket', false], ['rocket', false], ['rocket', undefined]]);
+});
+
 test('sub-agent transcripts: first user message is not a "prompt"', () => {
   const evs = parseJsonl(L({ type: 'user', message: { role: 'user', content: 'task' } }), { sid: 's', aid: 'a1' });
   assert.deepEqual(evs.map((e) => e.type), ['think']);

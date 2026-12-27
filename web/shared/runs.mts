@@ -132,23 +132,19 @@ export function jobsFor(s: Pick<Session, 'background'> | null | undefined, now: 
 export const share = (j: BackgroundJob) => j.state === 'done' ? 1 : j.of ? j.n! / j.of : j.pct === undefined ? null : j.pct / 100;
 
 /** Something that is shipped: a push, a deploy, a publish. `ok` is null while it runs and when it was stopped. */
-export interface Shipment { id: string; aid: string; job: boolean; at: number; end: number | null; ok: boolean | null }
+export interface Shipment { id: string; at: number; end: number | null; ok: boolean | null }
 /** A call without an end after this long belongs to a session that was killed. */
 const LOST_MS = 15 * 60_000;
-/** A call that sends a command into the background is over at once: the job stands for it. Was `t` the time of that call? */
-export const sentOff = (job: Pick<Shipment, 'aid' | 'at'>, aid: string, t: number) => job.aid === aid && Math.abs(t - job.at) < 3000;
 /** What a session ships: the calls of its agents, and its jobs in the background. */
 export function shipments(s: Pick<Session, 'agents' | 'background'>, now: number): Shipment[] {
-  const out: Shipment[] = (s.background || []).filter(j => j.station === 'rocket')
-    .map(j => ({ id: j.id, aid: j.aid, job: true, at: j.at, end: j.endedAt, ok: j.endedAt === null || j.state === 'stopped' ? null : j.state === 'done' }));
-  const jobs = [...out];
+  const jobs = (s.background || []).filter(j => j.station === 'rocket');
+  const out: Shipment[] = jobs.map(j => ({ id: j.id, at: j.at, end: j.endedAt, ok: j.endedAt === null || j.state === 'stopped' ? null : j.state === 'done' }));
   for (const a of Object.values(s.agents)) {
     const at = a.station === 'rocket' && a.toolAt || 0, r = a.result?.station === 'rocket' ? a.result : null;
-    const call = (id: string, from: number, end: number | null, ok: boolean | null) => {
-      if (!jobs.some(j => sentOff(j, a.id, end ?? from))) out.push({ id, aid: a.id, job: false, at: from, end, ok });
-    };
-    if (r) call(a.id + ':' + r.at, at && at <= r.at ? at : r.at, r.at, r.ok);
-    if (at && a.status === 'working' && at > (r?.at ?? 0) && now - at < LOST_MS) call(a.id, at, null, null);
+    if (r) out.push({ id: a.id + ':' + r.at, at: at && at <= r.at ? at : r.at, end: r.at, ok: r.ok });
+    // a call that went on in the background has no result: the job stands for it
+    const sent = jobs.some(j => j.aid === a.id && Math.abs(at - j.at) < 3000);
+    if (at && a.status === 'working' && at > (r?.at ?? 0) && now - at < LOST_MS && !sent) out.push({ id: a.id, at, end: null, ok: null });
   }
   return out;
 }

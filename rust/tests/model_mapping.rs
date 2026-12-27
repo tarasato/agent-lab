@@ -176,6 +176,15 @@ fn normalize_hook_every_event() {
             ["ok"],
         false
     );
+    let end = |command: &str, response: Value| {
+        let call = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": command }, "tool_response": response });
+        one(call)["ok"].clone()
+    };
+    let (push, went) = ("git push 2>&1 | tail -1", "   1a2b3c4..5d6e7f8  main -> main");
+    let refused = "hint: See the 'Note about fast-forwards' in 'git push --help' for details.";
+    assert_eq!(end(push, json!({ "stdout": refused })), false, "a pipe hides the exit code of git, not its words");
+    assert_eq!(end(push, json!({ "stdout": format!("{refused}\n{went}") })), true, "the second try got through");
+    assert_eq!(end("npm test", json!({ "stdout": "", "backgroundTaskId": "b1" })), Value::Null, "it goes on");
     let launch = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Workflow",
         "tool_response": { "status": "async_launched", "runId": "wf_1", "workflowName": "release-notes" } });
     let evs = normalize_hook_at(&launch, None, 1.0);

@@ -103,6 +103,26 @@ export function bashStation(command: unknown): string {
   return 'flask';
 }
 
+/** The words of git for a push that did not get through, and for one that did. */
+const PUSH_REFUSED = /^\s*! \[|^error: failed to push|^hint: (?:Updates were rejected|See the 'Note about fast-forwards')|^fatal: (?:Could not read from remote|unable to access|Authentication failed|The current branch .+ has no upstream)/;
+const PUSH_WENT = /^\s*(?:[*+] )?(?:\[new [a-z]+\]|[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,})\s+(\S+)\s+-> (\S+)|^Everything up-to-date/;
+
+/**
+ * Was the last push in this output refused? A pipe (`git push 2>&1 | tail -1`) hides the exit code of git, not
+ * what it says. After a refusal only a later push counts, not the branches of a fetch (`main -> origin/main`).
+ */
+export function pushRefused(output: unknown): boolean {
+  let refused = false;
+  for (const line of String(output || '').split('\n')) {
+    if (PUSH_REFUSED.test(line)) refused = true;
+    else if (refused) {
+      const m = PUSH_WENT.exec(line);
+      if (m && !m[2]?.endsWith('/' + m[1])) refused = false;
+    }
+  }
+  return refused;
+}
+
 /** Which lab station does a tool call go to? */
 export function stationFor(tool: unknown, input: Json | null = {}): string {
   const t = String(tool || '');
@@ -317,12 +337,14 @@ function normalizeHookRaw(p: Json | null | undefined, { now = Date.now(), readMe
       return [ev];
     }
     case 'PostToolUse': {
-      let ok = true;
-      const r = p.tool_response;
-      if (r && typeof r === 'object' && (r.is_error === true || r.isError === true || r.success === false || (typeof r.exit_code === 'number' && r.exit_code !== 0) || r.interrupted === true)) ok = false;
-      const evs: HookEvent[] = [{ ...base, type: 'tool_end', tool, station: stationFor(tool, p.tool_input), summary: summarize(tool, p.tool_input), ok, toolUseId: p.tool_use_id }];
+      const r = p.tool_response && typeof p.tool_response === 'object' ? p.tool_response : {}, station = stationFor(tool, p.tool_input);
+      const failed = r.is_error === true || r.isError === true || r.success === false || (typeof r.exit_code === 'number' && r.exit_code !== 0) || r.interrupted === true
+        || (station === 'rocket' && pushRefused(`${r.stdout || ''}\n${r.stderr || ''}`));
+      // a call that goes on in the background is over, its command is not: nobody knows yet how that ends
+      const ok = failed ? false : r.backgroundTaskId ? undefined : true;
+      const evs: HookEvent[] = [{ ...base, type: 'tool_end', tool, station, summary: summarize(tool, p.tool_input), ok, toolUseId: p.tool_use_id }];
       // the answer to a workflow launch names the run
-      if (tool === 'Workflow' && r && r.runId && r.workflowName) evs.push({ ...base, aid: 'main', type: 'workflow', batch: short(r.runId, 24), label: short(r.workflowName, 48) });
+      if (tool === 'Workflow' && r.runId && r.workflowName) evs.push({ ...base, aid: 'main', type: 'workflow', batch: short(r.runId, 24), label: short(r.workflowName, 48) });
       return evs;
     }
     case 'PostToolUseFailure':

@@ -55,7 +55,7 @@ No hook reports the end of such a command, so the server follows the transcripts
 | Edit / Write | Forge workshop |
 | Bash | Alchemy lab |
 | Tests / builds (`npm test`, `pytest`, `cargo test`, …) | Test arena: green beam = pass, black smoke = fail |
-| Push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `supabase functions deploy`, … full list in the Guide or `ROCKET_TRIGGERS` in `lib/mapping.mjs`) | Skyport: its pad gathers light while the command runs, in the foreground or in the background. Success = a beam shoots into the sky and the airship rides up in it, failure = red lamps and smoke |
+| Push / deploy / publish (`git push`, `gh pr merge`, `npm publish`, `supabase functions deploy`, … full list in the Guide or `ROCKET_TRIGGERS` in `lib/mapping.mjs`) | Skyport: its pad gathers light while the command runs, in the foreground or in the background. Only once it has worked does a beam shoot into the sky, with the airship riding up in it; failure = red lamps and smoke. A push that git refused has failed, also when a pipe hides its exit code (`git push 2>&1 \| tail -1`) |
 | WebSearch / WebFetch | Observatory (the dome opens, the telescope beams at the sky) |
 | MCP tools / external services | Teleport hub: capsules zip up the tube, green / red light = reply / failed |
 | Agent / Task, sub-agent reports | Guild hall: a magic circle opens in front of it and the sub-agent rises out of it. It reports back there before it vanishes |

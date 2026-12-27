@@ -14,7 +14,7 @@ import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { colors, elapsed, jobHTML, jobLine, jobNote, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
-import { jobsFor, sentOff, share, shipments } from '/lib/runs.mjs';
+import { jobsFor, share, shipments } from '/lib/runs.mjs';
 import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { LONG_PRESS_MS, SECOND_TAP_MS, SECOND_TAP_SLOP, slideZoom } from '/lib/touch.mjs';
@@ -123,7 +123,7 @@ interface Actor extends Looks {
 type AgentResult = NonNullable<Agent['result']>;
 /** The skyport while something is pushed or deployed (performance clock): since when its pad gathers light, what it
  * sent off or failed to, and the ends of calls that it knows. */
-interface Port { charge: number | null; shots: { id: string; aid: string; end: number; at: number; ok: boolean; gone?: boolean }[]; seen: Set<string> }
+interface Port { charge: number | null; shots: { at: number; ok: boolean; gone?: boolean }[]; seen: Set<string> }
 interface FrameInfo {
   n: Record<string, number>;
   mail: { age: number; source: PromptSource; opened: boolean | null } | null;
@@ -205,7 +205,7 @@ const MAIL_MS = 7000;
 const FRESH_MS = 20 * 1000;
 const SPAWN_GAP_MS = 160;   // summoned one after another, not all in the same frame
 const FLASH_MS = 700;
-const SHIP_FRESH_MS = 5000; // an end that is older when it is first seen launches nothing
+const SHIP_FRESH_MS = 10_000; // an end that is older when it is first seen launches nothing (that of a background job is up to 6 s old)
 const SPEED = { head: 105, sub: 85 };
 const MIN_W = 120;          // closest zoom (world px across the view)
 const FOLLOW_W = 300;
@@ -688,13 +688,12 @@ export function createWorld(env: CityEnv) {
     const list = shipments(s, nowMs), ended = list.filter((x) => x.end !== null), open = list.filter((x) => x.end === null);
     const port = K.port ||= { charge: null, shots: [], seen: new Set(ended.map((x) => x.id)) };
     if (open.length) port.charge ??= nowP - Math.max(0, nowMs - Math.min(...open.map((x) => x.at)));
-    for (const { id, aid, end, ok } of ended) if (!port.seen.has(id) && ok !== null && nowMs - end! < SHIP_FRESH_MS) {
+    for (const { id, end, ok } of ended) if (!port.seen.has(id) && ok !== null && nowMs - end! < SHIP_FRESH_MS) {
       port.charge ??= nowP;
-      port.shots.push({ id, aid, end: end!, ok, at: Math.max(nowP, port.charge + M.CHARGE_MIN) });
+      port.shots.push({ ok, at: Math.max(nowP, port.charge + M.CHARGE_MIN) });
     }
     port.seen = new Set(ended.map((x) => x.id));
-    // a call that turns out to have sent a job into the background launches nothing: its job will
-    port.shots = port.shots.filter((x) => nowP - x.at < M.TRIP_MS && (x.gone || !list.some((j) => j.job && j.id !== x.id && sentOff(j, x.aid, x.end))));
+    port.shots = port.shots.filter((x) => nowP - x.at < M.TRIP_MS);
     for (const x of port.shots) if (!x.gone && x.at <= nowP) { x.gone = true; port.charge = nowP; } // all of the light is let go
     if (!open.length && port.shots.every((x) => x.gone)) port.charge = null;
     return port.charge !== null;

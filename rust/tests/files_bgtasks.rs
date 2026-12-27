@@ -167,6 +167,25 @@ fn without_numbers_the_last_line_is_told_masked_and_kept_at_the_end() {
 }
 
 #[test]
+fn a_push_that_git_refused_has_failed_whatever_its_exit_code_says() {
+    let refused = "error: failed to push some refs to 'git.example:anna/harbour.git'\n";
+    let went = "   1a2b3c4..5d6e7f8  main -> main\n";
+    let mut l = Lab::new("push");
+    for (s, id, command, text, end, want) in [
+        (10, "b1", "git push 2>&1 | tail -1", refused, "completed", "failed"),
+        (20, "b2", "git push", went, "completed", "done"),
+        (30, "b3", "tail -1 push.log", refused, "completed", "done"),
+        (40, "b4", "git push", refused, "killed", "stopped"),
+    ] {
+        l.start("main", s, id, json!({ "command": command }));
+        fs::write(l.output(id), text).unwrap();
+        assert_eq!(l.round(s + 1), [format!("{id} running")]);
+        l.end(s + 2, id, end);
+        assert_eq!(l.round(s + 3), [format!("{id} {want}")]);
+    }
+}
+
+#[test]
 fn half_lines_wait_long_files_take_several_rounds_and_a_restart_finds_what_runs() {
     let mut l = Lab::new("read");
     l.start("main", 1, "b1", json!({ "command": "make" }));

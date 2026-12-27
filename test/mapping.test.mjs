@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stationFor, bashStation, summarize, commandHead, normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
+import { stationFor, bashStation, summarize, commandHead, normalizeHook, pushRefused, sanitizeEvent } from '../lib/mapping.mjs';
 
 test('tools map to lab stations', () => {
   const cases = {
@@ -71,6 +71,40 @@ test('normalizeHook: every hook event becomes the right lab event', () => {
   assert.equal(one({ hook_event_name: 'SessionEnd', reason: 'exit' })[0].type, 'session_end');
   assert.deepEqual(one({ hook_event_name: 'Unknown' }), []);
   assert.deepEqual(normalizeHook(null), []);
+});
+
+const TO = 'To git.example:anna/harbour.git', WENT = '   1a2b3c4..5d6e7f8  main -> main', REFUSED = [
+  ' ! [rejected]        main -> main (fetch first)', "error: failed to push some refs to 'git.example:anna/harbour.git'",
+  'hint: Updates were rejected because the remote contains work that you do not', "hint: See the 'Note about fast-forwards' in 'git push --help' for details."];
+
+test('a push that git refused, whatever a pipe left of its words', () => {
+  const says = (...lines) => pushRefused(lines.join('\n'));
+  assert.ok(says(TO, ...REFUSED));
+  for (const line of REFUSED) assert.ok(says(line), line); // | head -2, | tail -1, | grep rejected
+  assert.ok(says(' ! [remote rejected] main -> main (protected branch hook declined)'));
+  assert.ok(says('ssh: connect to host git.example port 22: Connection timed out', 'fatal: Could not read from remote repository.', '', 'Please make sure you have the correct access rights'));
+  assert.ok(says("fatal: unable to access 'https://git.example/anna/harbour.git/': Could not resolve host: git.example"));
+  assert.ok(says('fatal: The current branch feat/tides has no upstream branch.'));
+  for (const fine of [WENT, ' * [new branch]      feat/tides -> feat/tides', ' + 1a2b3c4...5d6e7f8 main -> main (forced update)', 'Everything up-to-date']) {
+    assert.ok(!says(TO, fine), fine);
+    assert.ok(!says(TO, ...REFUSED, 'Successfully rebased and updated refs/heads/main.', TO, fine), 'the second try got through: ' + fine);
+    assert.ok(says(TO, fine, TO, ...REFUSED), 'one of two did not: ' + fine);
+  }
+  assert.ok(says(...REFUSED, 'From git.example:anna/harbour', '   1a2b3c4..9f8e7d6  main       -> origin/main', ' * [new branch]      feat/tides -> origin/feat/tides'), 'what a fetch brings is no push');
+  assert.ok(!says('fatal: no rebase in progress', '3 tests failed to push the cart', 'main -> main'));
+  for (const nothing of ['', undefined, null, 0]) assert.equal(pushRefused(nothing), false);
+});
+
+test('the end of a call: refused behind a pipe is failed, and one that goes on in the background has no result yet', () => {
+  const end = (command, tool_response) => normalizeHook({ hook_event_name: 'PostToolUse', session_id: 's', tool_name: 'Bash', tool_input: { command }, tool_response }).map(({ station, ok }) => [station, ok])[0];
+  const push = 'git push 2>&1 | tail -2';
+  assert.deepEqual(end(push, { stdout: WENT, stderr: '' }), ['rocket', true]);
+  assert.deepEqual(end(push, { stdout: REFUSED.slice(-2).join('\n'), stderr: '' }), ['rocket', false]);
+  assert.deepEqual(end('git push; true', { stdout: '', stderr: REFUSED[1] }), ['rocket', false]);
+  assert.deepEqual(end('tail -2 push.log', { stdout: REFUSED[1], stderr: '' }), ['flask', true], 'only a push is asked');
+  assert.deepEqual(end('git push', { stdout: '', stderr: '', backgroundTaskId: 'b1' }), ['rocket', undefined]);
+  assert.deepEqual(end('npm test', { stdout: '', stderr: '', backgroundTaskId: 'b2' }), ['centrifuge', undefined]);
+  assert.ok(!JSON.stringify(normalizeHook({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: push }, tool_response: { stdout: REFUSED.join('\n') } })).includes('harbour'), 'what it printed goes nowhere');
 });
 
 test('sanitizeEvent drops unknown types and re-redacts strings', () => {

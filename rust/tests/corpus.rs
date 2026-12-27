@@ -151,6 +151,7 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
         "segments" => json!(mapping::segments(&str_or_empty(a0))),
         "bashStation" => json!(mapping::bash_station(&str_or_empty(a0))),
         "commandHead" => json!(mapping::command_head(&str_or_empty(a0))),
+        "pushRefused" => json!(mapping::push_refused(&s_of(a0))),
         "stationFor" => json!(mapping::station_for(&str_or_empty(a0), a1)),
         "summarize" => json!(mapping::summarize(&str_or_empty(a0), a1)),
         "lineDelta" => mapping::line_delta(&str_or_empty(a0), a1).unwrap_or(Value::Null),

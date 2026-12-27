@@ -13,6 +13,7 @@
 //                                          (and after the last one); every = 1 for the test sequences
 // - parseJsonl:    { text, sid, aid, now }
 // - tokenRate:     [records, { main, cut }] output = { tps, at } | null
+// - pushRefused:   [text]                  output = boolean
 // - progressOf:    [text]                  output = { n, of } | { pct } | null
 // - lastLine:      [text]                  output = string
 // - jobEvents:     { ses, jobs, now }      output = events
@@ -33,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { redact, short, looksSecret } from '../lib/redact.mjs';
 import {
   ROCKET_TRIGGERS, TEST_TRIGGERS, STATIONS, segments, bashStation, stationFor, promptSource, talkInfo,
-  commandHead, summarize, lineDelta, statuslineFields, sanitizeEvent, normalizeHook,
+  commandHead, summarize, lineDelta, statuslineFields, sanitizeEvent, normalizeHook, pushRefused,
 } from '../lib/mapping.mjs';
 import { createState, applyEvent, snapshot } from '../lib/state.mjs';
 import {
@@ -299,6 +300,9 @@ for (const c of corpus.get('short')) { loneHit = false; c.output = clone(short(c
     { ...base, hook_event_name: 'PreToolUse', agent_id: 'a11', agent_type: 'general-purpose', tool_name: 'Bash', tool_use_id: 'toolu_xa11', tool_input: { command: 'python -m pytest -q' } },
     { ...base, hook_event_name: 'PreToolUse', agent_id: 'b22', tool_name: 'Bash', tool_use_id: 'toolu_xb22', tool_input: { command: 'python -m pytest -q' } },
     { ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 1 }, tool_use_id: 't1' },
+    ...[{ stdout: "error: failed to push some refs to 'x'", stderr: '' }, { stdout: 5, stderr: ' ! [rejected] a -> a' }, { stdout: 'Everything up-to-date' }, { stdout: '', backgroundTaskId: 'b1' },
+      { stdout: ' ! [rejected] a -> a', backgroundTaskId: 'b1' }, { backgroundTaskId: '' }, { interrupted: true, backgroundTaskId: 'b1' }].flatMap((tool_response) =>
+      ['git push 2>&1 | tail -1', 'npm test'].map((command) => ({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command }, tool_response, tool_use_id: 't2' }))),
     { ...base, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'x' }, tool_response: { is_error: true } },
     { ...base, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'x' }, tool_response: { isError: true } },
     { ...base, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'x' }, tool_response: { success: false } },
@@ -678,6 +682,14 @@ function applySeq(name, events, now = NOW, every = 1) {
       L({ type: 'assistant', message: 'str' }), L(null), L([1, 2]), '{bad', '',
     ].join('\n'), 'sx', 'main'],
   ];
+  // the end of a push: refused behind a pipe, let through, on in the background
+  const refused = "error: failed to push some refs to 'x'";
+  for (const [content, more] of [[refused], [[{ type: 'text', text: refused }, { type: 'image' }, { type: 'text' }]], ['Everything up-to-date'], ['', { toolUseResult: { backgroundTaskId: 'b1' } }], [refused, { toolUseResult: { backgroundTaskId: 'b1' } }], ['x', { toolUseResult: 'x' }], [null]]) {
+    for (const command of ['git push | tail -1', 'ls']) {
+      texts.push([[L({ type: 'assistant', message: { id: 'p', content: [{ type: 'tool_use', id: 'p1', name: 'Bash', input: { command } }] } }),
+        L({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content }] }, ...more })].join('\n'), 's', 'main']);
+    }
+  }
   const fixtures = texts.map(([text, sid, aid]) => ({ text, sid, aid, now: NOW }));
   for (const f of fixtures) add('parseJsonl', f, withNow(NOW, () => parseJsonl(f.text, { sid: f.sid, aid: f.aid, now: () => NOW })));
 }
@@ -734,6 +746,19 @@ for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e2
     const opts = { main: r.chance(0.7), cut: r.chance(0.3) };
     add('tokenRate', [recs, opts], rateOf(recs, opts));
   }
+}
+
+// pushRefused: what git says of pushes and fetches, in any order
+{
+  const r = rng(79), name = () => r.pick(['main', 'feat/tides', 'x', 'HEAD', 'tides']), to = () => r.pick(['', '', 'origin/', 'feat/']) + name();
+  const line = () => r.pick([
+    () => ' ! [' + r.pick(['rejected', 'remote rejected', 'remote failure']) + '] ' + name() + ' -> ' + to(), () => 'error: failed to push some refs to \'x\'',
+    () => 'hint: ' + r.pick(['Updates were rejected because', "See the 'Note about fast-forwards' in", 'have locally.', "'git pull' before"]),
+    () => 'fatal: ' + r.pick(['Could not read from remote repository.', "unable to access 'x'", 'Authentication failed for', 'The current branch x has no upstream branch.', 'The current branch  has no upstream', 'no rebase in progress']),
+    () => r.pick(['   ', ' + ', ' * ', '', '\t', ' - ']) + r.pick(['1a2b3c4..5d6e7f8', '1a2b3c4...5d6e7f8', '1a2b3c..5d6e7f8', '[new branch]', '[new tag]', '[deleted]', '[NEW x]']) + r.pick([' ', '      ', '']) + name() + r.pick([' ', '   ', '']) + '-> ' + to() + r.pick(['', ' (forced update)', '\r']),
+    () => 'Everything up-to-date', () => 'To git.example:x', () => 'From git.example:x', () => '', () => 'ไทย -> x',
+  ])();
+  for (let i = 0; i < 3000; i++) { const text = Array.from({ length: 1 + r.int(6) }, line).join(r.pick(['\n', '\n', '\r\n'])); add('pushRefused', [text], pushRefused(text)); }
 }
 
 // progressOf: random ends of output files. jobEvents + the reducer: lists that go on from round to round

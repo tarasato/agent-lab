@@ -4,7 +4,7 @@
 
 use crate::event::{JobNews, Progress};
 use crate::js::{date_parse, js_regex, js_round, mtime_ms, truthy, utf16_len, JsNum};
-use crate::mapping::{command_head, safe_key, station_for};
+use crate::mapping::{command_head, push_refused, safe_key, station_for};
 use crate::redact::{redact_text, short_line, short_value, NAME_MAX};
 use crate::state::{job_rank, Job, Session, DONE_KEEP_MS, JOBS_MAX};
 use crate::workflow::{field, num_value, parse_line, read_from, read_tail_text, READ_CHUNK_MAX};
@@ -145,6 +145,9 @@ pub struct Found {
     /// size and time of its output file when it was last read
     #[serde(skip)]
     seen: Option<(u64, f64)>,
+    /// a push that git did not let through
+    #[serde(skip)]
+    refused: bool,
 }
 
 /// `jobEvents(ses, jobs, now)`: the events that bring the list of a session up to date with its files.
@@ -328,7 +331,7 @@ impl Jobs {
                 };
                 let tool = call.map_or(if watch { "Monitor" } else { "Bash" }.into(), |c| c.tool.clone());
                 let file = file.map(|_| out.to_path_buf());
-                self.jobs.insert(id.into(), Found { tool, job, file, seen: None });
+                self.jobs.insert(id.into(), Found { tool, job, file, seen: None, refused: false });
             }
             _ => {}
         }
@@ -354,6 +357,7 @@ fn look(dir: Option<&Path>, found: &mut Found) {
     let far = if watch { None } else { progress_of(text) }; // the lines of a watch are news, not progress
     found.job.last = if far.is_some() { None } else { Some(last_line(text)).filter(|l| !l.is_empty()) };
     found.job.progress = Progress { said, ..far.unwrap_or_default() };
+    found.refused = found.job.station == "rocket" && push_refused(text);
 }
 
 /// The transcripts of the head and of the sub-agents at work of a session (a job ends with the agent
@@ -433,7 +437,7 @@ impl JobReader {
                 look(dir.as_deref(), found);
                 if let Some((state, at)) = ends.get(id) {
                     found.job.ended_at = Some(JsNum(at.max(found.job.at.0)));
-                    found.job.state = state.to_string();
+                    found.job.state = if *state == "done" && found.refused { "failed" } else { state }.to_string();
                 }
             }
             out.extend(job_events(ses, jobs.values(), now));

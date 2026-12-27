@@ -216,6 +216,17 @@ test('a job without numbers tells what it wrote last, also after its end; one wi
   assert.deepEqual([ev({ last: 5 }), ev({ last: ' ' }), ev({ last: 'password=hunter2hunter2\nx' })], [{ id: 'b' }, { id: 'b' }, { id: 'b', last: 'password=*** x' }], 'masked once more on its way in');
 });
 
+test('a push in the background that git refused has failed, whatever its exit code says', (t) => {
+  const h = lab(t), refused = "error: failed to push some refs to 'git.example:anna/harbour.git'\n", ends = () => Object.fromEntries(h.jobs.map((j) => [j.id, j.state]));
+  const push = (s, id, command, text) => { h.start(s, id, { command }); h.write(id, text, s + 1); h.round(s + 2); assert.equal(ends()[id], 'running'); h.end(s + 3, id, 'completed'); h.round(s + 4); };
+  push(10, 'b1', 'git push 2>&1 | tail -1', refused);
+  push(20, 'b2', 'git push', '   1a2b3c4..5d6e7f8  main -> main\n');
+  push(30, 'b3', 'tail -1 push.log', refused);
+  assert.deepEqual(ends(), { b1: 'failed', b2: 'done', b3: 'done' });
+  h.start(40, 'b4', { command: 'git push' }); h.write('b4', refused, 41); h.end(42, 'b4', 'killed'); h.round(43);
+  assert.equal(ends().b4, 'stopped');
+});
+
 test('what a job wrote last goes to a browser on this machine, to other devices only with --lan-output', async (t) => {
   const make = (more) => {
     const l = createLabServer({ port: 0, projectsRoot: os.tmpdir(), sys: false, backfill: false, repos: false, ...more });

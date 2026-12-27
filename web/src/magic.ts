@@ -1,5 +1,6 @@
 // Light that means something in a village: the pad of the skyport gathers it while something is pushed or
-// deployed and lets it go as a beam into the sky, and a magic circle opens where a sub-agent is called.
+// deployed and lets it go as a beam into the sky once that has worked, and a magic circle opens where a
+// sub-agent is called.
 // All of it is drawn in world px, so it has the grain of the village around it. `still` = reduced motion.
 import type { Ctx2D, Color, FxSink } from './art.js';
 import type { Point, Rect } from '/lib/city.mjs';
@@ -57,19 +58,13 @@ export function drawPadCharge(g: Ctx2D, p: Point, ms: number, still: boolean) {
   for (const [d, c, a] of [[5, GOLD, 0.5], [2, PALE, 0.8], [-1, '#ffffff', 1]] as const) { oval(g, p.x, p.y - ball * 0.35, ball + d, (ball + d) * 0.72); g.fillStyle = hexA(c, a); g.fill(); }
 }
 
-/** Over the airship: light is drawn in from all sides, sparks jump to the ball, and a ray shows where the beam will go. */
+/** Over the airship: light is drawn in from all sides and sparks jump to the ball. None of it goes up: the sky is for what has worked. */
 export function drawGathering(g: Ctx2D, p: Point, ms: number, still: boolean) {
-  const t = ms / 1000, level = chargeOf(ms), high = 50 + 230 * level, y0 = p.y - 6;
-  for (const [w, c, a] of [[11, GOLD, 0.3], [5, GOLD, 0.5], [3, PALE, 0.7], [1, '#ffffff', 1]] as const) {
-    const ray = g.createLinearGradient(0, y0 - high, 0, y0);
-    ray.addColorStop(0, hexA(c, 0)); ray.addColorStop(1, hexA(c, a * (0.3 + 0.7 * level)));
-    g.fillStyle = ray; g.fillRect(Math.round(p.x) - (w >> 1), Math.round(y0 - high), w, Math.round(high));
-  }
+  const t = ms / 1000, level = chargeOf(ms), y0 = p.y - 6;
   g.save(); g.globalCompositeOperation = 'lighter';
   pool(g, p.x, y0, 26 + 44 * level, 20 + 32 * level, GOLD, 0.25 + 0.4 * level);
   g.restore();
   if (still) return;
-  for (let i = 0; i < 6; i++) { const k = (t * 1.6 + i / 6) % 1; fill(g, p.x - 1, y0 - k * high, 3, 7, hexA('#ffffff', (1 - k) * (0.4 + 0.6 * level))); }
   // rings that close in on the pad
   for (let i = 0; i < 3; i++) {
     const k = (t * 1.1 + i / 3) % 1;
