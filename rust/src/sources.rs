@@ -189,15 +189,14 @@ pub fn backfill(
     transcripts: &mut Transcripts,
     now: f64,
 ) -> Vec<Value> {
-    if std::fs::read_dir(projects_root).is_err() {
-        return Vec::new();
-    }
     let mut found = Vec::new();
-    for d in safe_readdir(projects_root) {
-        if Some(d.as_str()) == skip_project {
-            continue;
+    for root in crate::transcript::projects_roots(projects_root) {
+        for d in safe_readdir(&root) {
+            if Some(d.as_str()) == skip_project && root == projects_root {
+                continue;
+            }
+            found.extend(recent_sessions(&root.join(&d), BACKFILL_WINDOW_MS, now));
         }
-        found.extend(recent_sessions(&projects_root.join(&d), BACKFILL_WINDOW_MS, now));
     }
     found.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
     let mut evs = Vec::new();
@@ -221,7 +220,8 @@ pub fn backfill(
         if let Some(b) = u.branch.filter(|s| !s.is_empty()) {
             ev.insert("branch".into(), b.into());
         }
-        if let Some(c) = u.cwd.filter(|s| !s.is_empty()) {
+        let started = Some(crate::transcript::start_folder(&r.file)).filter(|s| !s.is_empty());
+        if let Some(c) = started.or(u.cwd).filter(|s| !s.is_empty()) {
             ev.insert("cwd".into(), c.into());
         }
         if let Some(pm) = u.perm {

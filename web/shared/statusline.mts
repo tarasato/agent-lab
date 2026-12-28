@@ -132,6 +132,15 @@ export function agentPerm(s: Parameters<typeof sessionMode>[0], a: Pick<Agent, '
   return own && (/^bypass/i.test(own) || own !== session) ? own : null;
 }
 
+/**
+ * The branch of the checkout the session stands in. The transcript's own branch is the one of the folder the
+ * session was started in, so it only counts while the checkout is not known.
+ */
+function homeBranch(s: Session): string {
+  const home = s.homeRepo && s.repos && s.repos[s.homeRepo];
+  return (home && home.branch) || (s.status && s.status.branch) || '';
+}
+
 /** Build the status lines as arrays of [text, colour] segments. */
 export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | null | undefined, nowMs: number): { lines: Seg[][]; exact: boolean; repoRows: number } {
   const sl = freshSl(s, nowMs);
@@ -141,7 +150,8 @@ export function statusLines(s: Session, head: Pick<Agent, 'tokens' | 'rate'> | n
   const dash = '—';
   // line 1: folder · branch
   const l1: Seg[] = [[sl && sl.folder ? sl.folder : s.label || dash, CRT.cyan]];
-  if (st.branch) l1.push(SEP, [st.branch, CRT.magenta]);
+  const branch = homeBranch(s);
+  if (branch) l1.push(SEP, [branch, CRT.magenta]);
   // line 2: model (effort) · fast · agent · vim
   const model = (sl && sl.model) || prettyModel(st.model) || dash;
   const other = foreignAgent(s);
@@ -258,8 +268,7 @@ export function countryStatus(s: Session | null | undefined, nowMs: number): Cou
   const n = agentCounts(s, nowMs);
   let waiting = 0;
   for (const a of Object.values<Agent>(s.agents || {})) if (a.status === 'waiting') waiting++;
-  const home = s.homeRepo && s.repos && s.repos[s.homeRepo];
-  const branch = (s.status && s.status.branch) || (home && home.branch) || '';
+  const branch = homeBranch(s);
   const md = sessionMode(s);
   return {
     ctx: Number.isFinite(c.pct) ? Math.round(c.pct!) : null, ctxEst: c.est,

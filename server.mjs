@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
-import { TranscriptTailer, latestProject, defaultProjectsRoot, readLatestUsage } from './lib/transcript.mjs';
+import { TranscriptTailer, latestProject, defaultProjectsRoot, projectsRoots, readLatestUsage, rootFor, startFolder } from './lib/transcript.mjs';
 import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, recentSessions, runName, runPhases } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
@@ -144,6 +144,8 @@ export function createLabServer(opts) {
   const scanner = createScanner();
   const xseen = seenSet();
   let tailProject = null;
+  /** `p` lies in the projects folder of a Claude Code profile. */
+  const inProjects = (p) => p.toLowerCase().startsWith(rootFor(p, opts.projectsRoot).toLowerCase());
   const countryFile = (sid) => transcripts.get(sid) || (tailProject ? path.join(opts.projectsRoot, tailProject, sid + '.jsonl') : null);
   function sessionNames() {
     const m = new Map();
@@ -219,7 +221,7 @@ export function createLabServer(opts) {
     const now = Date.now();
     if (!transcripts.has(sid)) {
       const rp = path.resolve(String(transcriptPath));
-      if (rp.toLowerCase().startsWith(path.resolve(opts.projectsRoot).toLowerCase())) {
+      if (inProjects(rp)) {
         transcripts.set(sid, rp);
         const ce = countryEvents(now, sid);
         if (ce.length) publish(ce);
@@ -227,9 +229,8 @@ export function createLabServer(opts) {
     }
     if (now - (usageThrottle.get(sid) || 0) < 4000) return;
     usageThrottle.set(sid, now);
-    const root = path.resolve(opts.projectsRoot).toLowerCase();
     const p = path.resolve(String(transcriptPath));
-    if (!p.toLowerCase().startsWith(root)) return;
+    if (!inProjects(p)) return;
     const u = readLatestUsage(p);
     if (u) publish([{ ts: now, sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx }, model: u.model, branch: u.branch, perm: u.perm }]);
   }
@@ -524,13 +525,15 @@ export function createLabServer(opts) {
   // so the lab does not show just an idle head until the next hook arrives. Read-only.
   function backfill(now = Date.now(), skipProject = null) {
     const found = [];
-    let dirs = [];
-    try { dirs = fs.readdirSync(opts.projectsRoot); } catch { return 0; }
-    for (const d of dirs) {
-      if (d === skipProject) continue;
-      const pd = path.join(opts.projectsRoot, d);
-      for (const r of recentSessions(pd, BACKFILL_WINDOW_MS, now)) found.push(r);
+    for (const root of projectsRoots(opts.projectsRoot)) {
+      let dirs = [];
+      try { dirs = fs.readdirSync(root); } catch { continue; }
+      for (const d of dirs) {
+        if (d === skipProject && root === path.resolve(opts.projectsRoot)) continue;
+        for (const r of recentSessions(path.join(root, d), BACKFILL_WINDOW_MS, now)) found.push(r);
+      }
     }
+    if (!found.length) { sync(now); return 0; }
     found.sort((a, b) => b.mtime - a.mtime);
     const evs = [];
     for (const r of found.slice(0, MAX_SESSIONS)) {
@@ -540,7 +543,8 @@ export function createLabServer(opts) {
       const ev = { ts: Math.min(now, r.mtime), sid: r.sid, aid: 'main', type: 'usage', tokens: { ctx: u.ctx } };
       if (u.model) ev.model = u.model;
       if (u.branch) ev.branch = u.branch;
-      if (u.cwd) ev.cwd = u.cwd;
+      const folder = startFolder(r.file) || u.cwd;
+      if (folder) ev.cwd = folder;
       if (u.perm) ev.perm = u.perm;
       evs.push(ev);
     }
@@ -581,9 +585,8 @@ export function createLabServer(opts) {
       }
       state.sessions = h.state.sessions; state.feed = h.state.feed; state.seq = Number(h.state.seq) || 0;
       state.links = Array.isArray(h.state.links) ? h.state.links : [];
-      const root = path.resolve(opts.projectsRoot).toLowerCase();
       for (const [sid, p] of Array.isArray(h.transcripts) ? h.transcripts : []) {
-        if (typeof sid === 'string' && typeof p === 'string' && path.resolve(p).toLowerCase().startsWith(root)) transcripts.set(sid, path.resolve(p));
+        if (typeof sid === 'string' && typeof p === 'string' && inProjects(path.resolve(p))) transcripts.set(sid, path.resolve(p));
       }
       pruneSessions();
       return true;

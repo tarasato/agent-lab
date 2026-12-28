@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ultracodeOn, permissionMode, workflowSize, sessionModes, claudeStartMs, fableWeek, ULTRA_MARK } from '../lib/sessmode.mjs';
+import { ultracodeOn, permissionMode, workflowSize, sessionModes, claudeStartMs, fableWeek, usageFile, ULTRA_MARK } from '../lib/sessmode.mjs';
 import { statuslineFields } from '../lib/mapping.mjs';
 import { statusLines, sessionMode, permColor } from '../lib/statusline.mjs';
 import { ambience } from '../lib/ambience.mjs';
@@ -133,6 +133,14 @@ test('sessmode: permission mode = newest record, workflow size from .claude.json
   assert.equal(sessionModes({ transcript_path: '/etc/passwd' }, { cacheFile: null }), null);
   assert.equal(sessionModes({}, { cacheFile: null }), null);
   fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('Fable weekly limit: another profile has a file of its own', () => {
+  const name = (dir) => path.basename(usageFile(dir));
+  assert.equal(name(undefined), 'usage.json');
+  assert.equal(name(path.join(os.homedir(), '.claude')), 'usage.json');
+  assert.equal(name('/home/u/.claude-work'), 'usage-56b24f8eed96.json');
+  assert.equal(name('/home/u/.claude-work/'), name('/home/u/.claude-work'));
 });
 
 test('Fable weekly limit: read from usage.json, kept by statuslineFields, shown after 7d', () => {

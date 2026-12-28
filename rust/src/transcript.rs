@@ -456,6 +456,65 @@ pub fn default_projects_root() -> PathBuf {
     PathBuf::from(home).join(".claude").join("projects")
 }
 
+/// The folder with the Claude Code profiles, when `root` is a `.claude/projects`.
+fn profiles_home(root: &Path) -> Option<&Path> {
+    let profile = root.parent()?;
+    let standard = root.file_name()? == "projects" && profile.file_name()? == ".claude";
+    standard.then(|| profile.parent()).flatten()
+}
+
+/// `projectsRoots(root)`: `root`, and when it is a `.claude/projects`, those of the other profiles beside
+/// it (`.claude-work/projects`, … used with CLAUDE_CONFIG_DIR).
+pub fn projects_roots(root: &Path) -> Vec<PathBuf> {
+    let mut all = vec![root.to_path_buf()];
+    if let Some(home) = profiles_home(root) {
+        let mut others: Vec<String> = safe_readdir(home).into_iter().filter(|d| d.starts_with(".claude-")).collect();
+        others.sort();
+        all.extend(others.iter().map(|d| home.join(d).join("projects")).filter(|d| d.is_dir()));
+    }
+    all
+}
+
+/// `rootFor(file, root)`: the projects folder of the profile that `file` belongs to, else `root`.
+pub fn root_for(file: &Path, root: &Path) -> PathBuf {
+    let own = || {
+        let home = profiles_home(root)?;
+        let mut parts = file.strip_prefix(home).ok()?.components().map(|c| c.as_os_str());
+        let (dir, sub) = (parts.next()?, parts.next()?);
+        (dir.to_string_lossy().starts_with(".claude-") && sub == "projects").then(|| home.join(dir).join(sub))
+    };
+    own().unwrap_or_else(|| root.to_path_buf())
+}
+
+const START_BYTES: u64 = 256 * 1024;
+
+/// `startFolder(file)`: name of the folder a session was started in: the first `cwd` near the top of its
+/// transcript that the project folder is named after ("/home/me/my-app" → "-home-me-my-app"), else "".
+/// Later records name the folder the session walked into.
+pub fn start_folder(file: &Path) -> String {
+    use std::io::Read;
+    static CWD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#""cwd":("(?:[^"\\]|\\.)*")"#).unwrap());
+    let project = file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    let mut head = Vec::new();
+    if std::fs::File::open(file).and_then(|f| f.take(START_BYTES).read_to_end(&mut head)).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&head);
+    for m in CWD.captures_iter(&text) {
+        let Ok(cwd) = serde_json::from_str::<String>(&m[1]) else { continue };
+        // per UTF-16 unit, like the JS side
+        let named: String = cwd
+            .encode_utf16()
+            .map(|u| char::from_u32(u.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
+            .collect();
+        if named == project {
+            return cwd.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or("").to_string();
+        }
+    }
+    String::new()
+}
+
 /// `latestProject(root)`: most recently modified project folder name.
 pub fn latest_project(root: &Path) -> Option<String> {
     let mut best: Option<(String, f64)> = None;

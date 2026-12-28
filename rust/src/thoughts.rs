@@ -128,8 +128,9 @@ pub fn agent_transcript(project_dir: &Path, sid: &str, aid: &str, opts: &Transcr
             workflow_dirs(&sub).into_iter().map(|w| w.dir.join(&name)).find(|f| is_file(f))?
         }
     };
-    let ok =
-        file.to_string_lossy().to_ascii_lowercase().ends_with(".jsonl") && is_file(&file) && inside(&opts.root, &file);
+    let ok = file.to_string_lossy().to_ascii_lowercase().ends_with(".jsonl")
+        && is_file(&file)
+        && inside(&crate::transcript::root_for(&file, &opts.root), &file);
     ok.then_some(file)
 }
 

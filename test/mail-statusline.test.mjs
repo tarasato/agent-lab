@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promptSource, normalizeHook, sanitizeEvent, lineDelta, statuslineFields } from '../lib/mapping.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
-import { statusLines, prettyModel } from '../lib/statusline.mjs';
+import { countryStatus, statusLines, prettyModel } from '../lib/statusline.mjs';
 import { createLabServer } from '../server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -95,6 +95,17 @@ test('wall monitor: same order/labels as the status line, exact when posted', ()
   assert.match(text(lines[2]), /^ctx ▓{4}░{6} 37% \(75k\/200k\)$/);
   assert.match(text(lines[3]), /^5h 42% ↻ \d\d:\d\d \(.+\) · 7d 18% ↻ \w{3} \d\d \(.+\)$/);
   assert.equal(text(lines[4]), '$1.23 · 1h05m · +120/-30');
+});
+
+test('folder and branch are those of one checkout, also after the session walked into another', () => {
+  const s = createState();
+  applyEvent(s, { sid: 'w', aid: 'main', type: 'usage', ts: 1, tokens: { ctx: 50000 }, model: 'claude-opus-5-5', branch: 'main' });
+  applyEvent(s, { sid: 'w', aid: 'main', type: 'statusline', ts: 1000, sl: { ...statuslineFields(SL_JSON), folder: 'plugin' } });
+  const ses = s.sessions.w, first = () => text(statusLines(ses, ses.agents.main, 2000).lines[0]);
+  assert.equal(first(), 'plugin · main', 'the checkout is not known yet');
+  applyEvent(s, { sid: 'w', aid: 'main', type: 'repo', ts: 1500, repo: { key: 'aaaaaaaaaaaa', name: 'plugin', branch: 'feat/x', kind: 'submodule' }, home: true });
+  assert.equal(first(), 'plugin · feat/x');
+  assert.equal(countryStatus(ses, 2000).branch, 'feat/x');
 });
 
 test('wall monitor with a stale status line: last limits / cost / effort marked ≈, duration extrapolated', () => {

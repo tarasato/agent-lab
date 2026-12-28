@@ -299,8 +299,8 @@ pub fn js_resolve(p: &Path) -> PathBuf {
 
 /// `path.resolve(p).toLowerCase().startsWith(path.resolve(root).toLowerCase())` (a string prefix, as Node).
 pub fn under_root(p: &Path, root: &Path) -> bool {
+    let r = crate::transcript::root_for(p, &js_resolve(root)).to_string_lossy().to_lowercase();
     let p = p.to_string_lossy().to_lowercase();
-    let r = js_resolve(root).to_string_lossy().to_lowercase();
     p.starts_with(&r)
 }
 
@@ -1220,6 +1220,12 @@ mod tests {
         assert!(js_resolve(Path::new("rel")).is_absolute());
         assert!(under_root(Path::new("/Home/U/.claude/projects/x.jsonl"), Path::new("/home/u/.claude/projects")));
         assert!(!under_root(Path::new("/home/u/other.jsonl"), Path::new("/home/u/.claude/projects")));
+        // another profile beside it
+        let root = Path::new("/home/u/.claude/projects");
+        assert!(under_root(Path::new("/home/u/.claude-work/projects/p/x.jsonl"), root));
+        assert!(!under_root(Path::new("/home/u/.claude-work/other/x.jsonl"), root));
+        assert!(!under_root(Path::new("/home/v/.claude-work/projects/p/x.jsonl"), root));
+        assert!(!under_root(Path::new("/srv/.claude-work/projects/x.jsonl"), Path::new("/srv/logs")));
     }
 
     #[test]

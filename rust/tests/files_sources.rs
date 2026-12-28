@@ -354,3 +354,31 @@ fn sweep_idle_and_lab_agents_on_a_built_state() {
 fn s_(e: &Value) -> String {
     s(e, "aid")
 }
+
+#[test]
+fn every_profile_is_read_and_a_session_keeps_the_folder_it_was_started_in() {
+    let home = std::env::temp_dir().join(format!("lab-profiles-{}", std::process::id()));
+    let line = |cwd: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "assistant", "cwd": cwd, "gitBranch": "main",
+                "message": { "model": "claude-opus-5-5", "usage": { "input_tokens": 10 }, "content": [] } })
+        )
+    };
+    for (profile, sid) in [(".claude", "one"), (".claude-work", "two"), (".other", "three")] {
+        let d = home.join(profile).join("projects").join("-home-u-my-app");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{sid}.jsonl")), line("/home/u/my-app") + &line("/home/u/my-app/web")).unwrap();
+    }
+    let root = home.join(".claude").join("projects");
+    let state = State::default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64;
+    let mut transcripts = Default::default();
+    let mut seen: Vec<(String, String)> = backfill(&root, None, &state, &mut transcripts, now + 1000.0)
+        .iter()
+        .map(|e| (e["sid"].as_str().unwrap().into(), e["cwd"].as_str().unwrap().into()))
+        .collect();
+    seen.sort();
+    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!(seen, [("one".into(), "my-app".into()), ("two".into(), "my-app".into())]);
+}

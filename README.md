@@ -153,6 +153,8 @@ By default Agent Lab derives what it can: folder, branch and model (from the tra
 
 The server keeps only the fields it shows and reduces paths to the last folder name.
 
+**More than one Claude Code profile (`CLAUDE_CONFIG_DIR`).** Each profile has its own settings, so add the hooks and the status line to each: `node scripts/install-hooks.mjs --settings ~/.claude-work/settings.json --apply`, and wrap the `statusLine` in that file. The server reads the transcripts of `~/.claude` and of every `~/.claude-*` beside it. A session of a profile without the hooks is only known when it runs in Herdr, and its board shows `—`.
+
 **Ultracode, permission mode, workflow size, token rate.** Claude Code's status line JSON has no field for these, so `statusline-tee.mjs` reads them from the session's own files (`lib/sessmode.mjs`, read-only, a few ms) and adds them to the JSON it posts as `agent_lab` (your own command still gets the original input):
 
 | Shown | Read from |
@@ -161,7 +163,7 @@ The server keeps only the fields it shows and reduces paths to the last folder n
 | permission mode | `"permissionMode"` of the newest transcript record (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk`, any newer word as sent). Before the first prompt there is no transcript, and right after `claude --resume` its last message is from the process before: then the mode the running claude process **started** with, from its command line (`--dangerously-skip-permissions`, `--permission-mode`), else `permissions.defaultMode` in the settings files (`lib/startmode.mjs`; Linux reads `/proc`, Windows asks PowerShell once per session and caches pid, start time and mode in `~/.cache/agent-lab/claudeproc.json`) |
 | token rate | the latest finished reply in the main transcript (`lib/tokrate.mjs`, see below) |
 | workflow size | `workflowSizeGuideline` in `~/.claude.json` (`/config` → Dynamic workflow size) |
-| Fable weekly limit | `~/.cache/claude-statusline-state/usage.json`, written every 5 minutes by the [quota-statusline](https://github.com/tarasato/quota-statusline) plugin from `claude -p /usage` (no tokens). Without that plugin, or with an answer older than 30 minutes, it is not shown |
+| Fable weekly limit | `~/.cache/claude-statusline-state/usage.json`, written every 5 minutes by the [quota-statusline](https://github.com/tarasato/quota-statusline) plugin from `claude -p /usage` (no tokens). Without that plugin, or with an answer older than 30 minutes, it is not shown. A second profile has its own file, `usage-<hash>.json` (plugin 1.1.1 or newer) |
 
 The permission mode does not need the tee: every hook post carries it (`permission_mode`) and the server also reads it from the session's transcript (`permissionMode`, on each hook post and in tail mode); the status line value wins when there is one. Labels: `default` (dim), `accept edits`, `auto`, `don't ask` (amber), `plan` (cyan), **`BYPASS`** (red, for `bypassPermissions`); an unknown mode is shown as Claude Code sent it. A mode changed with shift+tab reaches Claude Code's files and hooks only with the next prompt or tool call, so it shows then, not at the key press. Agent rows and cards show a red `BYPASS` chip when the agent runs without approvals; a sub-agent has the session's mode unless its own hooks say otherwise.
 
