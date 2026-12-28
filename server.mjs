@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
-import { TranscriptTailer, latestProject, defaultProjectsRoot, projectsRoots, readLatestUsage, rootFor, startFolder } from './lib/transcript.mjs';
+import { TranscriptTailer, latestProject, defaultProjectsRoot, openSessions, projectsRoots, readLatestUsage, rootFor, startFolder } from './lib/transcript.mjs';
 import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, recentSessions, runName, runPhases } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
@@ -528,9 +528,10 @@ export function createLabServer(opts) {
     for (const root of projectsRoots(opts.projectsRoot)) {
       let dirs = [];
       try { dirs = fs.readdirSync(root); } catch { continue; }
+      const open = openSessions(root); // a session that was closed is not brought back
       for (const d of dirs) {
         if (d === skipProject && root === path.resolve(opts.projectsRoot)) continue;
-        for (const r of recentSessions(path.join(root, d), BACKFILL_WINDOW_MS, now)) found.push(r);
+        for (const r of recentSessions(path.join(root, d), BACKFILL_WINDOW_MS, now)) if (!open || open.has(r.sid)) found.push(r);
       }
     }
     if (!found.length) { sync(now); return 0; }

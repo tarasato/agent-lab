@@ -486,6 +486,30 @@ pub fn root_for(file: &Path, root: &Path) -> PathBuf {
     own().unwrap_or_else(|| root.to_path_buf())
 }
 
+/// `openSessions(root)`: ids of the sessions that are open now, from the `sessions/<pid>.json` files Claude
+/// Code keeps beside `projects`, or None when it keeps none (an older version). A file of a process that
+/// died is ignored on Linux.
+pub fn open_sessions(root: &Path) -> Option<std::collections::HashSet<String>> {
+    let dir = root.parent()?.join("sessions");
+    let files = std::fs::read_dir(&dir).ok()?;
+    let proc = Path::new("/proc/self").exists();
+    let mut out = std::collections::HashSet::new();
+    for f in files.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_suffix(".json") else { continue };
+        let number = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
+        if !number || (proc && !Path::new("/proc").join(pid).exists()) {
+            continue;
+        }
+        // half written or another format: nothing is known
+        let v: Value = serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()?;
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
+            out.insert(sid.to_string());
+        }
+    }
+    Some(out)
+}
+
 const START_BYTES: u64 = 256 * 1024;
 
 /// `startFolder(file)`: name of the folder a session was started in: the first `cwd` near the top of its

@@ -371,6 +371,11 @@ fn every_profile_is_read_and_a_session_keeps_the_folder_it_was_started_in() {
         std::fs::write(d.join(format!("{sid}.jsonl")), line("/home/u/my-app") + &line("/home/u/my-app/web")).unwrap();
     }
     let root = home.join(".claude").join("projects");
+    // "closed" is not among the sessions Claude Code has open
+    std::fs::write(root.join("-home-u-my-app").join("closed.jsonl"), line("/home/u/my-app")).unwrap();
+    let open = home.join(".claude").join("sessions");
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::write(open.join(format!("{}.json", std::process::id())), r#"{"sessionId":"one"}"#).unwrap();
     let state = State::default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64;
     let mut transcripts = Default::default();

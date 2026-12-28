@@ -191,11 +191,13 @@ pub fn backfill(
 ) -> Vec<Value> {
     let mut found = Vec::new();
     for root in crate::transcript::projects_roots(projects_root) {
+        let open = crate::transcript::open_sessions(&root); // a session that was closed is not brought back
         for d in safe_readdir(&root) {
             if Some(d.as_str()) == skip_project && root == projects_root {
                 continue;
             }
-            found.extend(recent_sessions(&root.join(&d), BACKFILL_WINDOW_MS, now));
+            let recent = recent_sessions(&root.join(&d), BACKFILL_WINDOW_MS, now);
+            found.extend(recent.into_iter().filter(|r| open.as_ref().is_none_or(|o| o.contains(&r.sid))));
         }
     }
     found.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { projectsRoots, rootFor, startFolder } from '../lib/transcript.mjs';
+import { openSessions, projectsRoots, rootFor, startFolder } from '../lib/transcript.mjs';
 import { createLabServer } from '../server.mjs';
 
 const line = (sid) => JSON.stringify({ type: 'assistant', sessionId: sid, cwd: '/home/u/app', gitBranch: 'main', timestamp: new Date().toISOString(), message: { model: 'claude-opus-5-5', usage: { input_tokens: 1000, output_tokens: 5 }, content: [] } }) + '\n';
@@ -53,4 +53,19 @@ test('a session keeps the name of the folder it was started in', async (t) => {
   t.after(async () => { await lab.close(); fs.rmSync(h, { recursive: true, force: true }); });
   lab.backfill();
   assert.equal(lab.state.sessions.s1.label, 'my-app');
+});
+
+test('a restart does not bring back a session that was closed', async (t) => {
+  const h = home(), root = path.join(h, '.claude', 'projects'), open = path.join(h, '.claude', 'sessions');
+  fs.writeFileSync(path.join(root, '-home-u-app', 'closed.jsonl'), line('closed'));
+  assert.equal(openSessions(root), null, 'an older Claude Code keeps no list');
+  fs.mkdirSync(open);
+  fs.writeFileSync(path.join(open, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: 'one' }));
+  fs.writeFileSync(path.join(open, `${process.pid}.abc.key`), 'x');
+  assert.deepEqual([...openSessions(root)], ['one']);
+  const lab = createLabServer({ port: 0, lan: false, demo: false, tail: false, quiet: true, projectsRoot: root });
+  await lab.listen();
+  t.after(async () => { await lab.close(); fs.rmSync(h, { recursive: true, force: true }); });
+  lab.backfill();
+  assert.deepEqual(Object.keys(lab.state.sessions).sort(), ['one', 'two']);
 });
