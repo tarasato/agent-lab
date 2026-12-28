@@ -10,7 +10,7 @@
 // notice board = guide, obelisk = side panel), and a holo-compass in the top-left corner of the
 // screen does the same from any camera position. Tapping an agent opens its card and asks the app
 // for its thought log (env.openThoughts).
-import { statusLines, agentCounts, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
+import { statusLines, agentCounts, crewStatus, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
 import { colors, elapsed, jobHTML, jobLine, jobNote, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
@@ -25,6 +25,7 @@ import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
 import * as M from './magic.js';
+import { screenContext } from './canvas.js';
 import * as G from './golems.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
@@ -83,9 +84,9 @@ export function createWorld(env) {
     const onFocus = env.onFocus || (() => { }); // the focused country changed (side panel follows)
     const sysInfo = env.sysInfo || (() => null);
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    const vctx = view.getContext('2d');
+    const vctx = screenContext(view);
     const buf = document.createElement('canvas');
-    const bctx = buf.getContext('2d');
+    const bctx = screenContext(buf);
     const wrap = view.parentElement;
     let active = false;
     let world = W.buildWorld([]);
@@ -317,6 +318,14 @@ export function createWorld(env) {
             const node = env.islands && N.islandStyle(c.sid, policy, overrides.get(c.sid)) === 'node';
             if (!!node !== !!K.node) {
                 K.node = node ? N.newBoard() : undefined;
+                // A phone is short of memory: the pictures of the other style go now, not when somebody cleans up.
+                for (const cv of new Set([K.staticLayer, K.sleepLayer, K.hourLayer?.cv]))
+                    if (cv)
+                        cv.width = cv.height = 0;
+                K.staticLayer = null;
+                K.sleepLayer = null;
+                K.hourLayer = undefined;
+                mini = null;
                 K.actors.clear();
                 K.spots.clear();
                 K.spawnQueue = [];
@@ -376,7 +385,7 @@ export function createWorld(env) {
                 const wc = world.countries[index], K = countries.get(wc.sid);
                 if (!K.node)
                     return;
-                const socket = N.socket(wc, to, (K.node.expansions[0] || K.node.bay)?.feed.length === 2);
+                const socket = N.socket(wc, to);
                 if (socket.x !== K.node.socket.x || socket.y !== K.node.socket.y) {
                     K.staticLayer = null;
                     K.sleepLayer = null;
@@ -2663,17 +2672,21 @@ export function createWorld(env) {
         }
         c.textAlign = 'center';
     }
-    /** A country's own status row (its banner): ctx · cost · branch · agents working / idle / waiting. */
+    const crewColor = { working: '#ffe066', idle: '#7ff0e0', waiting: '#ffc247', done: '#8a93b8' }, crewIcon = { working: '⚒', idle: '☕', waiting: '✋', done: '✓' };
+    /** A country's own status row (its banner): the main agent, its sub-agents working / idle / waiting, then ctx · cost · branch. */
     function statusSegs(K, nowMs) {
-        const st = countryStatus(getSession(K.sid), nowMs);
+        const st = countryStatus(getSession(K.sid), nowMs), { main, subs } = crewStatus(getSession(K.sid), nowMs);
         const dash = '—', dim = '#8a93b8', sep = [' · ', '#5b6588'];
         const pc = st.ctx == null ? dim : st.ctx < 50 ? '#7dff9a' : st.ctx < 80 ? '#ffe066' : '#ff6b6b';
         // agents first (always known), then what the status line knows: unknown values are left out
         // here (the herald board shows them as "—"), so a narrow banner keeps what matters
         const kind = foreignAgent(getSession(K.sid));
-        const out = [...(kind ? [[kind.name, kind.color], sep] : []), [`⚒${st.working}`, '#ffe066'], [' ', dim], [`☕${st.idle}`, '#7ff0e0']];
-        if (st.waiting)
-            out.push([' ', dim], [`✋${st.waiting}`, '#ffc247']);
+        const out = [...(kind ? [[kind.name, kind.color], sep] : []), [T.monitor.mainShort + ' ', dim], main ? [crewIcon[main], crewColor[main]] : [dash, dim]];
+        if (subs.total) {
+            out.push(sep, [T.monitor.subShort + ' ', dim], [`⚒${subs.working}`, crewColor.working], [' ', dim], [`☕${subs.idle}`, crewColor.idle]);
+            if (subs.waiting)
+                out.push([' ', dim], [`✋${subs.waiting}`, crewColor.waiting]);
+        }
         const jobs = getSession(K.sid)?.background?.filter((j) => j.endedAt === null).length;
         if (jobs)
             out.push([' ', dim], [`⚙${jobs}`, colors.running]);
@@ -2697,7 +2710,7 @@ export function createWorld(env) {
     function boardSizes(D) {
         const bfs = Math.round((countries.size > 1 ? 12 : 11) * D), sfs = Math.round(bfs * 0.92), rowH = bfs * 1.6;
         const narrow = view.width / D < 700;
-        return { bfs, sfs, rowH, narrow, low: rowH + sfs * 1.45, wide: Math.min(400 * D, view.width * (narrow ? 0.92 : 0.4)), tall: rowH + 115 * D,
+        return { bfs, sfs, rowH, narrow, low: rowH + sfs * 1.45, wide: Math.min(400 * D, view.width * (narrow ? 0.92 : 0.4)), tall: rowH + 129 * D,
             text: (land) => Math.max(80 * D, land - rowH - bfs * 2) };
     }
     /** Zoomed out this far, only banners (and the agents that need you) are worth their room. */
@@ -3034,17 +3047,22 @@ export function createWorld(env) {
     }
     /**
      * A country's herald board rows (under its title row): the same fields as its Claude Code status
-     * line (folder · branch, model, ctx bar, 5h / 7d limits, cost · time · lines, repos), its agents
-     * working / idle / total and its workflow phases.
+     * line (folder · branch, model, ctx bar, 5h / 7d limits, cost · time · lines, repos), what its main
+     * agent does, its sub-agents working / idle / total and its workflow phases.
      */
     function heraldRuns(sid) { return countries.get(sid)?.wc?.runs?.visible.slice(-4) || []; }
     const heraldJobs = (sid) => jobsNow(sid).slice(0, 3);
     function boardLines(s, nowMs) {
         const { lines: sl } = statusLines(s, s.agents.main, nowMs);
-        const n = agentCounts(s, nowMs);
+        const { main, subs } = crewStatus(s, nowMs);
         const G = '#7dff9a', Dm = '#3f8f57';
-        const agentRow = [[T.monitor.agents + ' ', G], [String(n.working), '#ffe066'], [' ' + T.monitor.working, G], [' · ', Dm], [String(n.idle), '#7ff0e0'], [' ' + T.monitor.idle, G], [' · ', Dm], [String(n.total), '#ffffff'], [' ' + T.monitor.total, G]];
-        const lines = [...sl, agentRow];
+        const subRow = [[T.monitor.subs + ': ', G]];
+        if (!subs.total)
+            subRow.push([T.monitor.none, Dm]);
+        else
+            subRow.push([String(subs.working), crewColor.working], [' ' + T.monitor.working, G], [' · ', Dm], [String(subs.idle), crewColor.idle], [' ' + T.monitor.idle, G], [' · ', Dm], ...(subs.waiting ? [[String(subs.waiting), crewColor.waiting], [' ' + T.monitor.waiting, G], [' · ', Dm]] : []), [String(subs.total), '#ffffff'], [' ' + T.monitor.total, G]);
+        const crewRows = [[[T.monitor.main + ': ', G], main ? [T.monitor[main], crewColor[main]] : ['—', Dm]], subRow];
+        const lines = [...sl, ...crewRows];
         const jobs = heraldJobs(s.id), more = jobsNow(s.id).length - jobs.length, wide = Math.max(52, ...lines.map((l) => segsText(l).length));
         const cut = (x, max) => (x.length > max ? x.slice(0, max - 1).trimEnd() + '…' : x);
         jobs.forEach((j, i) => {
@@ -3386,8 +3404,8 @@ export function createWorld(env) {
             html = `<div class="row"><b>${esc(quarterName(K, q))}</b>${closeX()}</div>${rows}`;
         }
         else if (selected.kind === 'flag' || (selected.kind === 'landmark' && selected.act === 'fly')) {
-            const st = countryStatus(s, now());
-            const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${st.working} ${T.monitor.working} · ${st.idle} ${T.monitor.idle}${st.waiting ? ` · ${st.waiting} ${T.groups.waiting}` : ''}`;
+            const st = countryStatus(s, now()), { main, subs } = crewStatus(s, now());
+            const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${T.monitor.main}: ${main ? T.monitor[main] : '—'} · ${T.monitor.subs}: ${subs.total ? `${subs.working} ${T.monitor.working} · ${subs.idle} ${T.monitor.idle}${subs.waiting ? ` · ${subs.waiting} ${T.monitor.waiting}` : ''}` : T.monitor.none}`;
             html = `<div class="row"><i class="dot" style="background:${K.wc.color}"></i> <b>${esc(K.wc.name)}</b>${K.sleeping ? `<span class="type">${esc(T.city.asleep)}</span>` : ''}${closeX()}</div>
         <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div>
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
@@ -3441,6 +3459,7 @@ export function createWorld(env) {
         return { nowMs, nowP };
     }
     return {
+        repaint,
         frame(dt) {
             const { nowMs, nowP } = simulate(dt, true);
             if (tapped && nowMs >= tapped.until)

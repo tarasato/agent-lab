@@ -11,6 +11,7 @@ import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
 import * as G from './golems.js';
+import { countLosses, screenContext } from './canvas.js';
 import { markWidth, signs, stateMark, track } from './node-art.js';
 import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from './magic.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
@@ -36,7 +37,7 @@ const namesFor = (sid) => displayNames(sid ? state.sessions[sid] : undefined, T.
 // ------------------------------------------------------------ canvas: one blended world
 // Every session is a country of the world (public/city.js); the side panel shows the focused one.
 const view = document.getElementById('lab');
-const vctx = view.getContext('2d');
+const vctx = screenContext(view);
 const world = createWorld({
     islands: true, view, T, now, looks: (k) => looks(k),
     getState: () => state,
@@ -319,6 +320,8 @@ const look = () => {
         view.dispatchEvent(new Event('contextrestored'));
     left = 0;
 };
+const lost = countLosses(devReload);
+view.addEventListener('contextlost', () => lost(performance.now()));
 view.addEventListener('contextrestored', () => { if (!$('guide').hidden)
     renderGuide(); });
 document.addEventListener('visibilitychange', look);
@@ -443,6 +446,26 @@ function frame(ts) {
         world.flyTo(restoreFocus);
         restoreFocus = null;
     }
+    // One picture that fails (a phone that has no memory left for a layer) must not stop all that follow.
+    requestAnimationFrame(frame);
+    try {
+        picture(ts, dt);
+        if (failures >= 60)
+            $('conn-banner').hidden = true;
+        failures = 0;
+    }
+    catch (error) {
+        if (!failures++)
+            console.error(error);
+        if (failures % 60)
+            return;
+        world.repaint();
+        $('conn-banner').textContent = `${T.drawFailed}: ${error instanceof Error ? error.message : error}`;
+        $('conn-banner').hidden = false;
+    }
+}
+let failures = 0;
+function picture(ts, dt) {
     // btop covers the canvas; the world keeps walking underneath (no hidden render)
     if (btopOn) {
         world.step(dt);
@@ -460,7 +483,6 @@ function frame(ts) {
         earsAt = ts;
         listen();
     }
-    requestAnimationFrame(frame);
 }
 /** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
 function listen(step = false) {

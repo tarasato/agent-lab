@@ -6,6 +6,8 @@ export interface Layer {
   /** What is heard where the camera is now. */
   set(mix: Mix, seconds?: number): void;
   volume(level: number): void;
+  /** How loud each of its sounds is: 1 = as it was made, 0 = off. */
+  parts(levels: Record<string, number>): void;
   /** Step back while an alert plays. */
   duck(seconds: number): void;
   stop(): void;

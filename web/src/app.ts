@@ -16,6 +16,7 @@ import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
 import * as G from './golems.js';
+import { countLosses, screenContext } from './canvas.js';
 import { markWidth, signs, stateMark, track } from './node-art.js';
 import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from './magic.js';
 import type { Station } from './node.js';
@@ -45,7 +46,7 @@ const namesFor = (sid: string | null): Record<string, string> => displayNames(si
 // ------------------------------------------------------------ canvas: one blended world
 // Every session is a country of the world (public/city.js); the side panel shows the focused one.
 const view = document.getElementById('lab') as HTMLCanvasElement;
-const vctx = view.getContext('2d')!;
+const vctx = screenContext(view);
 const world = createWorld({
   islands: true, view, T, now, looks: (k: string) => looks(k),
   getState: () => state,
@@ -253,6 +254,8 @@ const look = () => {
   if (left && Date.now() - left > 5000 && !('oncontextrestored' in HTMLElement.prototype)) view.dispatchEvent(new Event('contextrestored'));
   left = 0;
 };
+const lost = countLosses(devReload);
+view.addEventListener('contextlost', () => lost(performance.now()));
 view.addEventListener('contextrestored', () => { if (!$('guide').hidden) renderGuide(); });
 document.addEventListener('visibilitychange', look);
 for (const ev of ['pageshow', 'online']) window.addEventListener(ev, look);
@@ -344,10 +347,20 @@ function frame(ts: number) {
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts;
   if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) { world.flyTo(restoreFocus); restoreFocus = null; }
+  // One picture that fails (a phone that has no memory left for a layer) must not stop all that follow.
+  requestAnimationFrame(frame);
+  try { picture(ts, dt); if (failures >= 60) $('conn-banner').hidden = true; failures = 0; } catch (error) {
+    if (!failures++) console.error(error);
+    if (failures % 60) return;
+    world.repaint();
+    $('conn-banner').textContent = `${T.drawFailed}: ${error instanceof Error ? error.message : error}`; $('conn-banner').hidden = false;
+  }
+}
+let failures = 0;
+function picture(ts: number, dt: number) {
   // btop covers the canvas; the world keeps walking underneath (no hidden render)
   if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else { if (ts - groupsAt > 250) { refreshGroups(); groupsAt = ts; } world.frame(dt); }
   if (ts - earsAt > 250) { earsAt = ts; listen(); }
-  requestAnimationFrame(frame);
 }
 /** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
 function listen(step = false) {

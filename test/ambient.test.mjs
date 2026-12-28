@@ -264,6 +264,29 @@ test('the ambient sound and the tool calls are apart: each plays without the oth
   for (const { ctx, out } of [ambience, calls]) assert.equal(waysOut(ctx, out).length, 1);
 });
 
+test('every sound can be switched off by itself and has a volume of its own', () => {
+  const work = place('node', { work: [{ station: 'microscope', calls: 1, pan: 0 }] }), strokes = [{ on: 0, off: 55, back: false }], calls = start(createCalls).layer;
+  calls.set(work);
+  calls.parts({ morse: 0 });
+  assert.equal(calls.morse('here', strokes), false);
+  assert.equal(calls.beep('here', [[0, 100]]), true, 'and the speaker does not wait for it');
+  calls.parts({ beeps: 0 });
+  assert.equal(calls.beep('here', [[0, 100]]), false);
+  assert.equal(calls.morse('here', strokes), true);
+  const { ctx, layer } = start(createCalls);
+  layer.parts({ machines: 0 }); layer.set(work);
+  assert.equal(ctx.sources.length, 0, 'the machine does not run');
+  layer.parts({ bells: 0 }); layer.set(place('city'));
+  assert.equal(layer.note('computer', 'here'), false);
+  layer.parts({ bells: 1.5 });
+  assert.equal(layer.note('computer', 'here'), true);
+  const ambience = start(createAmbience);
+  ambience.layer.parts({ sea: 0 }); ambience.layer.set(only('sea', 'wind'));
+  assert.equal(ambience.playing().length, 0, 'the wind belongs to the sea');
+  ambience.layer.parts({ sea: 1 });
+  assert.ok(ambience.playing().length, 'on again at once');
+});
+
 test('both step back for an alert, and off means off', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const create of [createAmbience, createCalls]) {

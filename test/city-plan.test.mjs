@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCity, cityQuarters, spotAt, findPath, pathClear, walkable, planRows, citySeed, roadPoint, CELL, BLOCK_H, AMENITIES } from '../lib/city.mjs';
-import { countryStatus } from '../lib/statusline.mjs';
+import { countryStatus, crewStatus } from '../lib/statusline.mjs';
 
 const ses = (list) => {
   const agents = { main: { id: 'main', kind: 'head', startedAt: 0, status: 'working' } };
@@ -141,6 +141,10 @@ test('countryStatus: a country banner shows that session\'s own ctx, cost, branc
   };
   const st = countryStatus(s, now);
   assert.deepEqual(st, { ctx: 42, ctxEst: false, cost: 1.234, costEst: false, branch: 'feat/x', working: 1, idle: 1, waiting: 1, total: 3, ultra: false, perm: null });
+  assert.deepEqual(crewStatus(s, now), { main: 'working', subs: { working: 0, idle: 1, waiting: 1, total: 2 } }, 'the main agent and its sub-agents apart, without the finished');
+  const main = (status) => crewStatus({ agents: { main: { ...s.agents.main, status } } }, now);
+  assert.deepEqual(['idle', 'waiting', 'done'].map((x) => main(x).main), ['idle', 'waiting', 'done']);
+  assert.deepEqual([main('idle').subs.total, crewStatus(null, now).main], [0, null]);
   const ultra = countryStatus({ ...s, sl: { ...s.sl, ultra: true, perm: 'auto' } }, now);
   assert.deepEqual([ultra.ultra, ultra.perm], [true, 'auto'], 'ultracode + permission mode reach the banner');
   assert.equal(countryStatus({ ...s, sl: { ...s.sl, perm: 'default' } }, now).perm, 'default', 'every mode is shown, default too (dimmed)');

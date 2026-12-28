@@ -83,7 +83,7 @@ pub async fn start_at(o: lab::LabOpts, now: f64, tweak: impl FnOnce(&mut lab::La
 /// The HTTP side of these options. The sounds are those of the fixture, never the user's own.
 pub fn http_opts(o: &lab::LabOpts) -> http::HttpOpts {
     let sounds = o.projects_root.join("sounds");
-    http::HttpOpts { root: o.root.clone(), sounds, lan: o.lan, lan_output: false, port: 0 }
+    http::HttpOpts { root: o.root.clone(), sounds, lan: o.lan, lan_output: false, lan_all: false, port: 0 }
 }
 
 /// [`start_at`] with the options of the HTTP side.

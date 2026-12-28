@@ -62,6 +62,8 @@ export function hear(view: View, places: Place[]): Mix {
   return mix;
 }
 
+/** The sounds of the map that can be switched and set one by one; the wind belongs to the sea. */
+export const ambientParts = ['sea', 'town', 'night', 'rack'] as const;
 type Work = (busy: number, seconds: number) => void;
 
 export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1, random: () => number = Math.random): Layer {
@@ -211,10 +213,12 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
     strip[bed] = { gain, pan, until: 0 };
   }
 
-  return {
+  let now: Mix | undefined, levels: Record<string, number> = {};
+  const self: Layer = {
     set(mix, seconds = 2) {
+      now = mix;
       for (const bed of beds) {
-        const s = strip[bed], loud = mix.gain[bed];
+        const s = strip[bed], loud = mix.gain[bed] * (levels[bed === 'wind' ? 'sea' : bed] ?? 1);
         if (loud > 0.004) {
           s.until = Infinity;
           if (s.on === undefined) s.work = build[bed](s.gain);
@@ -228,6 +232,8 @@ export function createAmbience(ctx: BaseAudioContext, out: AudioNode, level = 1,
       }
     },
     volume, duck,
+    parts(to) { levels = to; if (now) self.set(now, 0.2); },
     stop() { end(sources); },
   };
+  return self;
 }

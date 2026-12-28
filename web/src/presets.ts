@@ -1,6 +1,7 @@
 // The user's own sounds. A preset is a folder below sounds/ of the server: preset.json says which files belong to
 // which alert, the files lie beside it. Audio is kept before preset.json names it and goes after preset.json has
 // dropped it, so that a preset never names a file that is not there.
+import { openKeep, type Keep } from './keep.js';
 import { unzip, zip, type Packed } from './zip.js';
 
 export const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'session'] as const;
@@ -103,24 +104,74 @@ export function without(preset: Preset, kind: Kind, take: string): Preset {
 
 export const soundUrl = (id: string, file: string) => `/sounds/${encodeURIComponent(id)}/${encodeURIComponent(file)}`;
 
+const folderUrl = (id: string) => `/sounds/${encodeURIComponent(id)}`;
+
+/** On another device: where its own sounds are kept. Null = the server keeps them (or nobody may change them). */
+let keep: Keep | null = null;
+/** The presets that the server has, whatever this device made of them. */
+let served = new Set<string>();
+
 async function send(method: 'PUT' | 'DELETE', id: string, file = '', body?: Blob | string) {
-  const answer = await fetch(file ? soundUrl(id, file) : `/sounds/${encodeURIComponent(id)}`, { method, body });
+  if (keep) {
+    const changes = new Map<string, unknown>();
+    if (method === 'PUT') changes.set(soundUrl(id, file), typeof body === 'string' ? body : await body!.arrayBuffer());
+    else if (file) changes.set(soundUrl(id, file), undefined);
+    else {
+      for (const name of (await keep.all()).keys()) if (name.startsWith(folderUrl(id) + '/')) changes.set(name, undefined);
+      // A preset of the server is only hidden here.
+      if (served.has(id)) changes.set(soundUrl(id, list), null);
+    }
+    return keep.put(changes);
+  }
+  const answer = await fetch(file ? soundUrl(id, file) : folderUrl(id), { method, body });
   // What is gone already need not be deleted.
   if (!answer.ok && !(method === 'DELETE' && answer.status === 404)) throw Error(`${method} ${id}/${file}: ${answer.status}`);
 }
 
-/** Every preset, the folders whose preset.json cannot be read, and whether this browser may change them. */
-export async function readPresets(): Promise<{ edit: boolean; presets: Preset[]; unread: string[] }> {
+/** The audio of a file of a preset: of this device, or of the server. Null = there is none. */
+export async function soundData(url: string): Promise<ArrayBuffer | null> {
+  const own = await keep?.get(url);
+  if (own instanceof ArrayBuffer) return own;
+  const answer = await fetch(url);
+  return answer.ok ? answer.arrayBuffer() : null;
+}
+
+/**
+ * Every preset, the folders whose preset.json cannot be read, and whether this browser may change them: those of the
+ * server on the computer that runs it, on another device (`own`) only what this device hears.
+ */
+export async function readPresets(open: () => Promise<Keep | null> = openKeep): Promise<{ edit: boolean; own: boolean; presets: Preset[]; unread: string[] }> {
   const answer = await fetch('/api/sounds');
-  if (!answer.ok) return { edit: false, presets: [], unread: [] };
+  if (!answer.ok) return { edit: false, own: false, presets: [], unread: [] };
   const { edit, presets } = await answer.json() as { edit: boolean; presets: { id: string; preset: unknown }[] };
-  const read = presets.map(({ id, preset }) => parsePreset(id, preset, name => isAudio(name) ? name : undefined) ?? id);
-  return { edit, presets: read.filter(p => typeof p !== 'string'), unread: read.filter(p => typeof p === 'string') };
+  const found = new Map(presets.map(({ id, preset }) => [id, preset]));
+  served = new Set(found.keys());
+  keep = edit ? null : keep ?? await open();
+  if (keep) for (const [url, text] of await keep.all()) {
+    const [, , folder, file] = url.split('/'), id = decodeURIComponent(folder);
+    if (file !== list) continue;
+    if (typeof text !== 'string') found.delete(id);
+    else try { found.set(id, JSON.parse(text)); } catch { /* the one of the server */ }
+  }
+  const read = [...found].map(([id, preset]) => parsePreset(id, preset, name => isAudio(name) ? name : undefined) ?? id);
+  return { edit: edit || !!keep, own: !!keep, presets: read.filter(p => typeof p !== 'string'), unread: read.filter(p => typeof p === 'string') };
+}
+
+/** This device changes a preset of the server: from now on it has all of it, whatever becomes of the other one. */
+async function takeOver(preset: Preset, added: Files) {
+  if (!keep || !served.has(preset.id) || typeof await keep.get(soundUrl(preset.id, list)) === 'string') return;
+  const files = new Map<string, unknown>();
+  for (const name of filesOf(preset)) if (!added.has(name)) {
+    const data = await soundData(soundUrl(preset.id, name));
+    if (data) files.set(soundUrl(preset.id, name), data);
+  }
+  await keep.put(files);
 }
 
 /** Keep a preset with its new files. If that fails, the server has what it had before. `fresh`: it is a new one. */
 export async function savePreset(preset: Preset, added: Files = new Map(), fresh = false) {
   try {
+    await takeOver(preset, added);
     for (const [file, data] of added) await send('PUT', preset.id, file, data);
     await send('PUT', preset.id, list, written(preset));
   } catch (error) {
@@ -143,9 +194,9 @@ export async function deleteSound(preset: Preset, kind: Kind, take: string) {
 export async function packPreset(preset: Preset): Promise<Blob> {
   const folder = tidy(preset.name);
   const files = await Promise.all([...filesOf(preset)].map(async name => {
-    const answer = await fetch(soundUrl(preset.id, name));
-    if (!answer.ok) throw new Refused('missing', [name]);
-    return { name: `${folder}/${name}`, data: new Uint8Array(await answer.arrayBuffer()) };
+    const data = await soundData(soundUrl(preset.id, name));
+    if (!data) throw new Refused('missing', [name]);
+    return { name: `${folder}/${name}`, data: new Uint8Array(data) };
   }));
   return zip([{ name: `${folder}/${list}`, data: new TextEncoder().encode(written(preset)) }, ...files]);
 }

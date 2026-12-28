@@ -6,6 +6,7 @@ import { PHASE_COLORS } from '/lib/groups.mjs';
 import { CRYSTAL, valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
+import { newPicture } from './canvas.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
 import type { City, Building, Rect, Point, Cam, House, Amenity, Road } from '/lib/city.mjs';
 import type { Flag, Terrain } from '/lib/world.mjs';
@@ -128,7 +129,6 @@ function spire(cx: number, y: number, w: number, h: number, c: Color) {
 
 // ------------------------------------------------------------ static city layer
 
-const newCanvas = (w: number, h: number): HTMLCanvasElement | OffscreenCanvas => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
 
 /**
  * Everything that never moves: fields and the landing pad outside the walls, the city wall (water
@@ -139,9 +139,9 @@ const newCanvas = (w: number, h: number): HTMLCanvasElement | OffscreenCanvas =>
  */
 export function buildCityStatic(city: City, max = STATIC_MAX) {
   const sz = staticSize(city.w, city.h, max);
-  const cv = newCanvas(sz.w, sz.h);
+  const { cv, g } = newPicture(sz.w, sz.h);
   const prev = ctx;
-  ctx = cv.getContext('2d') as Ctx2D;
+  ctx = g;
   if (sz.s < 1) ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
   lights = { panes: [], lamps: [], bulbs: [] };
   const S = city.seed || 0;
@@ -390,8 +390,9 @@ export function drawHouse(h: Pick<House, 'x' | 'y' | 'color'>) {
   let cv = houses.get(key);
   if (!cv) {
     if (houses.size > 60) houses.clear();
-    houses.set(key, cv = newCanvas(26, 36));
-    const prev = ctx; ctx = cv.getContext('2d') as Ctx2D; paintHouse(2, 1, h.color); ctx = prev;
+    const { cv: house, g } = newPicture(26, 36);
+    houses.set(key, cv = house);
+    const prev = ctx; ctx = g; paintHouse(2, 1, h.color); ctx = prev;
   }
   ctx.drawImage(cv, Math.round(h.x) - 2, Math.round(h.y) - 1);
 }
@@ -1405,8 +1406,7 @@ export function golemPos(city: RoadCity, i: number, t: number) {
 
 /** A dimmed copy of a static layer (cached by the caller). */
 export function dimLayer(src: HTMLCanvasElement | OffscreenCanvas, w = src.width, h = src.height) {
-  const cv = newCanvas(w, h);
-  const g = cv.getContext('2d') as Ctx2D;
+  const { cv, g } = newPicture(w, h);
   g.drawImage(src, 0, 0, w, h);
   g.globalCompositeOperation = 'source-atop'; // the layer is transparent around the city: keep it so
   g.fillStyle = 'rgba(3,4,14,0.55)'; g.fillRect(0, 0, w, h);
@@ -1415,13 +1415,13 @@ export function dimLayer(src: HTMLCanvasElement | OffscreenCanvas, w = src.width
 
 /** A layer scaled down with care, for a village seen from afar (cached by the caller). */
 export function smallLayer(src: HTMLCanvasElement | OffscreenCanvas, w: number, h: number) {
-  const cv = newCanvas(w, h), g = cv.getContext('2d') as Ctx2D;
+  const { cv, g } = newPicture(w, h);
   g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, w, h);
   return cv;
 }
 /** The layer of a village in another light (cached by the caller). As it gets dark its windows and lamps come on. */
 export function lightLayer(src: HTMLCanvasElement | OffscreenCanvas, light: Light, dark: number, scale: number) {
-  const { width: w, height: h } = src, cv = newCanvas(w, h), g = cv.getContext('2d') as Ctx2D;
+  const { width: w, height: h } = src, { cv, g } = newPicture(w, h);
   g.drawImage(src, 0, 0);
   g.globalCompositeOperation = 'multiply'; g.fillStyle = `rgb(${light.map((v) => Math.round(v * 255)).join(',')})`; g.fillRect(0, 0, w, h);
   g.globalCompositeOperation = 'destination-in'; g.drawImage(src, 0, 0); // the layer is transparent around the village: keep it so
@@ -1485,8 +1485,7 @@ const mixRgb = (a: RGB, b: RGB, f: number): RGB => [a[0] + (b[0] - a[0]) * f, a[
  */
 export function buildTerrainLayer(terrain: Terrain, looks: { color: Color; shade: Shade | null; light?: Light }[]) {
   const { cols, rows, owner } = terrain;
-  const cv = newCanvas(cols, rows);
-  const g = cv.getContext('2d') as Ctx2D;
+  const { cv, g } = newPicture(cols, rows);
   const img = g.createImageData(cols, rows);
   const D = img.data;
   const N = cols * rows;

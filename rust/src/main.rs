@@ -98,6 +98,7 @@ async fn run() {
         root,
         lan: opts.lan,
         lan_output: opts.lan_output,
+        lan_all: opts.lan_all,
         port: opts.port,
     };
     if let Err(e) = http::serve(handle.clone(), http_opts).await {
@@ -122,7 +123,7 @@ async fn run() {
     };
     println!("{}", cli::banner(opts.port, &modes, project.as_deref()));
     if opts.lan {
-        for l in cli::lan_lines(opts.port, &cli::lan_addresses(), opts.lan_output) {
+        for l in cli::lan_lines(opts.port, &cli::lan_addresses(), opts.lan_output, opts.lan_all) {
             println!("{l}");
         }
     }

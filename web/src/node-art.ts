@@ -9,6 +9,8 @@ import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
 import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
+import { newPicture } from './canvas.js';
+import type { Picture } from './canvas.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
 import type { Bay, Chip, LinePath, NodeBoard, PhaseBlock, Station } from './node.js';
@@ -72,8 +74,7 @@ function ic(g: Ctx2D, b: Rect) {
 
 export function buildNodeStatic(city: City, board: NodeBoard) {
   const { w, h, s } = staticSize(city.w, city.h);
-  const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-  const g = cv.getContext('2d') as Ctx2D;
+  const { cv, g } = newPicture(w, h);
   g.scale(s, s);
   let seed = city.seed;
   const rnd = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
@@ -109,8 +110,9 @@ export function buildNodeStatic(city: City, board: NodeBoard) {
   const plug = centre(port);
   for (const corner of [100, 900]) for (const y of [46, H - 46]) {
     if (y > 46 && corner === 100 && !side && plug.y > main.y) continue;
-    const routed = side && y === 46 && (corner < 500) === (plug.x < 500);
-    const x = routed ? (corner < 500 ? 280 : 720) : corner;
+    // Where the fibre comes round there is no room for a screw.
+    if (y === 46 && plug.x !== 500 && (corner < 500) === (plug.x < 500)) continue;
+    const x = corner;
     bevel(g, x - 12, y - 10, 24, 24, ink); bevel(g, x - 10, y - 10, 20, 20, gold);
     bevel(g, x - 7, y - 7, 14, 14, '#536071', 4); fill(g, x - 6, y - 1, 12, 3, ink);
   }
@@ -435,7 +437,7 @@ export function pulse(g: Ctx2D, pts: Point[], color: string, u: number, still: b
   line(g, pts, color + '44', 8); line(g, pts, color, 3);
   if (!still) light(g, along(pts, u), color);
 }
-const layers = new WeakMap<NodeBoard, { cv: HTMLCanvasElement | OffscreenCanvas; key: string }>();
+const layers = new WeakMap<NodeBoard, { cv: Picture; g: Ctx2D; key: string }>();
 export const repaint = (b: NodeBoard) => { layers.delete(b); };
 
 /** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
@@ -464,8 +466,7 @@ export function drawNode(ctx: Ctx2D, b: NodeBoard, now: number, effective: (a: A
       let layer = layers.get(b);
       if (!layer || layer.cv.height !== b.height) {
         const { w, h } = staticSize(1000, b.height);
-        const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-        layer = { cv, key: '' }; layers.set(b, layer);
+        layer = { ...newPicture(w, h), key: '' }; layers.set(b, layer);
       }
       if (layer.key === key) {
         ctx.drawImage(layer.cv, 0, 0);
@@ -473,7 +474,7 @@ export function drawNode(ctx: Ctx2D, b: NodeBoard, now: number, effective: (a: A
         return;
       }
       layer.key = key; cache = layer.cv;
-      g = cache.getContext('2d') as Ctx2D;
+      g = layer.g;
       g.clearRect(0, 0, cache.width, cache.height);
     }
   } else layers.delete(b);

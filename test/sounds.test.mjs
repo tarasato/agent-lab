@@ -254,7 +254,10 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    preset: '', quota: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50 });
+    preset: '', quota: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
+  assert.ok(Object.values(defaults.on).every((on) => on === true) && Object.values(defaults.levels).every((level) => level === 100));
+  stored.getItem = () => JSON.stringify({ on: { morse: false, sea: 'no' }, levels: { morse: 150, main: 900, bells: -1, town: '80', what: 3 } });
+  assert.deepEqual(readSettings(), { ...defaults, on: { ...defaults.on, morse: false }, levels: { ...defaults.levels, morse: 150, main: 200, bells: 0 } });
   stored.getItem = () => JSON.stringify({ preset: 'Studio', quota: false, session: 'no' });
   assert.deepEqual(readSettings(), { ...defaults, preset: 'Studio', quota: false });
   stored.getItem = () => JSON.stringify({ preset: 7 });

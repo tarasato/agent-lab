@@ -6,6 +6,7 @@ import { PHASE_COLORS } from '/lib/groups.mjs';
 import { CRYSTAL, valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
+import { newPicture } from './canvas.js';
 export const CPAL = {
     void: '#04050d', stone: '#3a4270', stoneL: '#4d5893', glass: '#0b1430', wood: '#6b4630', woodD: '#4a2f1f',
     cyan: '#3ef0ff', magenta: '#ff4fd8', lime: '#7dff6a', amber: '#ffc247', red: '#ff5468', violet: '#9b7bff', white: '#eef2ff', warm: '#ffb347',
@@ -156,7 +157,6 @@ function spire(cx, y, w, h, c) {
     px(cx - 1, y - 4, '#fff3c8');
 }
 // ------------------------------------------------------------ static city layer
-const newCanvas = (w, h) => (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
 /**
  * Everything that never moves: fields and the landing pad outside the walls, the city wall (water
  * gates where the river passes), open ground, lots (each with its own outline), the river, roads,
@@ -166,9 +166,9 @@ const newCanvas = (w, h) => (typeof OffscreenCanvas !== 'undefined' ? new Offscr
  */
 export function buildCityStatic(city, max = STATIC_MAX) {
     const sz = staticSize(city.w, city.h, max);
-    const cv = newCanvas(sz.w, sz.h);
+    const { cv, g } = newPicture(sz.w, sz.h);
     const prev = ctx;
-    ctx = cv.getContext('2d');
+    ctx = g;
     if (sz.s < 1)
         ctx.setTransform(sz.s, 0, 0, sz.s, 0, 0);
     lights = { panes: [], lamps: [], bulbs: [] };
@@ -558,9 +558,10 @@ export function drawHouse(h) {
     if (!cv) {
         if (houses.size > 60)
             houses.clear();
-        houses.set(key, cv = newCanvas(26, 36));
+        const { cv: house, g } = newPicture(26, 36);
+        houses.set(key, cv = house);
         const prev = ctx;
-        ctx = cv.getContext('2d');
+        ctx = g;
         paintHouse(2, 1, h.color);
         ctx = prev;
     }
@@ -2051,8 +2052,7 @@ export function golemPos(city, i, t) {
 // ------------------------------------------------------------ sleeping country
 /** A dimmed copy of a static layer (cached by the caller). */
 export function dimLayer(src, w = src.width, h = src.height) {
-    const cv = newCanvas(w, h);
-    const g = cv.getContext('2d');
+    const { cv, g } = newPicture(w, h);
     g.drawImage(src, 0, 0, w, h);
     g.globalCompositeOperation = 'source-atop'; // the layer is transparent around the city: keep it so
     g.fillStyle = 'rgba(3,4,14,0.55)';
@@ -2061,14 +2061,14 @@ export function dimLayer(src, w = src.width, h = src.height) {
 }
 /** A layer scaled down with care, for a village seen from afar (cached by the caller). */
 export function smallLayer(src, w, h) {
-    const cv = newCanvas(w, h), g = cv.getContext('2d');
+    const { cv, g } = newPicture(w, h);
     g.imageSmoothingQuality = 'high';
     g.drawImage(src, 0, 0, w, h);
     return cv;
 }
 /** The layer of a village in another light (cached by the caller). As it gets dark its windows and lamps come on. */
 export function lightLayer(src, light, dark, scale) {
-    const { width: w, height: h } = src, cv = newCanvas(w, h), g = cv.getContext('2d');
+    const { width: w, height: h } = src, { cv, g } = newPicture(w, h);
     g.drawImage(src, 0, 0);
     g.globalCompositeOperation = 'multiply';
     g.fillStyle = `rgb(${light.map((v) => Math.round(v * 255)).join(',')})`;
@@ -2154,8 +2154,7 @@ const mixRgb = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f,
  */
 export function buildTerrainLayer(terrain, looks) {
     const { cols, rows, owner } = terrain;
-    const cv = newCanvas(cols, rows);
-    const g = cv.getContext('2d');
+    const { cv, g } = newPicture(cols, rows);
     const img = g.createImageData(cols, rows);
     const D = img.data;
     const N = cols * rows;

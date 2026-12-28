@@ -51,6 +51,8 @@ export function hear(view, places) {
     mix.gain.wind = mix.gain.sea * 0.2 * clamp(view.w / 3000 - 0.6);
     return mix;
 }
+/** The sounds of the map that can be switched and set one by one; the wind belongs to the sea. */
+export const ambientParts = ['sea', 'town', 'night', 'rack'];
 export function createAmbience(ctx, out, level = 1, random = Math.random) {
     const { amp, filter, chain, glide, texture, master, volume, duck, end } = layer(ctx, out, level, 3);
     const rate = ctx.sampleRate, sources = [];
@@ -225,10 +227,12 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
         gain.connect(pan);
         strip[bed] = { gain, pan, until: 0 };
     }
-    return {
+    let now, levels = {};
+    const self = {
         set(mix, seconds = 2) {
+            now = mix;
             for (const bed of beds) {
-                const s = strip[bed], loud = mix.gain[bed];
+                const s = strip[bed], loud = mix.gain[bed] * (levels[bed === 'wind' ? 'sea' : bed] ?? 1);
                 if (loud > 0.004) {
                     s.until = Infinity;
                     if (s.on === undefined)
@@ -251,6 +255,9 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
             }
         },
         volume, duck,
+        parts(to) { levels = to; if (now)
+            self.set(now, 0.2); },
         stop() { end(sources); },
     };
+    return self;
 }

@@ -10,6 +10,7 @@ const NOTES = {
 const NOTE_GAP = 0.11;
 /** The beep of a PC that starts (Hz), and what its small speaker makes of a square wave: how loud each harmonic is. */
 const BEEP = 896, SPEAKER = [0, 0.8, 0, 0.43, 0, 0.2, 0, 0.07, 0, 0.03];
+export const callParts = ['bells', 'beeps', 'machines', 'morse'];
 export function createCalls(ctx, out, level = 1, random = Math.random) {
     const { amp, chain, glide, texture, master, volume, duck, end } = layer(ctx, out, level, 0.2);
     const hall = ctx.createConvolver();
@@ -18,6 +19,15 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
         add(0, 1.88, side, t => { v += (random() * 2 - 1 - v) * (0.5 - 0.22 * t); return v * Math.exp(-t * 3.4); });
     } });
     chain(hall, amp(0.5), master);
+    /** Each kind of sound has a volume of its own, and sends its part into the hall. */
+    const bus = Object.fromEntries(Object.entries({ bells: 0.8, beeps: 0.12, machines: 0.25, morse: 0.15 }).map(([part, echo]) => {
+        const g = amp(1);
+        g.connect(master);
+        chain(g, amp(echo), hall);
+        return [part, g];
+    }));
+    let levels = {};
+    const off = (part) => levels[part] === 0;
     let at = {}, crowd = 0, last = -1;
     /** Many at once play softer, so that a busy crew is a shimmer and not a hail. */
     const share = (fade) => { crowd = 1 + crowd * Math.exp(-(ctx.currentTime - last) / fade); last = ctx.currentTime; return Math.sqrt(crowd); };
@@ -45,7 +55,7 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
             const now = ctx.currentTime, on = new Set();
             const many = Object.values(at).reduce((n, { gain, work }) => n + gain * (work?.filter(w => machines[w.station]).length ?? 0), 0);
             for (const [sid, place] of Object.entries(at))
-                for (const { station, pan: side, calls } of place.work ?? [])
+                for (const { station, pan: side, calls } of off('machines') ? [] : place.work ?? [])
                     if (machines[station]) {
                         const key = sid + '/' + station;
                         on.add(key);
@@ -55,8 +65,7 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
                             source.buffer = buffer;
                             source.loop = true;
                             pan.pan.value = side;
-                            chain(source, gain, pan, master);
-                            chain(pan, amp(0.25), hall);
+                            chain(source, gain, pan, bus.machines);
                             source.start(0, starts[Math.floor(random() * starts.length)]);
                             running.set(key, m = { gain, pan, source, since: now });
                         }
@@ -74,14 +83,15 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
                 }
         },
         volume, duck,
+        parts(to) { levels = to; for (const part of callParts)
+            glide(bus[part].gain, to[part] ?? 1, 0.1); },
         note(station, sid) {
             const place = at[sid], hz = NOTES[station ?? ''], now = ctx.currentTime;
-            if (!place || place.kind === 'node' || !hz || now - last < NOTE_GAP)
+            if (!place || off('bells') || place.kind === 'node' || !hz || now - last < NOTE_GAP)
                 return false;
             const hit = amp(0), pan = ctx.createStereoPanner(), loud = 0.075 * place.gain / share(1.5);
             pan.pan.value = place.pan;
-            chain(hit, pan, master);
-            chain(pan, amp(0.8), hall);
+            chain(hit, pan, bus.bells);
             hit.gain.setValueAtTime(0, now);
             hit.gain.linearRampToValueAtTime(loud, now + 0.006);
             hit.gain.setTargetAtTime(0, now + 0.006, 0.28);
@@ -100,7 +110,7 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
         },
         beep(sid, flashes, failed = false) {
             const place = at[sid], now = ctx.currentTime, before = speakers.get(sid);
-            if (place?.kind !== 'node' || !failed && now < (keys.get(sid) ?? 0) || before && now - before.since < NOTE_GAP && !failed)
+            if (place?.kind !== 'node' || off('beeps') || !failed && now < (keys.get(sid) ?? 0) || before && now - before.since < NOTE_GAP && !failed)
                 return false;
             if (before) {
                 before.hit.gain.cancelScheduledValues(now);
@@ -112,8 +122,7 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
             tone.setPeriodicWave(wave);
             tone.frequency.value = failed ? BEEP / 2 : BEEP;
             pan.pan.value = place.pan;
-            chain(tone, hit, pan, master);
-            chain(pan, amp(0.12), hall);
+            chain(tone, hit, pan, bus.beeps);
             for (const [on, off] of flashes) {
                 const from = now + on / 1000, to = now + off / 1000;
                 hit.gain.setValueAtTime(0, from);
@@ -130,15 +139,14 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
         },
         morse(sid, strokes, delay = 0) {
             const place = at[sid], now = ctx.currentTime;
-            if (place?.kind !== 'node')
+            if (place?.kind !== 'node' || off('morse'))
                 return false;
             const wave = tape(strokes, RATE, random, pitchOf(sid)), buffer = ctx.createBuffer(1, wave.length, RATE), source = ctx.createBufferSource();
             buffer.getChannelData(0).set(wave);
             source.buffer = buffer;
-            const gain = amp(0.13 * place.gain), pan = ctx.createStereoPanner(), from = now + Math.max(0, delay) / 1000;
+            const gain = amp(0.34 * place.gain), pan = ctx.createStereoPanner(), from = now + Math.max(0, delay) / 1000;
             pan.pan.value = place.pan;
-            chain(source, gain, pan, master);
-            chain(pan, amp(0.15), hall);
+            chain(source, gain, pan, bus.morse);
             source.start(from, Math.max(0, -delay) / 1000);
             keys.set(sid, from + wave.length / RATE);
             source.onended = () => { gain.disconnect(); pan.disconnect(); };

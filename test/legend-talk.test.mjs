@@ -92,7 +92,7 @@ test('UI strings are English (Thai only in the guide table I18N.th)', async () =
   assert.ok(I18N.th.city.privacy.items.length >= 4);
   // the words on the signs of a village and the stations of a computer node
   for (const k of ['stations', 'places', 'does']) assert.deepEqual(Object.keys(I18N.th.island[k]), Object.keys(I18N.en.island[k]), k);
-  assert.equal(I18N.en.monitor.agents, 'Agents:');
+  assert.equal(I18N.en.monitor.subs, 'Sub-agents');
   assert.equal(I18N.en.mail.read, 'New message');
   assert.equal(I18N.en.talk.task, 'New task');
 });

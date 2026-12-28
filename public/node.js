@@ -21,34 +21,26 @@ const box = (x, y, w, h) => ({ x: x - w / 2, y: y - h / 2, w, h });
 export const main = box(500, 210, 218, 162);
 export const blocks = stations.map((id, i) => ({ id, ...box(i % 2 ? 856 : 144, 94 + Math.floor(i / 2) * 70, 152, 52) }));
 export const port = box(500, 40, 64, 36);
-/** Use the edge facing the Datacenter so the fibre never crosses its own packages. `fed`: a run board
- * hangs straight below the controller, so a fibre from below comes up on the near side of that line. */
-export function socket(wc, to, fed = false) {
+/** Use the edge facing the Datacenter so the fibre never crosses its own packages. */
+export function socket(wc, to) {
     if (to.x < wc.x || to.x > wc.x + wc.w)
         return box(to.x < wc.x ? 34 : 966, 234, 36, 54);
-    return to.y < wc.y ? port : box(fed ? 440 : 560, wc.h - 32, 54, 32);
+    return to.y < wc.y ? port : box(440, wc.h - 32, 54, 32);
 }
-// Leave two separate channels below the last station, above the first row of pins.
-const workflowY = 416, fibreY = 436, firstRow = 488;
-/** Connector to controller, in board coordinates. The left margin stays clear even
- * when a daughterboard extends well beyond the right edge of the controller. */
+// A channel below the last station, above the first row of pins.
+const workflowY = 416, firstRow = 488;
+/** Connector to controller, in board coordinates: always into the middle of the top of the chip. From the side or from
+ * below it runs up the margin and along the upper edge. The left margin stays clear even when a daughterboard extends
+ * well beyond the right edge of the controller. */
 export function fibreLane(socket) {
-    const plug = centre(socket);
-    if (socket.h > socket.w) {
-        const mirror = plug.x > 500;
-        const point = (x, y) => ({ x: mirror ? 1000 - x : x, y });
-        return [plug, point(44, 224), point(44, 66), point(64, 46), point(232, 46),
-            point(268, 82), point(268, 110), point(316, 158), point(main.x, 158)];
-    }
-    if (plug.y < main.y)
-        return [plug, { x: plug.x, y: main.y }];
-    const chip = { x: plug.x, y: main.y + main.h };
-    if (plug.y < firstRow)
+    const plug = centre(socket), chip = { x: main.x + main.w / 2, y: main.y };
+    if (plug.x === chip.x)
         return [plug, chip];
-    // Follow the lower chamfer, then the strip outside both the rack and workflow buses.
-    return [plug, { x: plug.x - 10, y: plug.y - 10 }, { x: 78, y: plug.y - 10 },
-        { x: 34, y: plug.y - 54 }, { x: 34, y: fibreY + 18 }, { x: 52, y: fibreY },
-        { x: chip.x - 40, y: fibreY }, { x: chip.x, y: fibreY - 40 }, chip];
+    const mirror = plug.x > chip.x, point = (x, y) => ({ x: mirror ? 1000 - x : x, y });
+    const over = [point(74, 36), point(480, 36), point(500, 56), chip];
+    if (socket.h > socket.w)
+        return [plug, point(44, 224), point(44, 66), ...over];
+    return [plug, { x: plug.x - 6, y: plug.y - 6 }, { x: 66, y: plug.y - 6 }, { x: 34, y: plug.y - 38 }, { x: 34, y: 76 }, ...over];
 }
 /** Start the sea route clear of the parcel, perpendicular to the island socket. */
 export function nodeOutlet(wc, socket) {
@@ -204,8 +196,10 @@ const doing = (a) => [a.status, a.station, a.toolAt, a.result && !a.result.ok ? 
 /** Only agents seen alive get a return trip. Live agents always outrank departing ones. */
 /** Who starts to talk to whom, since the last look: agents with each other, the user with the main agent and back. */
 function listen(b, s, now, links) {
-    const main = s.agents.main, was = b.heard, call = main?.toolAt || 0, status = main?.status || '';
+    const main = s.agents.main, was = b.heard, status = main?.status || '';
     const far = links.filter(l => (l.from.sid === s.id) !== (l.to.sid === s.id)), link = Math.max(0, ...far.map(l => l.at));
+    // counted, because a reply can share a snapshot with the calls that came right after it
+    const call = Object.entries(main?.tools || {}).reduce((n, [tool, times]) => n + (WRITES.test(tool) ? times : 0), 0);
     b.heard = { talk: s.talk?.at || 0, mail: s.mail?.at || 0, call, link, status };
     b.said = [];
     b.talk = b.talk.filter(m => m.end > now - 4000);
@@ -232,7 +226,7 @@ function listen(b, s, now, links) {
                 else
                     say(FAR, s.agents[l.to.aid] ? l.to.aid : 'main', 'K');
             }
-    if (main && call > was.call && WRITES.test(main.tool))
+    if (main && call > was.call)
         say('main', USER, 'K');
     else if (status !== was.status && status === 'waiting')
         say('main', USER, '?');

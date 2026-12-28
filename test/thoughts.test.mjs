@@ -260,7 +260,7 @@ test('server: thoughts for loopback, no-store, no CORS, user prompts only for th
 
 test('server: 403 {local:false} for a non-loopback socket and for the --lan host', async () => {
   const lab = setup();
-  const r = await fakeCall(lab, { url: '/api/agent/sid1/main/thoughts', ip: '192.168.1.20' });
+  const r = await fakeCall(lab, { url: '/api/agent/sid1/main/thoughts', ip: '192.168.7.20' });
   assert.equal(r.status, 403);
   assert.deepEqual(JSON.parse(r.body), { local: false });
   assert.equal(r.headers['Cache-Control'], 'no-store');
@@ -268,7 +268,7 @@ test('server: 403 {local:false} for a non-loopback socket and for the --lan host
 
   const lan = setup({ lan: true });
   // LAN device: its own address and the LAN host name
-  const a = await fakeCall(lan, { url: '/api/agent/sid1/main/thoughts', ip: '192.168.1.20', host: '192.168.1.5:6900' });
+  const a = await fakeCall(lan, { url: '/api/agent/sid1/main/thoughts', ip: '192.168.7.20', host: '192.168.1.5:6900' });
   assert.equal(a.status, 403);
   assert.deepEqual(JSON.parse(a.body), { local: false });
   // even from this machine, through the LAN host name (DNS rebinding / LAN URL): refused
@@ -299,6 +299,16 @@ test('server: 404 for a bad aid, an unknown session or a path escape', async () 
     assert.ok(!r.body.includes('leaked'));
   }
   await lab.close();
+});
+
+test('server: with --lan-all another device reads thoughts, if it asks for this machine by its address', async () => {
+  const url = '/api/agent/sid1/main/thoughts', phone = { remoteAddress: '192.168.7.20', localAddress: '192.168.7.2' };
+  const lab = setup({ lan: true, lanAll: true }), closed = setup({ lan: true });
+  const ask = async (l, host) => (await fakeCall(l, { url, host, socket: { ...phone } })).status;
+  assert.equal(await ask(lab, '192.168.7.2:6767'), 200);
+  for (const host of ['evil.example', 'localhost', '192.168.7.20']) assert.equal(await ask(lab, host), 403, host);
+  assert.equal(await ask(closed, '192.168.7.2:6767'), 403);
+  await lab.close(); await closed.close();
 });
 
 test('server: at most 5 thought requests per second per socket', async () => {

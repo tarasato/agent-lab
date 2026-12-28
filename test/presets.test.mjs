@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLabServer } from '../server.mjs';
-import { deletePreset, deleteSound, newPreset, openPreset, packPreset, parsePreset, readPresets, savePreset, takesOf, withSounds,
+import { soundData, soundUrl, deletePreset, deleteSound, newPreset, openPreset, packPreset, parsePreset, readPresets, savePreset, takesOf, withSounds,
   without } from '../public/presets.js';
 import { zip } from '../public/zip.js';
 
@@ -65,7 +65,7 @@ test('new sounds stand beside what plays now, under names that every system can 
 
 test('sounds that are added become a folder on the server, and go with it', async (t) => {
   const { files, read, list } = await lab(t);
-  assert.deepEqual(await readPresets(), { edit: true, presets: [], unread: [] });
+  assert.deepEqual(await readPresets(), { edit: true, own: false, presets: [], unread: [] });
   await savePreset(...withSounds(newPreset('เสียง 1', []), 'main', [sound('ding.wav'), sound('dong 50%.mp3')]), true);
   assert.deepEqual(files(), ['เสียง 1/ding.wav', 'เสียง 1/dong 50%.mp3', 'เสียง 1/preset.json']);
   assert.equal(read('เสียง 1/preset.json'), `{
@@ -155,4 +155,48 @@ test('zips made by hand: files in folders, another name for the list, nothing ta
   await assert.rejects(openPreset(new Blob(['no zip']), []), { why: 'badZip' });
   const big = zip([{ name: 'preset.json', data: new TextEncoder().encode(list({ main: ['a.wav'] })) }, { name: 'a.wav', data: new Uint8Array(10 * 1024 * 1024 + 1) }]);
   await assert.rejects(openPreset(big, []), { why: 'tooBig', message: 'a.wav' });
+});
+
+test('another device changes sounds for itself alone', async (t) => {
+  const { fetch } = globalThis, asked = [];
+  const files = { 'done.wav': 'done', 'oh.wav': 'oh' };
+  const studio = { id: 'Studio', preset: { name: 'Studio', sounds: { main: ['done.wav'], failed: ['oh.wav'] } } };
+  let presets = [studio, { id: 'Other', preset: { name: 'Other', sounds: {} } }];
+  globalThis.fetch = async (url, { method = 'GET' } = {}) => {
+    asked.push(method);
+    if (url === '/api/sounds') return Response.json({ edit: false, presets });
+    const file = files[url.split('/').at(-1)];
+    return new Response(file ?? null, { status: file ? 200 : 404 });
+  };
+  t.after(() => { globalThis.fetch = fetch; });
+  assert.deepEqual([(await readPresets(async () => null)).edit], [false], 'a browser that keeps nothing changes nothing');
+  const kept = new Map(), keep = { all: async () => new Map(kept), get: async (n) => kept.get(n),
+    put: async (changes) => { for (const [n, v] of changes) if (v === undefined) kept.delete(n); else kept.set(n, v); } };
+  const look = async () => { const r = await readPresets(async () => keep); assert.ok(r.edit && r.own); return r.presets; };
+  const text = async (id, file) => { const d = await soundData(soundUrl(id, file)); return d && new TextDecoder().decode(d); };
+
+  let [mine] = await look();
+  const [more, added] = withSounds(mine, 'sub', [sound('new one.wav', 'new')]);
+  await savePreset(more, added);
+  [mine] = await look();
+  assert.deepEqual(takesOf(mine, 'sub').flatMap((p) => p.files), ['new one.wav']);
+  assert.equal(await text('Studio', 'new one.wav'), 'new');
+  // The computer deletes a sound, or the whole preset: this device goes on with what it has.
+  delete files['done.wav']; presets = presets.slice(1);
+  assert.equal(await text('Studio', 'done.wav'), 'done');
+  assert.equal((await look()).length, 2);
+  assert.equal((await packPreset(mine)).size > 0, true);
+  await deleteSound(mine, 'main', 'done.wav');
+  assert.equal(await text('Studio', 'done.wav'), null);
+
+  // Deleting hides a preset of the computer here, and takes one of this device away.
+  presets = [studio, ...presets];
+  for (const p of await look()) await deletePreset(p);
+  assert.deepEqual(await look(), []);
+  const fresh = newPreset('My sounds', []);
+  await savePreset(fresh, undefined, true);
+  assert.deepEqual((await look()).map((p) => p.name), ['My sounds']);
+  await deletePreset(fresh);
+  assert.deepEqual([...kept.values()], [null, null], 'only what is hidden is remembered');
+  assert.ok(asked.every((m) => m === 'GET'), 'the computer was never asked to change anything');
 });

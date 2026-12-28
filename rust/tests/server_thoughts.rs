@@ -6,7 +6,7 @@
 #[path = "server_util.rs"]
 mod util;
 
-use agent_lab::server::http::{on_this_machine, query_param, safe_id, thoughts_local, thoughts_path};
+use agent_lab::server::http::{by_address, on_this_machine, query_param, safe_id, thoughts_local, thoughts_path};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -176,7 +176,7 @@ fn local_only_needs_a_loopback_socket_and_a_loopback_host() {
     for peer in ["127.0.0.1", "127.3.4.5", "::1", "::ffff:127.0.0.1", "::ffff:127.9.9.9"] {
         assert!(thoughts_local(ip(peer), Some("localhost")), "{peer}");
     }
-    for peer in ["192.168.1.20", "10.0.0.1", "::ffff:192.168.1.20", "fe80::1", "::2"] {
+    for peer in ["192.168.7.20", "10.0.0.1", "::ffff:192.168.7.20", "fe80::1", "::2"] {
         assert!(!thoughts_local(ip(peer), Some("localhost")), "{peer}");
     }
     for host in ["localhost", "LOCALHOST:6767", "[::1]", "[::1]:80", "127.0.0.1", "127.1.2.3:9"] {
@@ -190,16 +190,26 @@ fn local_only_needs_a_loopback_socket_and_a_loopback_host() {
 }
 
 #[test]
+fn lan_all_needs_the_address_of_this_machine() {
+    let ok = |local: &str, host: &str| by_address(Some(local.parse().unwrap()), Some(host));
+    assert!(ok("192.168.7.2", "192.168.7.2:6767") && ok("::ffff:192.168.7.2", "192.168.7.2"));
+    for host in ["evil.example", "evil.example:6767", "192.168.7.20", "", "localhost"] {
+        assert!(!ok("192.168.7.2", host), "{host}");
+    }
+    assert!(!by_address(None, Some("192.168.7.2")) && !by_address(Some("192.168.7.2".parse().unwrap()), None));
+}
+
+#[test]
 fn the_output_of_jobs_and_changes_of_sounds_need_a_browser_on_this_machine() {
     let sees = |peer: &str, local: &str, host: &str| {
         on_this_machine(peer.parse().unwrap(), Some(local.parse().unwrap()), Some(host))
     };
-    let (here, phone) = ("192.168.1.2", "192.168.1.20");
+    let (here, phone) = ("192.168.7.2", "192.168.7.20");
     assert!(sees("127.0.0.1", "127.0.0.1", "localhost:6767") && sees("::1", "::1", "[::1]"));
-    assert!(sees(here, here, "192.168.1.2:6767"), "the machine itself, by its LAN address");
-    assert!(!sees(phone, here, "192.168.1.2:6767"), "a phone");
+    assert!(sees(here, here, "192.168.7.2:6767"), "the machine itself, by its LAN address");
+    assert!(!sees(phone, here, "192.168.7.2:6767"), "a phone");
     assert!(!sees(phone, here, phone) && !sees(phone, here, "localhost"));
-    assert!(!sees("127.0.0.1", "127.0.0.1", "192.168.1.2:6767"), "a tunnel");
+    assert!(!sees("127.0.0.1", "127.0.0.1", "192.168.7.2:6767"), "a tunnel");
     assert!(
         !sees("127.0.0.1", "127.0.0.1", "evil.example") && !sees(here, here, "evil.example"),
         "a page that got a name for it"

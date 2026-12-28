@@ -5,6 +5,7 @@
 // Input is the `sys` sample stream (server samples /proc + /sys about once a second while a
 // browser is connected). Only process names and numbers arrive here, never command lines.
 import { fmtBytes } from '/lib/sysparse.mjs';
+import { newPicture } from './canvas.js';
 import { btopPlan } from '/lib/touch.mjs';
 import { boardLayout, boardDrives, along, MAX_DRIVES, MAX_IFACES, MAX_SWAPS, MAX_DIMMS, RAM_ROWS } from '/lib/board.mjs';
 export const HIST = 160; // samples kept for the graphs (~2.5 min)
@@ -415,8 +416,7 @@ export function renderBoardAt(c, at, L, h, info, opts = {}) {
         const key = `${L.BW}x${L.BH}|${sc}|${sysDisks(h.last).slice(0, MAX_DRIVES).map((k) => k.kind).join('+')}`;
         if (!cache.cv || cache.key !== key) {
             const w = Math.ceil(L.BW * sc), hh = Math.ceil(L.BH * sc);
-            const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, hh) : Object.assign(document.createElement('canvas'), { width: w, height: hh });
-            const g = cv.getContext('2d');
+            const { cv, g } = newPicture(w, hh);
             g.scale(sc, sc);
             drawBoard(g, L, h, countries, t, font, info, { st: true, dy: false, lite, show: (u) => u * sc >= minPx }, opts.full);
             cache.cv = cv;

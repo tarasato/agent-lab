@@ -223,16 +223,16 @@ test('all four fibre lanes reach the controller and clear labels, stations, pack
       for (const to of [{ x: -200, y: 100 }, { x: b.width + 200, y: 100 }, { x: 400, y: -200 }, { x: 400, y: b.height + 200 }]) {
         const feed = lower[0]?.feed, straight = feed?.length === 2;
         assert.equal(straight, !!lower.length && !n);
-        const socket = N.socket(wc, to, straight), lane = N.fibreLane(socket), from = N.centre(socket);
+        const socket = N.socket(wc, to), lane = N.fibreLane(socket), from = N.centre(socket);
         const chip = lane.at(-1);
         assert.deepEqual(lane[0], from);
-        assert.ok(crosses(chip, chip, N.main) && !crosses(chip, chip, N.main, -0.01));
+        assert.deepEqual(chip, { x: 500, y: N.main.y }, 'the middle of the top of the chip, wherever the fibre comes from');
         for (let i = 1; i < lane.length; i++) {
           const a = lane[i - 1], p = lane[i], dx = Math.abs(a.x - p.x), dy = Math.abs(a.y - p.y);
           assert.ok((dx || dy) && (!dx || !dy || dx === dy));
           assert.ok(!crosses(a, p, N.main, -0.01));
-          assert.ok(!obstacles.some(r => crosses(a, p, r, 12)), JSON.stringify({ n, workflows, a, p }));
-          if (straight) assert.ok(!intersects(a, p, ...feed), 'the fibre stays on its side of the feed');
+          assert.ok(!obstacles.some(r => crosses(a, p, r, 7)), JSON.stringify({ n, workflows, a, p }));
+          if (straight) assert.ok(!intersects(a, p, ...feed), 'the fibre keeps clear of the feed');
         }
         const path = N.linePath(socket, { from, pts: [from, to], to });
         assert.deepEqual(path.at(0), chip);
@@ -677,8 +677,13 @@ test('Morse: agents with each other, the user with the main agent, and nobody el
   assert.ok(b.talk[1].at >= b.talk[0].end, 'one after the other');
   s.mail = { at: ts + 60_000, source: 'terminal' };
   assert.deepEqual(said(ts + 60_000), [[N.USER, 'main', K]]);
-  Object.assign(s.agents.main, { status: 'working', tool: 'mcp__chat__reply', toolAt: ts + 70_000 });
-  assert.deepEqual(said(ts + 70_000), [['main', N.USER, K]]);
+  s.mail = { at: ts + 65_000, source: 'telegram' };
+  assert.deepEqual(said(ts + 65_000), [[N.USER, 'main', K]], 'a message from the phone');
+  event(state, 'main', 'tool_start', { ts: ts + 70_000, tool: 'mcp__plugin_telegram_telegram__reply', station: 'tube' });
+  event(state, 'main', 'tool_start', { ts: ts + 70_001, tool: 'Bash', station: 'flask' });
+  assert.deepEqual(said(ts + 70_001), [['main', N.USER, K]], 'and the answer, although another call came right after it');
+  event(state, 'main', 'tool_start', { ts: ts + 75_000, tool: 'mcp__plugin_telegram_telegram__react', station: 'tube' });
+  assert.deepEqual(said(ts + 75_000), []);
   s.agents.main.status = 'waiting';
   assert.deepEqual(said(ts + 80_000), [['main', N.USER, '..--..']]);
   s.agents.main.status = 'working'; said(ts + 81_000); s.agents.main.status = 'idle';

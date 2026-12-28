@@ -44,6 +44,8 @@ pub struct HttpOpts {
     pub lan: bool,
     /// other devices get the last line of background commands too
     pub lan_output: bool,
+    /// other devices see all that this machine sees
+    pub lan_all: bool,
     pub port: u16,
 }
 
@@ -151,6 +153,12 @@ pub fn thoughts_local(peer: IpAddr, host: Option<&str>) -> bool {
 /// elsewhere or a tunnel does not pass.
 pub fn on_this_machine(peer: IpAddr, local: Option<IpAddr>, host: Option<&str>) -> bool {
     thoughts_local(peer, host) || (local == Some(peer) && host_name(host) == peer.to_string())
+}
+
+/// With --lan-all another device sees what this machine sees, if it asks for this machine by its address: a page
+/// from elsewhere that got a name for that address (DNS rebinding) does not pass.
+pub fn by_address(local: Option<IpAddr>, host: Option<&str>) -> bool {
+    local.is_some_and(|ip| host_name(host) == ip.to_canonical().to_string())
 }
 
 /// The user's own sounds. Whoever sees the page hears them; only the page on this machine changes them.
@@ -276,17 +284,18 @@ struct ThoughtCtx {
 }
 
 /// GET /api/agent/:sid/:aid/thoughts: the only route that serves message text. Loopback socket
-/// AND loopback Host (also with --lan), ≤ 5 requests per second per connection, no CORS, no-store.
+/// AND loopback Host (also with --lan; `all`: --lan-all, see by_address), ≤ 5 requests per second per connection, no CORS, no-store.
 async fn thoughts_route(
     req: &Request<Incoming>,
     peer: SocketAddr,
     conn: &Conn,
     lab: &LabHandle,
+    all: bool,
     sid: &str,
     aid: &str,
 ) -> Response<Body> {
     use serde_json::json;
-    if !thoughts_local(peer.ip(), header_str(req, HOST).as_deref()) {
+    if !all && !thoughts_local(peer.ip(), header_str(req, HOST).as_deref()) {
         return thoughts_json(StatusCode::FORBIDDEN, &json!({ "local": false }));
     }
     if !conn.thought_hit(std::time::Instant::now()) {
@@ -553,12 +562,13 @@ pub async fn handle(
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
+    let all = opts.lan_all && by_address(conn.local, header_str(&req, HOST).as_deref());
     if let Some((sid, aid)) = thoughts_path(&pathname) {
-        return Ok(thoughts_route(&req, peer, conn, &lab, sid, aid).await);
+        return Ok(thoughts_route(&req, peer, conn, &lab, all, sid, aid).await);
     }
 
-    // What background jobs wrote last goes to this machine only, unless --lan-output says otherwise.
-    let output = opts.lan_output || on_this_machine(peer.ip(), conn.local, header_str(&req, HOST).as_deref());
+    // What background jobs wrote last goes to this machine only, unless --lan-output or --lan-all says otherwise.
+    let output = opts.lan_output || all || on_this_machine(peer.ip(), conn.local, header_str(&req, HOST).as_deref());
     if pathname == "/stream" {
         let Some((id, mut sse)) = lab.subscribe(output).await else {
             return Ok(simple(StatusCode::SERVICE_UNAVAILABLE, ""));

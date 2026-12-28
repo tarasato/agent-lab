@@ -222,6 +222,19 @@ export function agentCounts(session: Pick<Session, 'agents'> | null | undefined,
   return { working, idle, total: working + idle };
 }
 
+export type CrewState = 'working' | 'idle' | 'waiting' | 'done';
+/** The main agent and its sub-agents apart: what the main agent does now (null = none), and how many sub-agents work, rest or wait for approval. */
+export function crewStatus(session: Pick<Session, 'agents'> | null | undefined, nowMs: number): { main: CrewState | null; subs: { working: number; idle: number; waiting: number; total: number } } {
+  const subs = { working: 0, idle: 0, waiting: 0, total: 0 };
+  let main: CrewState | null = null;
+  for (const [id, a] of Object.entries<Agent>((session && session.agents) || {})) {
+    const state = a.status === 'done' || a.status === 'waiting' ? a.status : atWork(a, nowMs) ? 'working' : 'idle';
+    if (id === 'main') main = state;
+    else if (state !== 'done') { subs[state]++; subs.total++; }
+  }
+  return { main, subs };
+}
+
 /**
  * Rows for the phase board: one per labelled group (in start order), at most `max`.
  * idle agents count as working (they are still on the job, just between steps).
