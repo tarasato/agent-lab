@@ -65,7 +65,7 @@ test('new sounds stand beside what plays now, under names that every system can 
 
 test('sounds that are added become a folder on the server, and go with it', async (t) => {
   const { files, read, list } = await lab(t);
-  assert.deepEqual(await readPresets(), { edit: true, own: false, presets: [], unread: [] });
+  assert.deepEqual(await readPresets(), { here: true, settings: null, edit: true, own: false, presets: [], unread: [] });
   await savePreset(...withSounds(newPreset('เสียง 1', []), 'main', [sound('ding.wav'), sound('dong 50%.mp3')]), true);
   assert.deepEqual(files(), ['เสียง 1/ding.wav', 'เสียง 1/dong 50%.mp3', 'เสียง 1/preset.json']);
   assert.equal(read('เสียง 1/preset.json'), `{
@@ -164,7 +164,7 @@ test('another device changes sounds for itself alone', async (t) => {
   let presets = [studio, { id: 'Other', preset: { name: 'Other', sounds: {} } }];
   globalThis.fetch = async (url, { method = 'GET' } = {}) => {
     asked.push(method);
-    if (url === '/api/sounds') return Response.json({ edit: false, presets });
+    if (url === '/api/sounds') return Response.json({ edit: false, settings: null, presets });
     const file = files[url.split('/').at(-1)];
     return new Response(file ?? null, { status: file ? 200 : 404 });
   };

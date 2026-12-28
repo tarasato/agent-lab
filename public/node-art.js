@@ -713,12 +713,6 @@ function taps(g, pts, color, on) {
         line(g, pts, '#5a3a22', 4);
     }
 }
-/** The user, or another session, talks with this node: its line to the Datacenter blinks in the rhythm of the key. */
-export function drawCall(g, path, b, now) {
-    const talk = spoken(b, now);
-    if (talk && [talk.from, talk.to].some(p => p === USER || p === FAR))
-        taps(g, path.pts, gold, talk.on);
-}
 export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     g.textAlign = 'center';
     g.textBaseline = 'middle';

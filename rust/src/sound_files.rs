@@ -10,11 +10,16 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 pub const PRESET: &str = "preset.json";
+/// Which preset plays, what is on and how loud: beside the presets, for every device that has nothing of its own.
+pub const SETTINGS: &str = "settings.json";
+pub fn is_list(file: &str) -> bool {
+    file == PRESET || file == SETTINGS
+}
 static AUDIO: LazyLock<Regex> = LazyLock::new(|| js::js_regex(r"\.(?:wav|mp3|ogg)$", "i"));
 
 /// The most bytes that a file of this name may have.
 pub fn max_bytes(file: &str) -> usize {
-    if file == PRESET {
+    if is_list(file) {
         128 * 1024
     } else {
         10 * 1024 * 1024
@@ -65,6 +70,16 @@ pub fn sound_target(pathname: &str) -> Option<Target> {
     (safe_name(&id) && file.as_ref().is_none_or(known)).then_some(Target { id, file })
 }
 
+/// `readList(…)`: what a preset.json or the settings say, None when that cannot be read.
+pub fn read_list(f: &Path) -> Option<Value> {
+    if std::fs::metadata(f).ok()?.len() > max_bytes(PRESET) as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(f).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    js::parse_json(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()
+}
+
 /// `listPresets(dir)`: every folder with what its preset.json says (the page checks that), null when it
 /// cannot be read.
 pub fn list_presets(dir: &Path) -> Vec<Value> {
@@ -76,16 +91,7 @@ pub fn list_presets(dir: &Path) -> Vec<Value> {
         .filter(|id| safe_name(id))
         .collect();
     ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    let read = |id: &String| {
-        let f = dir.join(id).join(PRESET);
-        if std::fs::metadata(&f).ok()?.len() > max_bytes(PRESET) as u64 {
-            return None;
-        }
-        let bytes = std::fs::read(&f).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
-        js::parse_json(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()
-    };
-    ids.iter().map(|id| json!({ "id": id, "preset": read(id) })).collect()
+    ids.iter().map(|id| json!({ "id": id, "preset": read_list(&dir.join(id).join(PRESET)) })).collect()
 }
 
 /// `saveSound(dir, target, data)`: the folder comes with the first file, and a crash never leaves half a file.

@@ -4,7 +4,9 @@
 //! /stream, /api/state, SHARED lib files, then public/ static files.
 
 use super::lab::{Cmd, LabHandle};
-use crate::sound_files::{list_presets, max_bytes, remove_sound, save_sound, sound_target, PRESET};
+use crate::sound_files::{
+    is_list, list_presets, max_bytes, read_list, remove_sound, save_sound, sound_target, Target, SETTINGS,
+};
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use hyper::body::Incoming;
@@ -180,15 +182,17 @@ async fn sounds_route(
     let own = on_this_machine(peer.ip(), conn.local, host.as_deref())
         && (origin.is_empty() || Some(&origin) == host.map(|h| format!("http://{h}")).as_ref());
     let dir = dir.to_path_buf();
-    if pathname == "/api/sounds" {
-        if req.method() != Method::GET {
-            return just(StatusCode::METHOD_NOT_ALLOWED);
-        }
-        let presets = tokio::task::spawn_blocking(move || list_presets(&dir)).await.unwrap_or_default();
-        let body = crate::js::stringify(&serde_json::json!({ "edit": own, "presets": presets }));
+    let all = pathname == "/api/sounds";
+    if all && req.method() == Method::GET {
+        let read = move || (read_list(&dir.join(SETTINGS)), list_presets(&dir));
+        let (settings, presets) = tokio::task::spawn_blocking(read).await.unwrap_or_default();
+        let body = crate::js::stringify(&serde_json::json!({ "edit": own, "settings": settings, "presets": presets }));
         return send(StatusCode::OK, Bytes::from(body), JSON_TYPE);
     }
-    let at = sound_target(pathname);
+    if all && req.method() != Method::PUT {
+        return just(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let at = if all { Some(Target { id: String::new(), file: Some(SETTINGS.into()) }) } else { sound_target(pathname) };
     let file = at.as_ref().and_then(|t| t.file.clone());
     if req.method() == Method::GET {
         let (Some(at), Some(file)) = (at, file) else { return just(StatusCode::NOT_FOUND) };
@@ -231,7 +235,7 @@ async fn sounds_route(
     if size > max {
         return just(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    if file == PRESET && crate::js::parse_json(&String::from_utf8_lossy(&data)).is_err() {
+    if is_list(&file) && crate::js::parse_json(&String::from_utf8_lossy(&data)).is_err() {
         return just(StatusCode::BAD_REQUEST);
     }
     let save = tokio::task::spawn_blocking(move || save_sound(&dir, &at.id, &file, &data)).await;

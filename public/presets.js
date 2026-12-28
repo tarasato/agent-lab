@@ -124,13 +124,13 @@ export async function soundData(url) {
 }
 /**
  * Every preset, the folders whose preset.json cannot be read, and whether this browser may change them: those of the
- * server on the computer that runs it, on another device (`own`) only what this device hears.
+ * server on the computer that runs it (`here`), on another device (`own`) only what this device hears.
  */
 export async function readPresets(open = openKeep) {
     const answer = await fetch('/api/sounds');
     if (!answer.ok)
-        return { edit: false, own: false, presets: [], unread: [] };
-    const { edit, presets } = await answer.json();
+        throw Error(String(answer.status));
+    const { edit, settings, presets } = await answer.json();
     const found = new Map(presets.map(({ id, preset }) => [id, preset]));
     served = new Set(found.keys());
     keep = edit ? null : keep ?? await open();
@@ -148,8 +148,10 @@ export async function readPresets(open = openKeep) {
                 catch { /* the one of the server */ }
         }
     const read = [...found].map(([id, preset]) => parsePreset(id, preset, name => isAudio(name) ? name : undefined) ?? id);
-    return { edit: edit || !!keep, own: !!keep, presets: read.filter(p => typeof p !== 'string'), unread: read.filter(p => typeof p === 'string') };
+    return { here: edit, settings, edit: edit || !!keep, own: !!keep, presets: read.filter(p => typeof p !== 'string'), unread: read.filter(p => typeof p === 'string') };
 }
+/** What plays and how loud, for every device that has no settings of its own. Only the computer itself may say that. */
+export const saveSettings = (settings) => fetch('/api/sounds', { method: 'PUT', body: JSON.stringify(settings), keepalive: true });
 /** This device changes a preset of the server: from now on it has all of it, whatever becomes of the other one. */
 async function takeOver(preset, added) {
     if (!keep || !served.has(preset.id) || typeof await keep.get(soundUrl(preset.id, list)) === 'string')

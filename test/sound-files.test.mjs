@@ -38,12 +38,12 @@ test('a path names a preset or a file in it, and nothing else', () => {
 
 test('a preset is kept, served and deleted as a folder', async (t) => {
   const { sounds, ask, status } = await lab(t);
-  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds')).body), { edit: true, presets: [] });
+  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds')).body), { edit: true, settings: null, presets: [] });
   assert.equal(await status('PUT', '/sounds/My%20set/ding.wav', 'RIFF'), 204);
   assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds')).body).presets, [{ id: 'My set', preset: null }], 'not a preset before its preset.json');
   const preset = { name: 'ชุด 1', sounds: { main: ['ding.wav'] } };
   assert.equal(await status('PUT', '/sounds/My%20set/preset.json', JSON.stringify(preset)), 204);
-  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds')).body), { edit: true, presets: [{ id: 'My set', preset }] });
+  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds')).body), { edit: true, settings: null, presets: [{ id: 'My set', preset }] });
   assert.deepEqual(fs.readdirSync(path.join(sounds, 'My set')).sort(), ['ding.wav', 'preset.json']);
   for (const [file, type] of [['ding.wav', 'audio/wav'], ['A.MP3', 'audio/mpeg'], ['b.ogg', 'audio/ogg'], ['preset.json', 'application/json; charset=utf-8']]) {
     if (/^[Ab]/.test(file)) assert.equal(await status('PUT', `/sounds/My%20set/${file}`, 'data'), 204);
@@ -78,7 +78,7 @@ test('what cannot be kept is refused and changes nothing', async (t) => {
   assert.equal(await status('PUT', '/sounds/a/b.wav', Buffer.alloc(10 * 1024 * 1024 + 1)), 413);
   assert.equal(await status('PUT', '/sounds/a/big.wav', Buffer.alloc(10 * 1024 * 1024)), 204);
   await ask('DELETE', '/sounds/a/big.wav');
-  for (const [method, at] of [['POST', '/sounds/a/a.wav'], ['HEAD', '/sounds/a/a.wav'], ['PUT', '/sounds/a'], ['PUT', '/api/sounds'], ['DELETE', '/api/sounds']]) {
+  for (const [method, at] of [['POST', '/sounds/a/a.wav'], ['HEAD', '/sounds/a/a.wav'], ['PUT', '/sounds/a'], ['POST', '/api/sounds'], ['DELETE', '/api/sounds']]) {
     assert.equal(await status(method, at, method === 'HEAD' ? undefined : 'x'), 405, `${method} ${at}`);
   }
   assert.deepEqual(files(), before);
@@ -89,11 +89,13 @@ test('other devices and other pages hear the sounds, but never change them', asy
   const { sounds, port, ask, status } = await lab(t, { lan: true });
   await ask('PUT', '/sounds/a/a.wav', 'x');
   await ask('PUT', '/sounds/a/preset.json', '{}');
+  assert.deepEqual([await status('PUT', '/api/sounds', '{'), await status('PUT', '/api/sounds', '{"volume":40}')], [400, 204]);
   const phone = { Host: `192.168.1.5:${port}` };
-  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds', undefined, phone)).body), { edit: false, presets: [{ id: 'a', preset: {} }] });
+  assert.deepEqual(JSON.parse((await ask('GET', '/api/sounds', undefined, phone)).body), { edit: false, settings: { volume: 40 }, presets: [{ id: 'a', preset: {} }] });
   assert.equal(await status('GET', '/sounds/a/a.wav', undefined, phone), 200);
   for (const headers of [phone, { Origin: 'http://evil.example' }, { Origin: 'null' }, { Origin: `http://localhost:${port + 1}` }]) {
     assert.equal(await status('PUT', '/sounds/a/b.wav', 'x', headers), 403);
+    assert.equal(await status('PUT', '/api/sounds', '{}', headers), 403);
     assert.equal(await status('PUT', '/sounds/a/preset.json', '{"x":1}', headers), 403);
     assert.equal(await status('DELETE', '/sounds/a/a.wav', undefined, headers), 403);
     assert.equal(await status('DELETE', '/sounds/a', undefined, headers), 403);

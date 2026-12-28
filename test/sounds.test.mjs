@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
+import { changedFrom, drawsOf, pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
 import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
@@ -294,4 +294,35 @@ test('every take of an alert is heard about as often, none twice in a row', () =
     previous = take;
   }
   for (const take of takes) assert.ok(heard[take] > 900, `${take}: ${heard[take]}`);
+});
+
+test('another device follows the computer in all that it has not changed', (t) => {
+  t.after(() => { delete globalThis.localStorage; });
+  const kept = {};
+  globalThis.localStorage = { getItem: (k) => kept[k] ?? null };
+  const defaults = readSettings();
+  const computer = { ...defaults, preset: 'Studio', volume: 30, sub: false, levels: { ...defaults.levels, main: 150 }, muted: true };
+  assert.deepEqual(readSettings(computer), { ...computer, muted: false }, 'muting is up to each device');
+  assert.deepEqual(readSettings(null), defaults, 'the computer has said nothing yet');
+
+  // What it kept before it followed: only that it is muted.
+  kept['agentlab.sounds'] = JSON.stringify({ volume: 99, muted: true });
+  assert.deepEqual(readSettings(computer), computer);
+
+  const mine = readSettings(computer);
+  mine.levels.sub = 20; mine.on.morse = false; mine.muted = false;
+  assert.deepEqual(changedFrom(readSettings(computer, false), mine), { levels: { sub: 20 }, on: { morse: false }, muted: false });
+  kept['agentlab.sounds.own'] = JSON.stringify(changedFrom(readSettings(computer, false), mine));
+  const later = { ...computer, volume: 80, preset: '' };
+  assert.deepEqual(readSettings(later), { ...mine, volume: 80, preset: '' });
+});
+
+test('every device draws the same take for an event, once it has heard one', () => {
+  const takes = ['a', 'b', 'c', 'd'].map((f) => phrase(f + '.wav')), heard = [undefined, 'a.wav', 'd.wav'].map((last) => {
+    const all = [];
+    for (let i = 0; i < 60; i++) all.push(last = pickTake(takes, last, drawsOf(`s|main|${1000 + i * 77}`)));
+    return all;
+  });
+  for (const other of heard.slice(1)) assert.deepEqual(other.slice(5), heard[0].slice(5));
+  assert.equal(new Set(heard[0]).size, 4);
 });

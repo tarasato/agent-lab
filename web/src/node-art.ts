@@ -542,11 +542,6 @@ function taps(g: Ctx2D, pts: Point[], color: string, on: boolean) {
   if (on) { line(g, pts, color + '50', 18); line(g, pts, color, 8); line(g, pts, '#ffffff', 4.5); }
   else { line(g, pts, '#07101ce0', 10); line(g, pts, '#5a3a22', 4); }
 }
-/** The user, or another session, talks with this node: its line to the Datacenter blinks in the rhythm of the key. */
-export function drawCall(g: Ctx2D, path: LinePath, b: NodeBoard, now: number) {
-  const talk = spoken(b, now);
-  if (talk && [talk.from, talk.to].some(p => p === USER || p === FAR)) taps(g, path.pts, gold, talk.on);
-}
 
 export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.island, head: string, scale: number, dpr: number,
   hot: (kind: 'agent' | 'block', id: string) => boolean, now: number, asleep: boolean) {

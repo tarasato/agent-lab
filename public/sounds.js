@@ -1,9 +1,11 @@
 import { ambientParts, beds, createAmbience, hear } from './ambient.js';
 import { callParts, createCalls } from './calls.js';
 import { message as morseMessage } from './morse.js';
-import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, soundData, soundUrl, takesOf, withSounds } from './presets.js';
+import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings, soundData, soundUrl, takesOf, withSounds } from './presets.js';
 const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
+/** On another device: only what differs there from the computer that runs Agent Lab. */
+const ownKey = 'agentlab.sounds.own';
 /** The sounds of the map: two groups, each with a switch and a volume, and so has every sound in it. */
 const layers = ['ambient', 'calls'];
 const layerParts = { ambient: ambientParts, calls: callParts };
@@ -13,24 +15,48 @@ const LOUDEST = 200;
 /** Give each eligible phrase equal weight, regardless of how many takes it has. */
 export function pickTake(phrases, previous, random = Math.random) {
     const choose = (items) => items[Math.floor(random() * items.length)];
+    // Draw from all of them, and again after a repeat: with the same numbers every device comes to the same take,
+    // also one that has heard something else before.
+    for (let i = 0; i < 8; i++) {
+        const take = choose(choose(phrases).files);
+        if (take !== previous)
+            return take;
+    }
     const eligible = phrases.filter(p => p.files.some(f => f !== previous));
     if (!eligible.length)
         return phrases[0].files[0];
     return choose(choose(eligible).files.filter(f => f !== previous));
 }
-export function readSettings() {
+/** The same row of random numbers on every device that sees this event. */
+export function drawsOf(event) {
+    let seed = 2166136261;
+    for (let i = 0; i < event.length; i++)
+        seed = Math.imul(seed ^ event.charCodeAt(i), 16777619);
+    return () => {
+        seed = seed + 0x6d2b79f5 | 0;
+        let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+}
+const stored = (key) => { try {
+    const is = JSON.parse(localStorage.getItem(key));
+    return is && typeof is === 'object' ? is : null;
+}
+catch {
+    return null;
+} };
+/**
+ * The settings of this browser. `computer` = those of the computer that runs Agent Lab, for everything that is not
+ * changed here (on that computer: `own` false, nothing is). Muting is up to each device.
+ */
+export function readSettings(computer, own = true) {
     // No preset chosen = the first one.
     const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65,
         preset: '', ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
         on: Object.fromEntries(parts.map(p => [p, true])),
         levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) };
-    try {
-        const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
-        // Until the tool calls had a switch of their own, they were a part of the ambient sound.
-        if (!('calls' in saved)) {
-            saved.calls = saved.ambient && saved.notes !== false;
-            saved.callsVolume = saved.ambientVolume;
-        }
+    const take = (saved) => {
         for (const k of ['muted', ...layers, ...kinds])
             if (typeof saved[k] === 'boolean')
                 prefs[k] = saved[k];
@@ -45,9 +71,34 @@ export function readSettings() {
         for (const k of [...kinds, ...parts])
             if (Number.isFinite(saved.levels?.[k]))
                 prefs.levels[k] = Math.max(0, Math.min(LOUDEST, saved.levels[k]));
+    };
+    const saved = stored(storageKey);
+    if (computer !== undefined) {
+        if (computer && typeof computer === 'object')
+            take(computer);
+        prefs.muted = saved?.muted === true;
+        if (own)
+            take(stored(ownKey) ?? {});
     }
-    catch { /* storage may be unavailable or corrupt */ }
+    else if (saved) {
+        // Until the tool calls had a switch of their own, they were a part of the ambient sound.
+        if (!('calls' in saved)) {
+            saved.calls = saved.ambient && saved.notes !== false;
+            saved.callsVolume = saved.ambientVolume;
+        }
+        take(saved);
+    }
     return prefs;
+}
+/** What a device has changed: only that is kept there. */
+export function changedFrom(computer, prefs) {
+    const other = (a, b) => Object.fromEntries(Object.entries(b).flatMap(([k, v]) => {
+        if (typeof v !== 'object')
+            return v === a[k] ? [] : [[k, v]];
+        const inner = other(a[k], v);
+        return Object.keys(inner).length ? [[k, inner]] : [];
+    }));
+    return { ...other(computer, prefs), muted: prefs.muted };
 }
 /** Inspect the previous state, before the reducer makes the agent idle or done.
  * The server clock at the most recent snapshot also excludes late transcript replay. */
@@ -135,23 +186,25 @@ export function soundEvents() {
 }
 /** Collect simultaneous alerts for a short interval and play only the highest priority. */
 export function soundQueue(play) {
-    let next = null;
+    let next = null, of = '';
     let timer;
     let readyAt = 0;
     let playing = 0;
     return {
-        push(kind) {
+        push(kind, event = '') {
             // A quiet period after each alert, which a more important one may break.
             if (performance.now() < readyAt && priority[kind] <= playing)
                 return;
-            if (!next || priority[kind] > priority[next])
+            if (!next || priority[kind] > priority[next]) {
                 next = kind;
+                of = event;
+            }
             timer ??= setTimeout(() => {
                 timer = undefined;
                 readyAt = performance.now() + 1500;
                 if (next) {
                     playing = priority[next];
-                    play(next);
+                    play(next, of);
                 }
                 next = null;
             }, 160);
@@ -164,6 +217,8 @@ export function mountSounds(bar, labels) {
     const events = soundEvents();
     let presets = [], unread = [];
     let mayEdit = false, own = false;
+    /** Is this the computer that runs Agent Lab? Unknown until it has answered. */
+    let here, computer, seen = '', sending;
     const last = {};
     const chosen = () => presets.find(p => p.id === prefs.preset) ?? presets[0];
     const available = (kind) => takesOf(chosen(), kind).length > 0;
@@ -250,6 +305,10 @@ export function mountSounds(bar, labels) {
         button.title = muted ? labels.off : labels.title;
         button.setAttribute('aria-label', button.title);
         status.textContent = message || (context?.state === 'running' ? '' : labels.blocked);
+        for (const toggle of toggles)
+            toggle.checked = prefs[toggle.dataset.pref];
+        for (const toggle of switches)
+            toggle.checked = prefs.on[toggle.dataset.part];
         for (const range of volumes) {
             const v = prefs[range.dataset.volume];
             range.value = String(v);
@@ -410,13 +469,28 @@ export function mountSounds(bar, labels) {
             list.replaceChildren(...rows);
         }
     }
-    /** What the server has now. */
-    async function reload() {
+    /** What the server has now. `quietly`: do nothing while that is what the menu shows already. */
+    async function reload(quietly = false) {
+        let now;
         try {
-            ({ edit: mayEdit, own, presets, unread } = await readPresets());
+            now = await readPresets();
         }
         catch {
             return;
+        }
+        const text = JSON.stringify(now);
+        if (quietly && (text === seen || editing || !panel.hidden))
+            return;
+        seen = text;
+        ({ here, edit: mayEdit, own, presets, unread } = now);
+        // Not over a change that is still on its way there.
+        if (!sending) {
+            computer = now.settings;
+            if (!here || computer)
+                Object.assign(prefs, readSettings(computer ?? null, !here));
+            // The computer had settings before it shared them.
+            else if (stored(storageKey))
+                save();
         }
         clips.clear();
         select.replaceChildren(...presets.map(p => new Option(p.name, p.id)), ...unread.map(id => Object.assign(new Option(`${id}: ${labels.unread}`), { disabled: true })));
@@ -424,6 +498,9 @@ export function mountSounds(bar, labels) {
         renderPreset();
     }
     void reload();
+    // Another device, or another window of this computer, follows what is changed there.
+    setInterval(() => { if (!document.hidden)
+        void reload(true); }, 10_000);
     let editing = false;
     let message = '';
     /** One change at a time. After it the menu shows what the server has. */
@@ -439,8 +516,8 @@ export function mountSounds(bar, labels) {
         catch (error) {
             message = error instanceof Refused ? `${labels[error.why]} ${error.message}` : labels.failedToSave;
         }
-        await reload();
         save();
+        await reload();
         editing = false;
     }
     /** Nothing is kept that is too large or cannot be played. */
@@ -571,7 +648,7 @@ export function mountSounds(bar, labels) {
         clips.set(url, pending);
         return pending;
     }
-    async function play(kind, preview = false, only) {
+    async function play(kind, preview = false, only, random) {
         const ctx = context, preset = chosen(), phrases = takesOf(preset, kind);
         if (!preset || !phrases.length || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind])))
             return;
@@ -579,7 +656,7 @@ export function mountSounds(bar, labels) {
             message = '';
         stop();
         const request = generation;
-        const take = last[kind] = only ?? pickTake(phrases, last[kind]);
+        const take = last[kind] = only ?? pickTake(phrases, last[kind], random);
         try {
             if (preview && ctx.state !== 'running')
                 await ctx.resume();
@@ -603,12 +680,20 @@ export function mountSounds(bar, labels) {
                 status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
         }
     }
-    const queue = soundQueue(kind => void play(kind));
+    const queue = soundQueue((kind, event) => void play(kind, false, undefined, drawsOf(event)));
     function save() {
+        const own = here === false;
         try {
-            localStorage.setItem(storageKey, JSON.stringify(prefs));
+            localStorage.setItem(own ? ownKey : storageKey, JSON.stringify(own ? changedFrom(readSettings(computer ?? null, false), prefs) : prefs));
         }
         catch { /* keep in memory */ }
+        if (here) {
+            const { muted, ...shared } = prefs;
+            clearTimeout(sending);
+            // A slider that moves saves many times.
+            const mine = sending = setTimeout(() => void saveSettings(shared).catch(() => { }).then(() => { if (sending === mine)
+                sending = undefined; }), 250);
+        }
         render();
     }
     select.onchange = () => {
@@ -621,7 +706,6 @@ export function mountSounds(bar, labels) {
     };
     for (const toggle of toggles) {
         const k = toggle.dataset.pref;
-        toggle.checked = prefs[k];
         toggle.onchange = () => {
             prefs[k] = toggle.checked;
             queue.clear();
@@ -635,7 +719,6 @@ export function mountSounds(bar, labels) {
         range.oninput = () => { prefs.levels[range.dataset.level] = range.valueAsNumber; save(); };
     for (const toggle of switches) {
         const p = toggle.dataset.part;
-        toggle.checked = prefs.on[p];
         toggle.onchange = () => { prefs.on[p] = toggle.checked; save(); };
     }
     for (const b of panel.querySelectorAll('[data-try]'))
@@ -694,7 +777,7 @@ export function mountSounds(bar, labels) {
             if (context?.state !== 'running' || prefs.muted || !prefs.volume)
                 return;
             if (kind && available(kind) && prefs[kind] && prefs.levels[kind])
-                queue.push(kind);
+                queue.push(kind, `${ev.sid}|${ev.aid}|${ev.ts}`);
         },
     };
 }

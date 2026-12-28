@@ -63,10 +63,10 @@ async fn kept_served_and_deleted_by_this_machine_only() {
     };
     let put = |path: &'static str, body: &str| ask("PUT", path, own.clone(), None, body.as_bytes().to_vec());
 
-    assert_eq!(get(a, "/api/sounds").await.json(), json!({ "edit": true, "presets": [] }));
+    assert_eq!(get(a, "/api/sounds").await.json(), json!({ "edit": true, "settings": null, "presets": [] }));
     assert_eq!(put("/sounds/My%20set/ding.wav", "RIFF").await.status, 204);
     assert_eq!(put("/sounds/My%20set/preset.json", r#"{"name":"One"}"#).await.status, 204);
-    let list = json!({ "edit": true, "presets": [{ "id": "My set", "preset": { "name": "One" } }] });
+    let list = json!({ "edit": true, "settings": null, "presets": [{ "id": "My set", "preset": { "name": "One" } }] });
     assert_eq!(get(a, "/api/sounds").await.json(), list);
     let r = get(a, "/sounds/My%20set/ding.wav").await;
     assert_eq!((r.status, r.header("content-type"), r.text().as_str()), (200, Some("audio/wav"), "RIFF"));
@@ -76,12 +76,19 @@ async fn kept_served_and_deleted_by_this_machine_only() {
     let r = ask("GET", "/api/sounds", phone.clone(), None, vec![]).await;
     assert_eq!(r.status, 403, "without --lan the page is for this machine");
     for (host, origin) in [(phone, None), (own.clone(), Some("http://evil.example")), (own.clone(), Some("null"))] {
-        for (method, path) in [("PUT", "/sounds/My%20set/b.wav"), ("DELETE", "/sounds/My%20set")] {
+        for (method, path) in
+            [("PUT", "/sounds/My%20set/b.wav"), ("PUT", "/api/sounds"), ("DELETE", "/sounds/My%20set")]
+        {
             let r = ask(method, path, host.clone(), origin.map(str::to_string), b"x".to_vec()).await;
             assert_eq!(r.status, 403, "{method} {host} {origin:?}");
         }
     }
     assert_eq!(names(&dir.join("My set")), ["ding.wav", "preset.json"]);
+
+    assert_eq!((put("/api/sounds", "{").await.status, put("/api/sounds", r#"{"volume":40}"#).await.status), (400, 204));
+    assert_eq!(get(a, "/api/sounds").await.json()["settings"], json!({ "volume": 40 }));
+    assert_eq!(ask("DELETE", "/api/sounds", own.clone(), None, vec![]).await.status, 405);
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
 
     let same = Some(format!("http://{own}"));
     let big = vec![0; 10 * 1024 * 1024 + 1];

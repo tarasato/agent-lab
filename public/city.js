@@ -2214,8 +2214,6 @@ export function createWorld(env) {
             const messages = K.sleeping ? [] : lineMessages(l.sid, signalTime);
             const working = boardCountries()[l.header]?.working ?? 0;
             NA.fibre(c, l.path, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
-            if (K.node && !K.sleeping && !reduced.matches)
-                NA.drawCall(c, l.path, K.node, now());
         }
         c.restore();
         // the plug, or the crystal of a ley-line, covers the end of the line

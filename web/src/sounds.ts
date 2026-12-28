@@ -4,11 +4,13 @@ import { ambientParts, beds, createAmbience, hear, type Mix, type Place, type Vi
 import { callParts, createCalls, type Calls } from './calls.js';
 import { message as morseMessage, type Stroke } from './morse.js';
 import type { Layer } from './layer.js';
-import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset,
+import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings,
   soundData, soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
 
 const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
+/** On another device: only what differs there from the computer that runs Agent Lab. */
+const ownKey = 'agentlab.sounds.own';
 /** The sounds of the map: two groups, each with a switch and a volume, and so has every sound in it. */
 const layers = ['ambient', 'calls'] as const;
 const layerParts = { ambient: ambientParts, calls: callParts };
@@ -21,28 +23,66 @@ type Volume = 'volume' | `${typeof layers[number]}Volume`;
 /** Give each eligible phrase equal weight, regardless of how many takes it has. */
 export function pickTake(phrases: Phrase[], previous?: string, random = Math.random): string {
   const choose = <T>(items: T[]) => items[Math.floor(random() * items.length)];
+  // Draw from all of them, and again after a repeat: with the same numbers every device comes to the same take,
+  // also one that has heard something else before.
+  for (let i = 0; i < 8; i++) { const take = choose(choose(phrases).files); if (take !== previous) return take; }
   const eligible = phrases.filter(p => p.files.some(f => f !== previous));
   if (!eligible.length) return phrases[0].files[0];
   return choose(choose(eligible).files.filter(f => f !== previous));
 }
 
-export function readSettings() {
+/** The same row of random numbers on every device that sees this event. */
+export function drawsOf(event: string) {
+  let seed = 2166136261;
+  for (let i = 0; i < event.length; i++) seed = Math.imul(seed ^ event.charCodeAt(i), 16777619);
+  return () => {
+    seed = seed + 0x6d2b79f5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+type Saved = Record<string, any>;
+const stored = (key: string): Saved | null => { try { const is = JSON.parse(localStorage.getItem(key)!); return is && typeof is === 'object' ? is : null; } catch { return null; } };
+export type Settings = ReturnType<typeof readSettings>;
+/**
+ * The settings of this browser. `computer` = those of the computer that runs Agent Lab, for everything that is not
+ * changed here (on that computer: `own` false, nothing is). Muting is up to each device.
+ */
+export function readSettings(computer?: unknown, own = true) {
   // No preset chosen = the first one.
   const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65,
     preset: '', ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
     on: Object.fromEntries(parts.map(p => [p, true])) as Record<Part, boolean>,
     levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) as Record<Kind | Part, number> };
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
-    // Until the tool calls had a switch of their own, they were a part of the ambient sound.
-    if (!('calls' in saved)) { saved.calls = saved.ambient && saved.notes !== false; saved.callsVolume = saved.ambientVolume; }
+  const take = (saved: Saved) => {
     for (const k of ['muted', ...layers, ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
     if (typeof saved.preset === 'string') prefs.preset = saved.preset;
     for (const k of ['volume', 'ambientVolume', 'callsVolume'] satisfies Volume[]) if (Number.isFinite(saved[k])) prefs[k] = Math.max(0, Math.min(100, saved[k]));
     for (const p of parts) if (typeof saved.on?.[p] === 'boolean') prefs.on[p] = saved.on[p];
     for (const k of [...kinds, ...parts]) if (Number.isFinite(saved.levels?.[k])) prefs.levels[k] = Math.max(0, Math.min(LOUDEST, saved.levels[k]));
-  } catch { /* storage may be unavailable or corrupt */ }
+  };
+  const saved = stored(storageKey);
+  if (computer !== undefined) {
+    if (computer && typeof computer === 'object') take(computer);
+    prefs.muted = saved?.muted === true;
+    if (own) take(stored(ownKey) ?? {});
+  } else if (saved) {
+    // Until the tool calls had a switch of their own, they were a part of the ambient sound.
+    if (!('calls' in saved)) { saved.calls = saved.ambient && saved.notes !== false; saved.callsVolume = saved.ambientVolume; }
+    take(saved);
+  }
   return prefs;
+}
+/** What a device has changed: only that is kept there. */
+export function changedFrom(computer: Settings, prefs: Settings) {
+  const other = (a: Saved, b: Saved): Saved => Object.fromEntries(Object.entries(b).flatMap(([k, v]) => {
+    if (typeof v !== 'object') return v === a[k] ? [] : [[k, v]];
+    const inner = other(a[k], v);
+    return Object.keys(inner).length ? [[k, inner]] : [];
+  }));
+  return { ...other(computer, prefs), muted: prefs.muted };
 }
 
 /** Inspect the previous state, before the reducer makes the agent idle or done.
@@ -120,20 +160,20 @@ export function soundEvents() {
 }
 
 /** Collect simultaneous alerts for a short interval and play only the highest priority. */
-export function soundQueue(play: (kind: Kind) => void) {
-  let next: Kind | null = null;
+export function soundQueue(play: (kind: Kind, event: string) => void) {
+  let next: Kind | null = null, of = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let readyAt = 0;
   let playing = 0;
   return {
-    push(kind: Kind) {
+    push(kind: Kind, event = '') {
       // A quiet period after each alert, which a more important one may break.
       if (performance.now() < readyAt && priority[kind] <= playing) return;
-      if (!next || priority[kind] > priority[next]) next = kind;
+      if (!next || priority[kind] > priority[next]) { next = kind; of = event; }
       timer ??= setTimeout(() => {
         timer = undefined;
         readyAt = performance.now() + 1500;
-        if (next) { playing = priority[next]; play(next); }
+        if (next) { playing = priority[next]; play(next, of); }
         next = null;
       }, 160);
     },
@@ -146,6 +186,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const events = soundEvents();
   let presets: Preset[] = [], unread: string[] = [];
   let mayEdit = false, own = false;
+  /** Is this the computer that runs Agent Lab? Unknown until it has answered. */
+  let here: boolean | undefined, computer: unknown, seen = '', sending: ReturnType<typeof setTimeout> | undefined;
   const last: Partial<Record<Kind, string>> = {};
   const chosen = (): Preset | undefined => presets.find(p => p.id === prefs.preset) ?? presets[0];
   const available = (kind: Kind) => takesOf(chosen(), kind).length > 0;
@@ -229,6 +271,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     button.title = muted ? labels.off : labels.title;
     button.setAttribute('aria-label', button.title);
     status.textContent = message || (context?.state === 'running' ? '' : labels.blocked);
+    for (const toggle of toggles) toggle.checked = prefs[toggle.dataset.pref as Kind | 'muted' | typeof layers[number]];
+    for (const toggle of switches) toggle.checked = prefs.on[toggle.dataset.part as Part];
     for (const range of volumes) {
       const v = prefs[range.dataset.volume as Volume];
       range.value = String(v);
@@ -354,9 +398,21 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     }
   }
 
-  /** What the server has now. */
-  async function reload() {
-    try { ({ edit: mayEdit, own, presets, unread } = await readPresets()); } catch { return; }
+  /** What the server has now. `quietly`: do nothing while that is what the menu shows already. */
+  async function reload(quietly = false) {
+    let now;
+    try { now = await readPresets(); } catch { return; }
+    const text = JSON.stringify(now);
+    if (quietly && (text === seen || editing || !panel.hidden)) return;
+    seen = text;
+    ({ here, edit: mayEdit, own, presets, unread } = now);
+    // Not over a change that is still on its way there.
+    if (!sending) {
+      computer = now.settings;
+      if (!here || computer) Object.assign(prefs, readSettings(computer ?? null, !here));
+      // The computer had settings before it shared them.
+      else if (stored(storageKey)) save();
+    }
     clips.clear();
     select.replaceChildren(...presets.map(p => new Option(p.name, p.id)),
       ...unread.map(id => Object.assign(new Option(`${id}: ${labels.unread}`), { disabled: true })));
@@ -364,6 +420,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     renderPreset();
   }
   void reload();
+  // Another device, or another window of this computer, follows what is changed there.
+  setInterval(() => { if (!document.hidden) void reload(true); }, 10_000);
 
   let editing = false;
   let message = '';
@@ -376,8 +434,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     try { message = await change() ?? ''; } catch (error) {
       message = error instanceof Refused ? `${labels[error.why]} ${error.message}` : labels.failedToSave;
     }
-    await reload();
     save();
+    await reload();
     editing = false;
   }
 
@@ -487,13 +545,13 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     clips.set(url, pending);
     return pending;
   }
-  async function play(kind: Kind, preview = false, only?: string) {
+  async function play(kind: Kind, preview = false, only?: string, random?: () => number) {
     const ctx = context, preset = chosen(), phrases = takesOf(preset, kind);
     if (!preset || !phrases.length || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind]))) return;
     if (preview) message = '';
     stop();
     const request = generation;
-    const take = last[kind] = only ?? pickTake(phrases, last[kind]);
+    const take = last[kind] = only ?? pickTake(phrases, last[kind], random);
     try {
       if (preview && ctx.state !== 'running') await ctx.resume();
       const buffer = await clip(ctx, soundUrl(preset.id, take));
@@ -511,9 +569,16 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       if (request === generation) status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
     }
   }
-  const queue = soundQueue(kind => void play(kind));
+  const queue = soundQueue((kind, event) => void play(kind, false, undefined, drawsOf(event)));
   function save() {
-    try { localStorage.setItem(storageKey, JSON.stringify(prefs)); } catch { /* keep in memory */ }
+    const own = here === false;
+    try { localStorage.setItem(own ? ownKey : storageKey, JSON.stringify(own ? changedFrom(readSettings(computer ?? null, false), prefs) : prefs)); } catch { /* keep in memory */ }
+    if (here) {
+      const { muted, ...shared } = prefs;
+      clearTimeout(sending);
+      // A slider that moves saves many times.
+      const mine = sending = setTimeout(() => void saveSettings(shared).catch(() => {}).then(() => { if (sending === mine) sending = undefined; }), 250);
+    }
     render();
   }
   select.onchange = () => {
@@ -526,7 +591,6 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   };
   for (const toggle of toggles) {
     const k = toggle.dataset.pref as Kind | 'muted' | typeof layers[number];
-    toggle.checked = prefs[k];
     toggle.onchange = () => {
       prefs[k] = toggle.checked;
       queue.clear();
@@ -538,7 +602,6 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   for (const range of levels) range.oninput = () => { prefs.levels[range.dataset.level as Kind | Part] = range.valueAsNumber; save(); };
   for (const toggle of switches) {
     const p = toggle.dataset.part as Part;
-    toggle.checked = prefs.on[p];
     toggle.onchange = () => { prefs.on[p] = toggle.checked; save(); };
   }
   for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-try]')) b.onclick = () => void tryPart(b.dataset.try as Part);
@@ -584,7 +647,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
       if (context?.state !== 'running' || prefs.muted || !prefs.volume) return;
-      if (kind && available(kind) && prefs[kind] && prefs.levels[kind]) queue.push(kind);
+      if (kind && available(kind) && prefs[kind] && prefs.levels[kind]) queue.push(kind, `${ev.sid}|${ev.aid}|${ev.ts}`);
     },
   };
 }

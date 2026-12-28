@@ -17,7 +17,7 @@ import { RateCache } from './lib/tokrate.mjs';
 import { JobReader } from './lib/bgtasks.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
-import { PRESET, listPresets, maxBytes, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
+import { SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -304,8 +304,10 @@ export function createLabServer(opts) {
       res.end(body);
     };
     const { origin, host } = req.headers, own = onThisMachine(req) && (!origin || origin === `http://${host}`);
-    if (pathname === '/api/sounds') return req.method === 'GET' ? send(200, JSON.stringify({ edit: own, presets: listPresets(soundsDir) })) : send(405);
-    const at = soundTarget(pathname);
+    const all = pathname === '/api/sounds';
+    if (all && req.method === 'GET') return send(200, JSON.stringify({ edit: own, settings: readList(soundsDir, SETTINGS), presets: listPresets(soundsDir) }));
+    if (all && req.method !== 'PUT') return send(405);
+    const at = all ? SETTINGS : soundTarget(pathname);
     if (req.method === 'GET') {
       if (!at || !at.file) return send(404);
       return fs.readFile(path.join(soundsDir, at.id, at.file), (err, buf) => (err ? send(404) : send(200, buf, MIME[path.extname(at.file).toLowerCase()])));
@@ -322,7 +324,7 @@ export function createLabServer(opts) {
       }
       if (size > maxBytes(at.file)) return send(413);
       const data = Buffer.concat(chunks);
-      if (at.file === PRESET) try { JSON.parse(data.toString()); } catch { return send(400); }
+      if (isList(at.file)) try { JSON.parse(data.toString()); } catch { return send(400); }
       try { saveSound(soundsDir, at, data); return send(204); } catch { return send(500); }
     });
   }
