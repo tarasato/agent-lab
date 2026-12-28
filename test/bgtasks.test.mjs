@@ -253,7 +253,7 @@ test('what a job wrote last goes to a browser on this machine, to other devices 
     assert.ok(seen.every((x) => !!x === !!seen[0]), seen.join());
     return !!seen[0];
   };
-  const lan = make({ lan: true }), here = '192.168.1.2', phone = '192.168.1.20';
+  const lan = make({ lan: true }), here = '192.168.7.2', phone = '192.168.7.20';
   assert.ok(ask(lan, '127.0.0.1', '127.0.0.1', 'localhost:6767') && ask(lan, '::1', '::1', '[::1]:6767') && ask(make({}), '127.0.0.1', '127.0.0.1', '127.0.0.1'));
   assert.ok(ask(lan, here, here, here + ':6767'), 'the machine itself, by its LAN address');
   assert.equal(ask(lan, phone, here, here + ':6767'), false, 'a phone');
