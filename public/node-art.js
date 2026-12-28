@@ -3,7 +3,8 @@ import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
 import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FLASHES, TRAVEL } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
+import { keyed } from './morse.js';
 const palettes = [
     ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
     ['#181d28', '#55452c', '#c4994e'], ['#351e51', '#593978', '#b881d9'],
@@ -669,15 +670,53 @@ export function drawNode(ctx, b, now, effective, still, asleep) {
 }
 /** A new call, another station, a failure, a question or the end of the work: the trace of that chip blinks. */
 function drawSent(g, b, now, effective) {
-    const signals = [];
+    const signals = [], talk = spoken(b, now), chat = blocks.find(k => k.id === 'talk');
     for (const c of b.chips.values()) {
-        if (c.end || now - c.beat >= BURST || (c.slot >= 0 && now - c.born < TRAVEL))
+        if (c.end || talk && c.agent.status !== 'waiting' && [talk.from, talk.to].includes(c.agent.id) || now - c.beat >= BURST || (c.slot >= 0 && now - c.born < TRAVEL))
             continue;
         const { block, color } = power(c, now, effective);
         if (block)
             signals.push({ pts: toStation(c.box, block), color, at: c.beat, w: 5 });
     }
     blink(g, signals, now);
+    if (!talk)
+        return;
+    // who talks and who listens: both lines blink in the rhythm of the Morse key
+    const ends = [talk.from, talk.to].flatMap(id => { const c = b.chips.get(id); return c && !c.end ? [toStation(c.box, chat)] : []; });
+    for (const pts of ends)
+        taps(g, pts, accents[blocks.indexOf(chat)], talk.on);
+    if (talk.on && ends.length) {
+        const { x, y, w, h } = chat;
+        g.strokeStyle = white;
+        g.lineWidth = 4;
+        g.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    }
+}
+/** What is said at this moment, and whether the key is down. */
+function spoken(b, now) {
+    for (const { from, to, at, strokes } of b.talk) {
+        const on = keyed(strokes, now - at);
+        if (on !== null)
+            return { from, to, on };
+    }
+    return null;
+}
+function taps(g, pts, color, on) {
+    if (on) {
+        line(g, pts, color + '50', 18);
+        line(g, pts, color, 8);
+        line(g, pts, '#ffffff', 4.5);
+    }
+    else {
+        line(g, pts, '#07101ce0', 10);
+        line(g, pts, '#5a3a22', 4);
+    }
+}
+/** The user, or another session, talks with this node: its line to the Datacenter blinks in the rhythm of the key. */
+export function drawCall(g, path, b, now) {
+    const talk = spoken(b, now);
+    if (talk && [talk.from, talk.to].some(p => p === USER || p === FAR))
+        taps(g, path.pts, gold, talk.on);
 }
 export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     g.textAlign = 'center';

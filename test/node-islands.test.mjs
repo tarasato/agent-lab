@@ -14,6 +14,7 @@ register('data:text/javascript,' + encodeURIComponent(`export function resolve(s
 const N = await import('../public/node.js');
 const art = await import('../public/node-art.js');
 const { LEDS, colors } = await import('../public/runs.js');
+const { DOT, callSign, key, keyed, message, tape } = await import('../public/morse.js');
 const ts = 1_700_000_000_000;
 const event = (state, aid, type, extra = {}) => applyEvent(state, { sid: 's', ts, aid, type, ...extra });
 /** Bold letters, about as wide as they are in the browser. */
@@ -639,4 +640,62 @@ test('world and swarm demos put 3 and 50 working sub-agents on nodes alongside a
       Object.values(state.sessions[c.sid].agents).filter(a => a.kind !== 'head' && a.status === 'working').length);
     assert.ok(sizes.includes(3) && sizes.includes(50));
   }
+});
+
+/** Strokes as dots and dashes, a space between letters, / between words, < where the other side answers. */
+const read = strokes => strokes.map((s, i) => {
+  const gap = i ? Math.round((s.on - strokes[i - 1].off) / DOT) : 0;
+  return (s.back && !strokes[i - 1]?.back ? ' < ' : gap === 7 ? ' / ' : gap === 3 ? ' ' : '') + (s.off - s.on === DOT ? '.' : '-');
+}).join('');
+
+test('Morse: the code of the operators, and nothing of what was said', () => {
+  assert.equal(read(key('SOS')), '... --- ...');
+  assert.equal(read(message('HQ', 'K')), '.... --.- / -.- < .-.');
+  assert.deepEqual(['Ann', 'éva 2', 'QA-7 of the harbour', 'สมชาย', ''].map(n => callSign(n)), ['ANN', 'EVA', 'QA7', 'AG', 'AG']);
+  const [first] = key('A');
+  assert.deepEqual([-1, 0, DOT - 1, DOT, 2 * DOT, 6 * DOT].map(age => keyed(key('A'), age)), [null, true, true, false, true, null]);
+  assert.equal(first.on, 0);
+  const say = message('ANN', 'K'), rate = 8000, wave = tape(say, rate, () => 0.5), loud = (from, to) => Math.max(...wave.subarray(from * rate / 1000 | 0, to * rate / 1000 | 0).map(Math.abs));
+  for (const { on, off } of say) assert.ok(loud(on + 20, off - 10) > 0.3);
+  assert.ok(wave.every(v => Math.abs(v) <= 1.5));
+});
+
+test('Morse: agents with each other, the user with the main agent, and nobody else', () => {
+  const state = createState(), b = N.newBoard(), said = (at, ...links) => { N.populate(b, state.sessions.s, at, undefined, links); return b.said.map(m => [m.from, m.to, read(m.strokes).split(' / ')[1].split(' < ')[0]]); };
+  event(state, 'main', 'prompt');
+  event(state, 'a1', 'agent_start', { label: 'Ann' }); event(state, 'a2', 'agent_start', { label: 'Bob' });
+  const { s } = state.sessions, K = '-.-';
+  s.talk = { from: 'a1', to: 'a2', kind: 'chat', at: ts };
+  assert.deepEqual(said(ts), [], 'a page that just opened has missed it');
+  s.talk = { from: 'a1', to: 'a2', kind: 'chat', at: ts + 100 };
+  assert.deepEqual(said(ts + 100), [['a1', 'a2', K]]);
+  assert.deepEqual(said(ts + 200), [], 'once');
+  s.talk = { from: 'a1', to: 'a2', kind: 'chat', at: ts + 300 };
+  assert.deepEqual(said(ts + 300), [], 'the same two in one breath are one message');
+  s.talk = { from: 'a2', to: 'main', kind: 'report', at: ts + 400 };
+  assert.deepEqual(said(ts + 400).map(m => m.slice(0, 2)), [['a2', 'main']]);
+  assert.ok(b.talk[1].at >= b.talk[0].end, 'one after the other');
+  s.mail = { at: ts + 60_000, source: 'terminal' };
+  assert.deepEqual(said(ts + 60_000), [[N.USER, 'main', K]]);
+  Object.assign(s.agents.main, { status: 'working', tool: 'mcp__chat__reply', toolAt: ts + 70_000 });
+  assert.deepEqual(said(ts + 70_000), [['main', N.USER, K]]);
+  s.agents.main.status = 'waiting';
+  assert.deepEqual(said(ts + 80_000), [['main', N.USER, '..--..']]);
+  s.agents.main.status = 'working'; said(ts + 81_000); s.agents.main.status = 'idle';
+  assert.deepEqual(said(ts + 90_000), [['main', N.USER, '... -.-']]);
+  const link = (from, to, at) => ({ k: 'k' + at, from: { sid: from, aid: 'main' }, to: { sid: to, aid: 'main' }, kind: 'xsession', at });
+  assert.deepEqual(said(ts + 100_000, link('s', 'other', ts + 100_000)), [['main', N.FAR, K]]);
+  assert.deepEqual(said(ts + 110_000, link('other', 's', ts + 110_000), link('x', 'y', ts + 110_000)), [[N.FAR, 'main', K]]);
+});
+
+test('Morse: both lines are lit while the key is down, and dark in between; reduced motion shows neither', () => {
+  const state = createState(), b = N.newBoard();
+  event(state, 'main', 'prompt'); event(state, 'a1', 'agent_start', { label: 'Ann' });
+  const { s } = state.sessions; N.populate(b, s, ts);
+  s.talk = { from: 'main', to: 'a1', kind: 'chat', at: ts + 2000 }; N.populate(b, s, ts + 2000);
+  const chat = N.blocks.find(k => k.id === 'talk'), lines = { main: N.toStation(N.main, chat), ann: N.toStation(b.chips.get('a1').box, chat) };
+  const at = (ms, still = false) => blinking(g => art.drawNode(g, b, ts + 2000 + ms, a => a.station, still), lines);
+  assert.deepEqual(at(10), ['main,ann', ''], 'the dot of A');
+  assert.deepEqual(at(DOT + 10), ['', 'main,ann']);
+  assert.deepEqual(at(10, true), ['', '']);
 });

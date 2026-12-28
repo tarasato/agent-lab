@@ -2,6 +2,7 @@
 // compact surviving chips, even across detail thresholds or a reordered snapshot.
 import { isWorkflow, jobsFor, runsFor, splitRuns, RUN_KEEP_MS } from '/lib/runs.mjs';
 import { hash } from '/lib/world.mjs';
+import { callSign, message } from './morse.js';
 export function islandStyle(sid, policy, override) {
     if (policy !== 'mixed')
         return policy;
@@ -163,7 +164,7 @@ const SEATS = 4, SPENT = 60_000, FRESH = 20_000;
 /** A job keeps its place when it is over, until a new one needs it. That one takes a free place, or that of
  * the job that ended first: at once when all places are taken, else after a minute. `opened`: nobody saw
  * yet what ended before. */
-function seat(old, jobs, now, opened) {
+export function seat(old, jobs, now, opened) {
     const seats = old.map(was => jobs.find(j => j.id === was?.id) || null);
     let more = 0;
     for (const job of jobs) {
@@ -190,15 +191,56 @@ function bay({ jobs, seats, more }, top, clear) {
         box: { x: 64, y, w: 872, h: 60 + Math.ceil(seats.length / cols) * row + 4 },
         slots: seats.map((job, i) => ({ job, box: { x: 76 + (i % cols) * (w + 16), y: y + 60 + Math.floor(i / cols) * row, w, h }, beat: -Infinity })) };
 }
+export const USER = '@user', FAR = '@far';
+/** Tools that write to the user, or to others outside of the session. */
+const WRITES = /^mcp__.+__(reply|send_message|post_message)$/i;
 export function newBoard() {
-    return { expansions: [], bay: null, jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map(), sent: null };
+    return { expansions: [], bay: null, jobs: new Map(), width: 1000, baseHeight: 452, socket: port, chips: new Map(), more: [], overflow: box(788, firstRow + 7 * 76, 88, 44), height: 452, signature: '', names: {}, next: Infinity, marks: new Map(), sent: null, talk: [], said: [], heard: null };
 }
 /** Its last call failed a moment ago: its trace is red. */
 export const failed = (a, now) => !!a.result && !a.result.ok && now - a.result.at < 3000;
 /** Changes when an agent calls a tool, moves to another station, fails, waits or stops. */
 const doing = (a) => [a.status, a.station, a.toolAt, a.result && !a.result.ok ? a.result.at : ''].join('/');
 /** Only agents seen alive get a return trip. Live agents always outrank departing ones. */
-export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
+/** Who starts to talk to whom, since the last look: agents with each other, the user with the main agent and back. */
+function listen(b, s, now, links) {
+    const main = s.agents.main, was = b.heard, call = main?.toolAt || 0, status = main?.status || '';
+    const far = links.filter(l => (l.from.sid === s.id) !== (l.to.sid === s.id)), link = Math.max(0, ...far.map(l => l.at));
+    b.heard = { talk: s.talk?.at || 0, mail: s.mail?.at || 0, call, link, status };
+    b.said = [];
+    b.talk = b.talk.filter(m => m.end > now - 4000);
+    if (!was)
+        return; // a page that just opened has missed nothing
+    const say = (from, to, about) => {
+        // what belongs together is one message, and nobody listens to a long queue
+        if (b.talk.some(m => m.from === from && m.to === to && now - m.at < 4000) || b.talk.filter(m => m.end > now).length > 1)
+            return;
+        const sign = to === USER ? 'OP' : to === FAR ? 'DX' : to === 'main' ? 'HQ' : callSign(b.names[to] || s.agents[to]?.label || '');
+        const strokes = message(sign, about), at = Math.max(now, ...b.talk.map(m => m.end + 250)), m = { from, to, at, end: at + strokes[strokes.length - 1].off, strokes };
+        b.talk.push(m);
+        b.said.push(m);
+    };
+    if (b.heard.mail > was.mail)
+        say(USER, 'main', 'K');
+    if (s.talk && b.heard.talk > was.talk && s.talk.to !== s.talk.from)
+        say(s.talk.from, s.talk.to && s.agents[s.talk.to] ? s.talk.to : FAR, s.talk.kind === 'report' ? 'QSL' : 'K');
+    if (link > was.link)
+        for (const l of far)
+            if (l.at > was.link) {
+                if (l.from.sid === s.id)
+                    say(l.from.aid, FAR, 'K');
+                else
+                    say(FAR, s.agents[l.to.aid] ? l.to.aid : 'main', 'K');
+            }
+    if (main && call > was.call && WRITES.test(main.tool))
+        say('main', USER, 'K');
+    else if (status !== was.status && status === 'waiting')
+        say('main', USER, '?');
+    else if (status === 'idle' && was.status === 'working' && !s.ended)
+        say('main', USER, 'SK'); // the end of the contact
+}
+export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible, links = []) {
+    listen(b, s, now, links);
     const agents = Object.values(s.agents);
     const live = agents.filter(a => a.kind !== 'head' && !isWorkflow(a) && a.status !== 'done').sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     const occupied = new Set();
@@ -256,7 +298,10 @@ export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible) {
         const parent = a.parentId || (spawn && spawn.parent) || prev?.parent || 'main';
         const born = prev && !prev.end ? prev.born : b.signature || now - a.startedAt < 20000 ? now : -Infinity;
         const lane = activeStation(a, a.station) || prev?.lane || null;
-        next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent, beat: beat(a.id, doing(a), bad(a), !!prev && !!lane), lane });
+        // who talks has the Morse code instead of the usual blinking, but what waits for the user is shown at its block too
+        const talks = !bad(a) && a.status !== 'waiting' && b.talk.some(m => m.end > now && (m.from === a.id || m.to === a.id));
+        const at = beat(a.id, doing(a), bad(a), !!prev && !!lane && !talks);
+        next.set(a.id, { agent: a, slot, box: main, born, end: 0, parent, beat: at, lane });
     }
     b.chips = next;
     const subs = [...next.values()].filter(c => c.slot >= 0);
@@ -314,7 +359,7 @@ export function parcel(b, sid) {
     const door = centre(port);
     const gate = { ...port, id: 'uplink', stations: [], body: port, door };
     return { w, h, land, core: land, seed: hash('mask:' + sid), buildings: [], repoBlocks: [], repoById: {}, byId: {},
-        quarters: [], houses: {}, parks: [], plaza: port, landmarks: [], amenities: [], roads: [], river: null,
+        quarters: [], houses: {}, parks: [], plaza: port, yard: null, landmarks: [], amenities: [], roads: [], river: null,
         bridges: [], roundabouts: [], lots: [], fields: [], pad: port, harbour: door, gate, portal: door,
         grid: { cell: 1, cols: 0, rows: 0, walk: new Uint8Array(0) } };
 }

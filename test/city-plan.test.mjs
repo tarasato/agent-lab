@@ -170,3 +170,18 @@ test('cityFootprint: the town is paved only around its lots and roads, with an o
   assert.ok(starts.size >= 6, `an organic west edge (${starts.size} distinct row starts)`);
   assert.ok([...fp.mask].some((v) => v === 2), 'a ragged edge band');
 });
+
+test('golem yard: clear of houses, roads, river and plaza for any seed, and the town above it does not move', () => {
+  for (let i = 0; i < 100; i++) {
+    const plain = buildCity([], { repos: repos(i % 6), seed: 'yard' + i }), city = buildCity([], { repos: repos(i % 6), seed: 'yard' + i, yard: true }), { yard } = city;
+    assert.equal(plain.yard, null);
+    assert.deepEqual(city.buildings.map((b) => [b.id, b.x, b.y]), plain.buildings.map((b) => [b.id, b.x, b.y]));
+    assert.ok(city.land.h > plain.land.h);
+    for (const b of [...city.buildings, ...city.repoBlocks, city.plaza]) assert.ok(!overlap(yard, b), b.id);
+    // its corners are round
+    const inside = (p) => { const x = Math.min(p.x - yard.x, yard.x + yard.w - p.x), y = Math.min(p.y - yard.y, yard.y + yard.h - p.y); return x > 0 && y > 0 && (x > 24 || y > 24 || Math.hypot(24 - x, 24 - y) < 24); };
+    for (const r of city.roads) for (const p of r.pts) assert.ok(!inside(p), 'a road through the yard, seed ' + i);
+    for (const p of city.river.pts) assert.ok(!overlap(yard, { x: p.x - 5, y: p.y - 5, w: 10, h: 10 }), 'the river through the yard, seed ' + i);
+    assert.ok(findPath(city.grid, spotAt(city, 'citadel', 0), city.portal), 'people still get around it');
+  }
+});

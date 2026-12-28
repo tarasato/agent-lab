@@ -594,6 +594,8 @@ export function mountSounds(bar, labels) {
         },
         /** A trace of a computer node blinks: a beep for every flash. */
         beep(sid, flashes, failed) { calls?.beep(sid, flashes, failed); },
+        /** Somebody talks at a computer node. */
+        morse(sid, strokes, delay) { calls?.morse(sid, strokes, delay); },
         event(ev, session) {
             if (ev.type === 'tool_start' && events.live(ev))
                 calls?.note(ev.station, ev.sid);

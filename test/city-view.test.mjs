@@ -61,7 +61,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 
 const { createWorld, MSG_MAX } = await import('../public/city.js');
 const { lightOf, riverFlow } = await import('../public/city-art.js');
-const { buildCity } = await import('../lib/city.mjs');
+const { buildCity, pathClear } = await import('../lib/city.mjs');
 const M = await import('../public/magic.js');
 const N = await import('../public/node.js');
 
@@ -363,42 +363,48 @@ const job = (id, more = {}) => ({ id, aid: 'main', kind: 'shell', label: 'Job ' 
 /** What the page writes on the map at this moment. */
 const written = (h) => { texts.length = 0; h.tick(); return texts.map((t) => t.s); };
 
-test('village: a job in the background stands over the house where it runs, that is lit, and stays for a minute after its end', () => {
-  const h = harness(), run = I18N.en.island.stations.flask, test = I18N.en.island.stations.centrifuge;
+test('village: every job in the background has a golem in the yard, with a board that tells more from close by', () => {
+  const h = harness(), run = I18N.en.island.stations.flask, test = I18N.en.island.stations.centrifuge, title = I18N.en.jobs.title;
   h.session = mkSession('s1', [agent('a', 0, { station: 'console', label: 'Chef' })]);
   h.tick(50, 40);
   h.city.onKey({ key: '0' });
   h.tick(16, 40);
   const ink = (word) => { written(h); return texts.find((t) => t.s === word || t.s.startsWith(word + ' ×'))?.ink; };
-  const plain = ink(run), count = () => written(h).filter((s) => s.startsWith('Job ')).length;
-  assert.equal(count(), 0);
+  const plain = ink(run), K = h.city.debug.countries.get('s1');
+  assert.equal(K.city.yard, null, 'no yard before the first job');
   h.session.background = [job('b1', { aid: 'a', n: 6, of: 24 }), job('b2', { said: h.clock - 5000 }), job('t', { station: 'centrifuge', said: h.clock - 5000, last: 'map 7 of the harbour is drawn' })];
-  h.session.lastAt = h.clock; h.tick(16, 2);
-  assert.notEqual(ink(run), plain, 'lit, although no agent stands there');
+  h.session.lastAt = h.clock; h.tick(16, 40);
+  h.city.onKey({ key: '0' }); h.tick(16, 1);
+  const { yard } = K.city;
+  assert.ok(yard && written(h).includes(title + ' ×3'));
+  assert.notEqual(ink(run), plain, 'the house of that work is lit, although no agent stands there');
   assert.equal(ink(run), ink(test));
-  assert.ok(written(h).includes(run + ' ×2'), 'two of them run here');
-  const K = h.city.debug.countries.get('s1'), at = (id) => h.city.debug.toScreen('s1/' + id);
-  /** Close up at a house. */
+  assert.deepEqual(K.seats.map((j) => j?.id), ['b1', 'b2', 't']);
+  assert.ok(!pathClear(K.city.grid, { x: yard.x - 8, y: yard.y + 40 }, [{ x: yard.x + yard.w + 4, y: yard.y + 40 }]), 'nobody walks through it');
+  /** Close up at a golem. */
   const near = (id) => { h.city.focusJob(id); h.tick(16, 60); return written(h); };
   const seen = near('b1');
-  for (const s of ['Job b1', '6/24', 'Job b2']) assert.ok(seen.includes(s), s + ' in ' + seen.join(' | '));
-  assert.ok(seen.some((s) => /^last output \d+s ago$/.test(s)));
+  for (const s of ['Job b1', '6/24']) assert.ok(seen.includes(s), s + ' in ' + seen.join(' | '));
   assert.ok(!seen.some((s) => /%|~|left/.test(s)), 'no estimate for the one that does not say');
   assert.match(h.card.innerHTML, /Job b1/);
   assert.match(h.card.innerHTML, /running · 6\/24/);
   assert.match(h.card.innerHTML, /Started by Chef/);
+  assert.ok(near('b2').some((s) => /^last output \d+s ago$/.test(s)));
   const told = near('t'), text = told.slice(told.indexOf('Job t'));
-  assert.ok(['last output', 'map 7 of the harbour is drawn'].every((s) => text.includes(s)) && text.some((s) => /^\d+s ago$/.test(s)), text.join(' | '));
+  assert.ok(text.includes('map 7 of the harbour is drawn') && text.some((s) => /^\d+s ago$/.test(s)), text.join(' | '));
   assert.match(h.card.innerHTML, /<code [^>]*>map 7 of the harbour is drawn</);
   near('b1');
-  // its end rings at the house and is told for a minute
+  // its end rings at the house; the golem stays at its place for ten minutes, and nobody else moves
   const { rang } = K, before = rang?.alchemy ?? -Infinity;
   Object.assign(h.session.background[0], { state: 'failed', endedAt: h.clock }); h.session.lastAt = h.clock; h.tick(16, 2);
   assert.ok((K.rang.alchemy ?? -Infinity) > before, 'the sign blinks');
   assert.ok(written(h).includes('failed · 6/24'));
-  h.advance(61_000); h.session.lastAt = h.clock; h.tick(16, 2);
-  assert.ok(!written(h).includes('Job b1') && written(h).includes('Job b2'));
-  assert.ok(at('b1'), 'the panel still finds its house');
+  h.advance(601_000); h.session.lastAt = h.clock; h.tick(16, 2);
+  assert.deepEqual(K.seats.map((j) => j?.id), [undefined, 'b2', 't']);
+  h.session.background.push(job('b9', { at: h.clock })); h.tick(16, 2);
+  assert.deepEqual(K.seats.map((j) => j?.id), ['b9', 'b2', 't'], 'a new one takes the free plate');
+  h.session.background = []; h.session.lastAt = h.clock; h.tick(16, 2);
+  assert.equal(K.city.yard, null, 'nothing is left to tell');
 });
 
 /** A village whose animations follow the clock of the test. `result`: how the last call of its main agent ended. */
@@ -604,7 +610,8 @@ test('village: a sleeping town shows the houses where something still runs, and 
   assert.ok(K.sleeping);
   const now = written(h);
   assert.ok(now.some((s) => s.startsWith(flask)) && !now.some((s) => s.startsWith(microscope)), now.join(' | '));
-  h.session.background[0].endedAt = h.clock - 61_000; h.tick(16, 2);
+  assert.ok(K.golems.has('b1') && now.some((s) => s.startsWith(I18N.en.jobs.title)), 'and the golem works on');
+  Object.assign(h.session.background[0], { state: 'done', endedAt: h.clock - 61_000 }); h.tick(16, 2);
   assert.ok(!written(h).some((s) => s.startsWith(flask)));
 });
 

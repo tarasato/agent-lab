@@ -15,6 +15,7 @@ import { colors, jobCounts, jobHTML, jobLine, lastOutput } from './runs.js';
 import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
+import * as G from './golems.js';
 import { markWidth, signs, stateMark, track } from './node-art.js';
 import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from './magic.js';
 import type { Station } from './node.js';
@@ -59,6 +60,7 @@ const world = createWorld({
   hideTip: () => hideTip(),
   onFocus: () => renderPanel(true),
   onSent: (sid: string, flashes: [number, number][], failed: boolean) => sounds.beep(sid, flashes, failed),
+  onTalk: (sid, strokes, delay) => sounds.morse(sid, strokes, delay),
   onAct: (act: string) => landmarkAct(act),
   openThoughts: (sid: string, aid: string) => openThoughts(sid, aid),
   // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
@@ -539,14 +541,16 @@ function drawCityIcon(id: string, cnv: HTMLCanvasElement) {
       [0, 1, 2, 3].forEach((i) => { const h = { x: 8 + i * 27, y: 34, color: ['#3ef0ff', '#ff4fd8', '#7dff6a', '#ffc247'][i] }; CA.drawHouse(h); CA.drawHouseFx(h, t, i === 3 ? 'done' : 'work'); });
       A.drawPerson(46, 90, { t, pose: 'work', facing: 'back', coat: A.COATS[1], skin: A.SKINS[0], hair: A.HAIRS[0] });
     } else if (id === 'background') {
-      [{ state: 'running', n: 6, of: 10 }, { state: 'running' }, { state: 'done' }].forEach((j, i) => {
-        const y = 8 + i * 28, job = j as BackgroundJob;
+      [{ state: 'running', n: 6, of: 10 }, { state: 'done' }].forEach((j, i) => {
+        const y = 44 + i * 26, job = j as BackgroundJob;
         sc.fillStyle = '#07101f'; sc.fillRect(6, y, 108, 24);
         if (job.state !== 'running') { sc.fillStyle = colors[job.state]; sc.fillRect(6, y, 24, 24); }
         stateMark(sc, job.state, 18 - markWidth(job.state), y + 5, 2, '#04121f', 0);
-        sc.fillStyle = '#e8ecff'; sc.fillRect(36, y + 5, [46, 58, 38][i], 4);
+        sc.fillStyle = '#e8ecff'; sc.fillRect(36, y + 5, [46, 38][i], 4);
         track(sc, job, 36, y + 14, 72, 5, 600, true);
       });
+      const golem = { kind: 'shell', state: 'running', at: 0, n: 6, of: 10 } as BackgroundJob;
+      G.drawPlate(sc, { x: 50, y: 38 }, colors.running, 0.5); G.drawGolem(sc, { x: 50, y: 38 }, golem, t, Infinity, Infinity, false);
     } else if (id === 'portal') {
       drawCircle(sc, 60, 70, 1, 1, 0); drawRiseLight(sc, 60, 70, 500);
       sc.save(); sc.beginPath(); sc.rect(0, 0, 120, 71); sc.clip();

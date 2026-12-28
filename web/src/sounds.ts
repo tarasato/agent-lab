@@ -2,6 +2,7 @@ import type { LabEvent, Session, StatusLine } from '/lib/types.mjs';
 import type { Strings } from './i18n.js';
 import { createAmbience, hear, type Mix, type Place, type View } from './ambient.js';
 import { createCalls, type Calls } from './calls.js';
+import type { Stroke } from './morse.js';
 import type { Layer } from './layer.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset,
   soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
@@ -515,6 +516,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     },
     /** A trace of a computer node blinks: a beep for every flash. */
     beep(sid: string, flashes: [on: number, off: number][], failed: boolean) { calls?.beep(sid, flashes, failed); },
+    /** Somebody talks at a computer node. */
+    morse(sid: string, strokes: Stroke[], delay: number) { calls?.morse(sid, strokes, delay); },
     event(ev: LabEvent, session: Session | undefined) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);

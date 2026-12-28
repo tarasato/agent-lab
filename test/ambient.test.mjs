@@ -184,6 +184,23 @@ test('calls: the speaker of a computer node beeps once for every flash of a line
   assert.ok(loud.every((v, i) => !i || v < loud[i - 1]), 'a busy crew beeps softer: ' + loud);
 });
 
+test('calls: the Morse key of a computer node; its speaker waits until the message is over, unless a call failed', () => {
+  const { ctx, out, layer } = start(createCalls), strokes = [{ on: 0, off: 55, back: false }, { on: 110, off: 275, back: false }];
+  assert.equal(layer.morse('here', strokes), false, 'nobody is on the screen yet');
+  layer.set(place('city'));
+  assert.equal(layer.morse('here', strokes), false, 'towns have bells');
+  layer.set(place('node')); ctx.currentTime = 5;
+  assert.equal(layer.morse('here', strokes, 1000), true);
+  const key = ctx.sources.at(-1);
+  assert.ok(key.reaches(out));
+  assert.equal(layer.beep('here', [[0, 130]]), false);
+  assert.equal(layer.beep('here', [[0, 130]], true), true);
+  ctx.currentTime = 6.5;
+  assert.equal(layer.beep('here', [[0, 130]]), true);
+  key.onended();
+  assert.ok(!key.reaches(out));
+});
+
 test('calls: at a computer node the machine for that kind of work runs while the call is open', () => {
   const { ctx, out, layer } = start(createCalls), work = (...on) => place('node', { work: on.map(([station, count = 1, pan = 0.2]) => ({ station, calls: count, pan })) });
   const running = () => ctx.sources.filter((s) => s.kind === 'loop' && s.reaches(out) && !s.end), goal = (s) => [...s.to][0].gain.plan.at(-1)[0];

@@ -24,6 +24,8 @@ export interface Country {
   runs?: ReturnType<typeof splitRuns>;
   repos: RepoRow[];
   homeRepo: string;
+  /** it had something running in the background: its village has a golem yard */
+  yard?: boolean;
 }
 /** What buildWorld() needs of a city: its size and (optionally) its land. */
 export interface CityShape { w: number; h: number; land?: Rect; landmarks?: { id: string; base: Point; h?: number }[] }
@@ -117,6 +119,7 @@ export function countries(state: Pick<LabState, 'sessions'> | null | undefined, 
       quarters: cityQuarters(s, runs.visible), runs,
       repos: sessionRepos(s, REPOS_MAX, 'first').list,
       homeRepo: s.homeRepo || '',
+      yard: !!s.background?.length,
     });
   }
   return out;
@@ -128,8 +131,8 @@ function shortName(label: string | null | undefined): string {
 }
 
 /** Rebuild signature: the world is rebuilt only when a country's city layout or its repo list changes. */
-export function worldSignature(list: Pick<Country, 'sid' | 'quarters' | 'repos'>[] | null | undefined): string {
-  return (list || []).map((c) => c.sid + '#' + citySignature(c.quarters) + '#' + (c.repos || []).map((r) => r.key + '=' + (r.name || '') + '·' + (r.branch || '') + (r.home ? '^' : '')).join(',')).join('||');
+export function worldSignature(list: Pick<Country, 'sid' | 'quarters' | 'repos' | 'yard'>[] | null | undefined): string {
+  return (list || []).map((c) => c.sid + '#' + citySignature(c.quarters) + '#' + (c.repos || []).map((r) => r.key + '=' + (r.name || '') + '·' + (r.branch || '') + (r.home ? '^' : '')).join(',') + (c.yard ? '#yard' : '')).join('||');
 }
 
 /**
@@ -181,7 +184,7 @@ export function shelfPack(sizes: { w: number; h: number }[], { sea = SEA, aspect
  */
 export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'> = Country, K extends CityShape = City>(
   list: C[] | null | undefined,
-  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
+  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid, yard: (c as { yard?: boolean }).yard })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
   const sizes = cs.map((c) => ({ w: c.city.w, h: c.city.h }));

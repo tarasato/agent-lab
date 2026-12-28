@@ -1,5 +1,6 @@
 import { layer } from './layer.js';
 import { machines, RATE } from './machines.js';
+import { pitchOf, tape } from './morse.js';
 /** The bell of each tool in a town, all of one pentatonic scale: whatever plays together fits. */
 const NOTES = {
     flask: 261.63, centrifuge: 293.66, console: 329.63, microscope: 392, computer: 440,
@@ -23,6 +24,8 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
     let wave;
     /** What the speaker of each node plays now. */
     const speakers = new Map();
+    /** Until when the Morse key of a node is in use. */
+    const keys = new Map();
     const reels = new Map();
     /** The machines that run now, by node and station. */
     const running = new Map();
@@ -97,7 +100,7 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
         },
         beep(sid, flashes, failed = false) {
             const place = at[sid], now = ctx.currentTime, before = speakers.get(sid);
-            if (place?.kind !== 'node' || before && now - before.since < NOTE_GAP && !failed)
+            if (place?.kind !== 'node' || !failed && now < (keys.get(sid) ?? 0) || before && now - before.since < NOTE_GAP && !failed)
                 return false;
             if (before) {
                 before.hit.gain.cancelScheduledValues(now);
@@ -123,6 +126,22 @@ export function createCalls(ctx, out, level = 1, random = Math.random) {
             tone.onended = () => { hit.disconnect(); pan.disconnect(); if (speakers.get(sid)?.tone === tone)
                 speakers.delete(sid); };
             speakers.set(sid, { hit, tone, since: now });
+            return true;
+        },
+        morse(sid, strokes, delay = 0) {
+            const place = at[sid], now = ctx.currentTime;
+            if (place?.kind !== 'node')
+                return false;
+            const wave = tape(strokes, RATE, random, pitchOf(sid)), buffer = ctx.createBuffer(1, wave.length, RATE), source = ctx.createBufferSource();
+            buffer.getChannelData(0).set(wave);
+            source.buffer = buffer;
+            const gain = amp(0.13 * place.gain), pan = ctx.createStereoPanner(), from = now + Math.max(0, delay) / 1000;
+            pan.pan.value = place.pan;
+            chain(source, gain, pan, master);
+            chain(pan, amp(0.15), hall);
+            source.start(from, Math.max(0, -delay) / 1000);
+            keys.set(sid, from + wave.length / RATE);
+            source.onended = () => { gain.disconnect(); pan.disconnect(); };
             return true;
         },
         stop() { at = {}; end([...running.values()].map(m => m.source)); },

@@ -86,7 +86,7 @@ function post(x, y) {
 }
 /** Lamp posts along the roads, on open ground beside them. */
 function drawStreetLamps(city) {
-    const lots = [...city.buildings, ...(city.amenities || []), ...(city.repoBlocks || []), city.plaza].filter(Boolean);
+    const lots = [...city.buildings, ...(city.amenities || []), ...(city.repoBlocks || []), city.plaza, city.yard].filter((b) => !!b);
     const roads = city.roads || [], water = city.river ? riverFlow(city) : [], track = [], posts = [];
     for (const rd of roads)
         for (let d = 0; d < rd.len; d += 6)
@@ -286,6 +286,8 @@ export function buildCityStatic(city, max = STATIC_MAX) {
             drawAmenity(a);
     for (const b of city.repoBlocks || [])
         drawRepoBlock(b, true);
+    if (city.yard)
+        drawYard(city.yard, S);
     drawPlaza(city);
     for (const a of city.amenities || [])
         if (a.id === 'power')
@@ -927,6 +929,7 @@ const BUILDINGS = {
 export const PLACES = {
     tavern: { color: '#f0a04b', icon: ['010010000', '001001000', '111111100', '100000111', '100000101', '100000111', '111111100'] },
     gate: { color: '#ff7a5c', icon: ['111111111', '110000011', '101000101', '100101001', '100010001', '100000001', '111111111'] },
+    yard: { color: '#53edff', icon: ['111111100', '111111100', '111111100', '000100000', '000100000', '000100000', '000100000'] }, // a hammer
     repo: { color: '#9b7bff', icon: ['001110000', '001010000', '111110000', '100011111', '100000001', '100000001', '111111111'] },
 };
 /** The recycling well on the citadel plaza (west side). */
@@ -1615,6 +1618,40 @@ export function drawRepoFx(b, t, n) {
     ctx.globalAlpha = 1;
     for (let i = 0; i < 2; i++)
         r(x + w - 24, y + 29 + i * 3, 3 + ((i * 5 + Math.floor(t * (n ? 6 : 1))) % 12), 1, hexA(c, n ? 0.9 : 0.4));
+}
+/** The ground of the golem yard: trodden earth inside a kerb of field stones, with chips of stone all over. */
+function drawYard(b, S) {
+    const pts = [], wob = (i) => 4 * valueNoise(S ^ 0x90, i / 3, 0.5), rad = 24;
+    for (let x = b.x + rad; x <= b.x + b.w - rad; x += 14)
+        pts.push({ x, y: b.y + wob(x) });
+    pts.push({ x: b.x + b.w - 8, y: b.y + 8 }, { x: b.x + b.w - 2, y: b.y + rad }, { x: b.x + b.w - 1, y: b.y + b.h / 2 }, { x: b.x + b.w - 2, y: b.y + b.h - rad }, { x: b.x + b.w - 8, y: b.y + b.h - 8 });
+    for (let x = b.x + b.w - rad; x >= b.x + rad; x -= 14)
+        pts.push({ x, y: b.y + b.h - wob(x + 7) });
+    pts.push({ x: b.x + 8, y: b.y + b.h - 8 }, { x: b.x + 2, y: b.y + b.h - rad }, { x: b.x, y: b.y + b.h / 2 }, { x: b.x + 2, y: b.y + rad }, { x: b.x + 8, y: b.y + 8 });
+    ctx.save();
+    polyPath(pts);
+    ctx.fillStyle = '#cdb68c';
+    ctx.fill();
+    ctx.clip();
+    for (let i = 0; i < b.w * b.h / 60; i++) {
+        const x = b.x + rnd(i, S) * b.w, y = b.y + rnd(S, i) * b.h, k = rnd(i, 7);
+        r(x, y, k < 0.5 ? 3 : 5, 1, k < 0.5 ? '#bda577' : '#dac59d');
+        if (k > 0.93) {
+            r(x, y - 1, 3, 2, DAY.stone);
+            r(x, y + 1, 3, 1, DAY.stoneD);
+        }
+    }
+    ctx.restore();
+    for (let i = 0; i < pts.length; i++) {
+        const p = pts[i], q = pts[(i + 1) % pts.length], n = Math.max(1, Math.round(Math.hypot(q.x - p.x, q.y - p.y) / 6));
+        for (let j = 0; j < n; j++) {
+            const x = p.x + (q.x - p.x) * j / n, y = p.y + (q.y - p.y) * j / n;
+            r(x - 2, y - 2, 5, 4, rnd(x, y) < 0.4 ? DAY.stoneL : DAY.stone);
+            r(x - 2, y + 1, 5, 1, DAY.stoneD);
+        }
+    }
+    for (const x of [b.x + 14, b.x + b.w - 16])
+        post(x, b.y + 26);
 }
 /** Civic plaza on the south coast: flagstones and a harbour dock where messengers land. */
 function drawPlaza(city) {

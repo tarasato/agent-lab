@@ -25,6 +25,7 @@ import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
 import * as M from './magic.js';
+import * as G from './golems.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import { I18N } from './i18n.js';
@@ -40,7 +41,9 @@ const MIN_W = 120; // closest zoom (world px across the view)
 const FOLLOW_W = 300;
 const LIST_MS = 250; // the country list (quarters, repos, sleep) is refreshed on change, else every 4 × this
 const AMB_MS = 1000; // ambience per country
-const OVER_MS = 60 * 1000; // a background job that ended stays on a village and on a herald board for this long
+/** The colours of the states on wood and paper, by day. */
+const INKS = { running: '#17769c', done: '#2b8a48', failed: '#c02f43', stopped: '#6f6a86' };
+const OVER_MS = 60 * 1000; // a background job that ended stays on a herald board for this long
 const OFFSCREEN_STEP = 0.25; // countries off screen step their crowd at 4 Hz
 export const MSG_CROSS_MS = 4000; // a messenger's flight across the sea
 export const MSG_FADE_MS = 600;
@@ -270,7 +273,7 @@ export function createWorld(env) {
             amb: null, ambAt: -1e9, sleeping: false, acc: 0, twinkles: [],
         };
     }
-    const geoOf = (c) => C.citySignature(c.quarters) + '#' + C.repoDistricts(c.repos).map((r) => r.key + '=' + r.name + '·' + r.branch).join(',');
+    const geoOf = (c) => C.citySignature(c.quarters) + '#' + C.repoDistricts(c.repos).map((r) => r.key + '=' + r.name + '·' + r.branch).join(',') + (c.yard ? '#yard' : '');
     function adoptCity(K, city, members) {
         K.city = city;
         K.memSig = members;
@@ -327,7 +330,10 @@ export function createWorld(env) {
             }
             if (K.node) {
                 const prev = K.node.signature;
-                N.populate(K.node, st.sessions[c.sid], nowMs, c.runs?.visible);
+                N.populate(K.node, st.sessions[c.sid], nowMs, c.runs?.visible, getState().links);
+                if (!c.sleeping)
+                    for (const m of K.node.said)
+                        env.onTalk?.(c.sid, m.strokes, m.at - nowMs);
                 if (K.node.sent && !c.sleeping)
                     env.onSent?.(c.sid, N.FLASHES, K.node.sent === 'failed');
                 K.node.names = getNames(c.sid);
@@ -346,7 +352,7 @@ export function createWorld(env) {
         if (sig !== worldSig) {
             world = W.buildWorld(list, { build: c => {
                     const board = countries.get(c.sid).node;
-                    return board ? N.parcel(board, c.sid) : C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid });
+                    return board ? N.parcel(board, c.sid) : C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid, yard: c.yard });
                 } });
             worldSig = sig;
             mini = null;
@@ -391,7 +397,7 @@ export function createWorld(env) {
                     return;
                 const m = C.cityMembers(c.quarters);
                 if (m !== K.memSig) {
-                    const city = C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid });
+                    const city = C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid, yard: c.yard });
                     wc.city = city;
                     adoptCity(K, city, m);
                 }
@@ -565,6 +571,7 @@ export function createWorld(env) {
         }
         if (K.node)
             return;
+        callGolems(K, s, nowMs, nowP);
         if (K.sleeping) {
             syncSleeping(K, s);
             return;
@@ -712,6 +719,30 @@ export function createWorld(env) {
                 rang[at] = nowP;
         }
     }
+    /** Every background job has a golem that keeps its plate while others come and go. */
+    function callGolems(K, s, nowMs, nowP) {
+        if (!K.city?.yard) {
+            K.seats = K.golems = undefined;
+            return;
+        }
+        const first = !K.seats, { seats, more } = N.seat(K.seats || [], jobsFor(s, nowMs), nowMs, first), was = K.golems;
+        K.seats = seats;
+        K.moreJobs = more;
+        K.golems = new Map();
+        for (const j of seats)
+            if (j) {
+                const old = was?.get(j.id);
+                K.golems.set(j.id, old?.state === j.state ? old : { from: old?.from ?? (nowMs - j.at < 20_000 ? nowP : -Infinity), state: j.state, over: old ? nowP : -Infinity });
+            }
+    }
+    /** The plates of the yard, with the jobs that are at work there. */
+    function plates(K) {
+        const yard = K.city?.yard, seats = K.seats || [];
+        if (!yard)
+            return [];
+        const n = G.slotsOf(seats.length);
+        return Array.from({ length: n }, (_, i) => ({ job: seats[i] || null, box: G.slotBox(yard, i, n) }));
+    }
     /** What is pushed or deployed: the pad charges until it is over, for a moment at least, then the beam goes up. Is it at work? */
     function syncPort(K, s, nowMs, nowP) {
         const list = shipments(s, nowMs), ended = list.filter((x) => x.end !== null), open = list.filter((x) => x.end === null);
@@ -745,14 +776,13 @@ export function createWorld(env) {
     const rising = (a, nowP) => a.riseAt !== undefined && nowP < a.riseAt + M.RISE_MS + M.STAND_MS;
     /** The house where a background job runs. */
     const houseOf = (K, j) => { const id = C.districtFor(j.station); return id && K.city.byId[id] ? id : null; };
-    /** The place of a background job on its island: its card, or that house. */
+    /** The place of a background job on its island: its card, or the plate of its golem. */
     function jobBox(K, id) {
         if (K.node)
             return K.node.bay?.slots.find((p) => p.job?.id === id)?.box;
-        const j = K.city && getSession(K.sid)?.background?.find((x) => x.id === id);
-        return j ? K.city.byId[houseOf(K, j) || ''] : undefined;
+        return plates(K).find((p) => p.job?.id === id)?.box;
     }
-    /** Background jobs that a village and a herald board show: what runs, and what has just ended. */
+    /** Background jobs that a herald board shows: what runs, and what has just ended. */
     const jobsNow = (sid) => jobsFor(getSession(sid), now()).filter((j) => j.endedAt === null || now() - j.endedAt < OVER_MS);
     const jobOf = (hit) => getSession(hit.sid)?.background?.find((j) => j.id === hit.id);
     const jobBy = (s, aid) => (aid === 'main' ? headName(s, T.island.main) : getNames(s?.id)[aid] || s?.agents[aid]?.label || T.researcher);
@@ -1190,6 +1220,9 @@ export function createWorld(env) {
                 add(K, 'building', b.id, b);
             for (const b of city.repoBlocks)
                 add(K, 'repo', b.id, b, { repo: b.repo });
+            for (const p of plates(K))
+                if (p.job)
+                    add(K, 'job', p.job.id, p.box);
             for (const a of city.amenities)
                 add(K, 'amenity', a.id, a.id === 'garden' ? a : { x: a.x, y: a.y, w: a.w, h: a.h - (a.id === 'power' ? 0 : C.YARD) });
             // the rack tower / notice board / obelisk are controls (tap = act); the flag pole is a landmark (fly there)
@@ -1845,6 +1878,15 @@ export function createWorld(env) {
         for (const m of city.landmarks)
             if (vis(m, 30))
                 CA.drawLandmark(m, t, { sys, conn: connState(), alarm: amb && amb.limits ? amb.limits.alarm : 'none', flag: K.wc && K.wc.flag, sleeping: K.sleeping, working, color: K.wc && K.wc.color });
+        // the yard of the golems that see to the background jobs, also while the village sleeps
+        if (city.yard && vis(city.yard, 40))
+            for (const { job, box } of plates(K)) {
+                G.setSun(K.sleeping ? 0.5 : Math.round((1 - 0.4 * nightOf(K)) * 20) / 20);
+                const p = G.footOf(box), g = job && K.golems?.get(job.id), live = job?.state === 'running';
+                G.drawPlate(bctx, p, job && colors[job.state], live && !still ? 0.5 + 0.5 * Math.sin(t * 2 + box.x) : 0.3);
+                if (job && g)
+                    G.drawGolem(bctx, p, job, t, nowP - g.from, nowP - g.over, still, K.fx, lastDt);
+            }
         // cleaning golems (compaction)
         if (!K.sleeping && amb && amb.cleaning.crew)
             for (let i = 0; i < amb.cleaning.crew; i++) {
@@ -2163,6 +2205,8 @@ export function createWorld(env) {
             const messages = K.sleeping ? [] : lineMessages(l.sid, signalTime);
             const working = boardCountries()[l.header]?.working ?? 0;
             NA.fibre(c, l.path, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
+            if (K.node && !K.sleeping && !reduced.matches)
+                NA.drawCall(c, l.path, K.node, now());
         }
         c.restore();
         // the plug, or the crystal of a ley-line, covers the end of the line
@@ -2367,18 +2411,18 @@ export function createWorld(env) {
                 plaques.push({ x, y, w, h });
             return { x: p.x, y, w: room, h };
         };
-        const jobs = jobsNow(K.sid);
+        if (city.yard)
+            golemBoards(c, K, k, D, fs, dark, plaques, board);
+        const running = (getSession(K.sid)?.background || []).filter((j) => j.endedAt === null);
         for (const b of [...city.buildings, ...city.repoBlocks]) {
             const w = workAt(K, b.id), repo = b.repo, hot = isHot(repo ? 'repo' : 'building', K.sid, b.id);
-            const own = jobs.filter((j) => houseOf(K, j) === b.id), at = K.sleeping ? own.filter((j) => j.endedAt === null).length : w.n;
-            if (K.sleeping && !hot && !own.length)
+            const at = K.sleeping ? running.filter((j) => houseOf(K, j) === b.id).length : w.n;
+            if (K.sleeping && !hot && !at)
                 continue;
             const st = b.id === 'citadel' && K.frameInfo.recycle ? 'recycle' : b.stations[0];
             const text = repo ? b.label : words.places[b.id] || words.stations[st] || b.id;
             const icon = repo ? CA.PLACES.repo.icon : (NA.signs[b.stations[0]] || CA.PLACES[b.id]).icon;
-            const sign = board(b, b.id === 'citadel' ? -20 : 5, text, repo ? '' : (names[b.id] || [''])[0], icon, w.color, at, reduced.matches ? null : NA.flicker(nowP - w.rang), hot);
-            if (sign && own.length)
-                jobPlates(c, K, own, sign, fs, D, plaques);
+            board(b, b.id === 'citadel' ? -20 : 5, text, repo ? '' : (names[b.id] || [''])[0], icon, w.color, at, reduced.matches ? null : NA.flicker(nowP - w.rang), hot);
         }
         // the market, the temple, the garden and the power plant do no work: their names on request, or close up
         for (const a of city.amenities) {
@@ -2388,53 +2432,98 @@ export function createWorld(env) {
         }
     }
     /**
-     * Over the sign of a house: what runs there in the background and how far it is, up to two at once. From
-     * afar the time over a bar, then the name over a bar with the time, close up all that a node says too. What
-     * a job without numbers wrote last stands in a box instead, as soon as it can be read.
+     * Below every golem a board of wood: what it works on, for how long and how far it is. From afar the time
+     * over a bar, then the name too, and what the job wrote last on a strip of paper as soon as it can be read.
      */
-    function jobPlates(c, K, jobs, sign, fs, D, plaques) {
-        const t = now(), named = sign.w > 7 * fs, close = sign.w > 15 * fs, still = reduced.matches, pad = fs * 0.45, bar = Math.max(2, Math.round(fs * 0.28));
-        const w = Math.round(Math.max(sign.w, 6 * fs)), x = Math.round(sign.x - w / 2), left = x + pad, right = x + w - pad, gap = 2 * D;
-        const plates = jobs.slice(0, 2).map((j) => { const out = named && fs > 11 * D ? lastOutput(j, t, T) : null; return { j, out, h: Math.round(fs * (out ? 3.1 : named ? 2.3 : 1.7)) }; });
-        const top = sign.y - plates.reduce((sum, p) => sum + p.h + gap, 0);
-        const hidden = banners.some((b) => b.x < x + w && x < b.x + b.w && b.y < sign.y && top < b.y + b.h); // by a herald board: then under the sign
-        let edge = hidden ? sign.y + sign.h : sign.y;
-        for (const { j, out, h } of plates) {
-            const box = { x, y: hidden ? edge + gap : edge - gap - h, w, h }, color = colors[j.state];
-            edge = hidden ? box.y + h : box.y;
-            const time = lasted(j, t), y = box.y + fs * 0.72, low = box.y + h - fs * (out ? 1.05 : 0.68);
-            plaques.push(box);
-            runHits.push({ ...box, kind: 'job', sid: K.sid, id: j.id });
-            rr(c, box.x, box.y, w, h, fs * 0.25, 'rgba(8,11,24,0.88)', isHot('job', K.sid, j.id) ? '#ffffff' : color, Math.max(1, D));
-            c.font = font(fs * 0.88, 700);
-            c.fillStyle = '#ffffff';
-            if (!named) {
-                c.fillText(time, x + w / 2, y);
-                NA.track(c, j, left, box.y + h - bar * 2, right - left, bar, t, still);
+    function golemBoards(c, K, k, D, fs, dark, plaques, sign) {
+        const t = now(), all = plates(K), live = all.filter((p) => p.job?.state === 'running').length + (K.moreJobs || 0), yard = K.city.yard;
+        if (live || !K.sleeping)
+            sign(yard, 2, T.jobs.title, live ? '' : T.jobs.none, CA.PLACES.yard.icon, colors.running, live, null, false);
+        const wood = dark ? '#3b3049' : '#e9cfa3', edge = dark ? '#8d7aa8' : '#8a5f3c', text = dark ? '#f6eedd' : '#33241a', soft = dark ? '#c3b8d6' : '#6d5440', paper = dark ? '#241d30' : '#fff8e6';
+        const tint = (j) => (dark ? colors[j.state] : INKS[j.state]);
+        for (const { job: j, box } of all) {
+            if (!j || !C.inView(cam, { x: K.wc.x + box.x, y: K.wc.y + box.y, w: box.w, h: box.h + 30 }, 0, aspect()))
                 continue;
-            }
-            c.textAlign = 'right';
-            if (close || out)
-                c.fillText(time, right, y);
-            const room = right - left - (close || out ? widthOf(c, time) + pad : 0);
-            c.textAlign = 'left';
-            c.fillStyle = color;
-            c.fillText(clip(c, j.label || T.jobs.title, room), left, y);
-            c.font = font(fs * 0.8, 600);
-            c.textAlign = 'right';
-            c.fillStyle = '#c4d6ea';
-            const note = out ? out.after : close ? jobNote(j, t, T) : time;
-            c.fillText(note, right, low);
-            const end = right - (note ? widthOf(c, note) + pad : 0);
-            c.textAlign = 'left';
-            if (out) {
-                const live = j.state === 'running', before = close || !live ? out.before : '', from = left + (before ? widthOf(c, before) + pad : 0), tall = Math.round(fs * 1.65);
-                c.fillStyle = live ? '#c4d6ea' : color;
-                c.fillText(before, left, low);
-                NA.terminal(c, out.line, { x: from, y: Math.round(low - tall / 2), w: end - from, h: tall }, fs * 0.8, Math.max(9 * D, fs * 0.55), color, Math.max(1, D));
+            const w = Math.round(box.w * k - 2 * D), named = w > 7 * fs, out = w > 9 * fs ? lastOutput(j, t, T) : null, pad = fs * 0.5, bar = Math.max(3, Math.round(fs * 0.32));
+            const h = Math.round(fs * (out ? 3.5 : named ? 2.5 : 1.8)), p = S(K.wc.x + box.x + box.w / 2, K.wc.y + G.footOf(box).y + 7, k), x = Math.round(p.x - w / 2), y = Math.round(p.y), left = x + pad, right = x + w - pad;
+            plaques.push({ x, y, w, h });
+            runHits.push({ x, y, w, h, kind: 'job', sid: K.sid, id: j.id });
+            for (const px of [x + w * 0.2, x + w * 0.8]) {
+                c.fillStyle = edge;
+                c.fillRect(Math.round(px), y - 4 * D, 2 * D, 4 * D);
+            } // it hangs on two pegs
+            rr(c, x, y, w, h, fs * 0.25, wood, isHot('job', K.sid, j.id) ? '#ffffff' : edge, Math.max(1, Math.round(1.25 * D)));
+            c.fillStyle = tint(j);
+            c.fillRect(x + D, y + fs * 0.25, Math.max(2, 2 * D), h - fs * 0.5);
+            const time = lasted(j, t), line = y + fs * (named ? 0.85 : 0.75), low = y + h - fs * 0.75, far = share(j);
+            c.font = font(fs * 0.88, 700);
+            c.fillStyle = text;
+            if (named) {
+                c.textAlign = 'right';
+                c.fillText(time, right, line);
+                c.textAlign = 'left';
+                c.font = font(fs * 0.92, 800);
+                c.fillText(clip(c, j.label || T.jobs.title, right - left - widthOf(c, time) - pad), left + D, line);
             }
             else
-                NA.track(c, j, left, Math.round(low - bar / 2), end - left, bar, t, still);
+                c.fillText(time, x + w / 2, line);
+            const groove = (from, to, mid) => {
+                const top = Math.round(mid - bar / 2), wide = to - from;
+                if (wide < 2 * bar)
+                    return;
+                if (far !== null) {
+                    rr(c, from, top, wide, bar, bar / 2, dark ? '#1d1728' : '#c4a273');
+                    if (far > 0)
+                        rr(c, from, top, Math.max(bar, wide * far), bar, bar / 2, tint(j));
+                    return;
+                }
+                if (j.state !== 'running')
+                    return;
+                const n = Math.max(3, Math.floor(wide / (bar * 2.6))), at = reduced.matches ? 0 : (t / 260) % (n + 3); // a light walks along: it runs, and does not say how far it is
+                for (let i = 0; i < n; i++) {
+                    const near = Math.max(0, 1 - Math.abs(at - i - 1) / 2);
+                    c.globalAlpha = 0.25 + 0.75 * near;
+                    c.fillStyle = tint(j);
+                    c.fillRect(Math.round(from + (i + 0.5) * wide / n - bar / 2), top, bar, bar);
+                }
+                c.globalAlpha = 1;
+            };
+            if (!named)
+                groove(left, right, y + h - bar * 1.3);
+            else if (out) {
+                c.font = font(fs * 0.78, 600);
+                c.textAlign = 'right';
+                c.fillStyle = soft;
+                const after = j.state === 'running' ? out.after : out.before, end = right - widthOf(c, after) - pad, tall = Math.round(fs * 1.5), top = Math.round(low - tall * 0.62);
+                if (j.state !== 'running')
+                    c.fillStyle = tint(j);
+                c.fillText(after, right, top + tall / 2);
+                rr(c, left + D, top, end - left - D, tall, 2 * D, paper, edge, Math.max(1, D * 0.75));
+                c.font = mono(fs * 0.76);
+                c.textAlign = 'left';
+                c.fillStyle = text;
+                c.fillText(clip(c, out.line, end - left - D - fs * 0.8), left + D + fs * 0.4, top + tall / 2 + D * 0.5);
+            }
+            else {
+                c.font = font(fs * 0.8, 700);
+                c.textAlign = 'right';
+                c.fillStyle = j.state === 'running' ? soft : tint(j);
+                const note = jobNote(j, t, T), short = clip(c, note, (right - left) * 0.75);
+                c.fillText(short, right, low);
+                groove(left + D, right - c.measureText(short).width - pad, low);
+            }
+            c.textAlign = 'center';
+        }
+        if (K.moreJobs) {
+            const p = S(K.wc.x + yard.x + yard.w, K.wc.y + yard.y + 14, k);
+            c.font = font(fs, 800);
+            c.textAlign = 'right';
+            c.lineWidth = 3 * D;
+            c.strokeStyle = '#1a1626';
+            const more = `+${K.moreJobs} ${T.jobs.more}`;
+            c.strokeText(more, p.x, p.y);
+            c.fillStyle = '#ffffff';
+            c.fillText(more, p.x, p.y);
             c.textAlign = 'center';
         }
     }

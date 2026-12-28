@@ -61,6 +61,8 @@ export interface City {
   houses: Record<string, House>;
   parks: Rect[];
   plaza: Rect;
+  /** The golem yard between the town and the plaza, once the session had a background job. */
+  yard: Rect | null;
   landmarks: Landmark[];
   amenities: Amenity[];
   roads: Road[];
@@ -100,6 +102,7 @@ export const ASPECT = 16 / 9;
 export const REPO_BLOCKS_MAX = 6;          // repo districts per country (the home repo is the core)
 export const REPO_ROW = BLOCK_H + 40;      // one row of repo districts south of the core
 export const PLAZA_H = 64;                // civic plaza on the south coast: the landmarks stand here
+export const GOLEM_ROW = 130;             // the golem yard north of the plaza, when there is one
 export const RIVER_W = 10;
 /** Landmarks on the plaza: what tapping them does (btop view, the guide, the side panel, fly here). */
 export const LANDMARKS: { id: string; act: string; dx: number | null; w: number; h: number }[] = [
@@ -358,7 +361,7 @@ function lotShape(id: string, r: Rect, R: () => number): Point[] {
  * outside the walls. Returns world size, buildings, repo blocks, quarters, houses by agent id,
  * landmarks, amenities, roads, river, bridges, roundabouts, lots and the walk grid.
  */
-export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '' }: { repos?: RepoRef[]; seed?: string | number } = {}): City {
+export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '', yard: golems = false }: { repos?: RepoRef[]; seed?: string | number; yard?: boolean } = {}): City {
   const S = typeof seed === 'number' ? seed >>> 0 : citySeed(seed);
   const rows = planRows(S);
   const R = rng(S ^ 0xc17e);
@@ -406,7 +409,8 @@ export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '' }: {
     return b;
   });
   const repoById: Record<string, RepoBlock> = Object.fromEntries(repoBlocks.map((b) => [b.repo, b]));
-  const coreH = CORE_H + Math.ceil(repoBlocks.length / CORE_COLS) * REPO_ROW;
+  const townH = CORE_H + Math.ceil(repoBlocks.length / CORE_COLS) * REPO_ROW, coreH = townH + (golems ? GOLEM_ROW : 0);
+  const yard = golems ? { x: MARGIN + 50, y: MARGIN + townH + 14, w: CORE_W - 126, h: GOLEM_ROW - 42 } : null;
   const qx = MARGIN + CORE_W, qw = QUARTER_W;
   let y = MARGIN + ROAD;
   const qs: CityQuarter[] = [];
@@ -486,7 +490,7 @@ export function buildCity(quarters: Quarter[] = [], { repos = [], seed = '' }: {
     }
   }
   const city = {
-    w, h, land, core, seed: S, buildings, repoBlocks, repoById, byId, quarters: qs, houses, parks, plaza, landmarks, amenities, lots, fields, pad,
+    w, h, land, core, seed: S, buildings, repoBlocks, repoById, byId, quarters: qs, houses, parks, plaza, yard, landmarks, amenities, lots, fields, pad,
     harbour, gate: byId.gate, portal: { x: byId.guild.door.x, y: byId.guild.door.y + 8 }, roads: [], river: null, bridges: [], roundabouts: [],
   } as unknown as City;
   const plan = cityPlan(city, rowOf);
@@ -575,7 +579,7 @@ function planRiver(city: City, S: number): River {
 function cityPlan(city: City, rowOf: Record<string, number>) {
   const S = city.seed;
   const qEntry = city.quarters.length ? { x: MARGIN + CORE_W - 4, y: city.quarters[0].y + QUARTER_HEAD + HOUSE_BAND + 8 } : null;
-  const key = [S, city.repoBlocks.length, city.land.h, city.harbour.x, qEntry ? qEntry.y : -1, city.amenities.length].join('|');
+  const key = [S, city.repoBlocks.length, city.land.h, city.harbour.x, qEntry ? qEntry.y : -1, city.amenities.length, !!city.yard].join('|');
   const hit = PLAN_CACHE.get(key);
   if (hit) return hit;
   void rowOf;
@@ -607,6 +611,8 @@ function cityPlan(city: City, rowOf: Record<string, number>) {
   for (const b of lots) { const bd = b.body; each(bd.x - 10, bd.y - 10, bd.x + bd.w + 10, bd.y + bd.h + 6, (n) => { cost[n] = Infinity; }); }
   for (const m of city.landmarks) each(m.foot.x - 10, m.y - 4, m.foot.x + m.foot.w + 10, m.foot.y + m.foot.h + 6, (n) => { cost[n] = Infinity; });
   for (const a of city.amenities) if (a.id === 'power') each(a.x - 8, a.y, a.x + a.w + 8, a.y + a.h + 4, (n) => { cost[n] = Infinity; });
+  // the ring road goes around the yard; there is room beside it, because roads are smoothed and cut their corners
+  if (city.yard) { const y = city.yard; each(y.x - 14, y.y - 16, y.x + y.w + 14, y.y + y.h + 10, (n) => { cost[n] = Infinity; }); }
   each(-1, city.plaza.y, cols * PG + 1, rows * PG + 1, (n) => { if (Number.isFinite(cost[n]) && cost[n] > 0.8) cost[n] = 0.8; noRound[n] = 1; }); // the paved plaza
   // distance to the river, stamped segment by segment
   const rdist = new Float32Array(N).fill(Infinity);
@@ -665,6 +671,15 @@ function cityPlan(city: City, rowOf: Record<string, number>) {
     for (let k = e; k !== -1; k = prev[k]) out.unshift(k);
     return out;
   };
+  /** Smoothing cuts a quarter off each leg at a corner: beside the golem yard the legs are short, so that it stays outside. */
+  const besideYard = (pts: Point[]): Point[] => {
+    if (!city.yard) return pts;
+    const from = city.yard.y - 60;
+    return pts.flatMap((p, i) => {
+      const q = pts[i + 1], n = q && Math.max(p.y, q.y) > from ? Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 48) : 1;
+      return Array.from({ length: n }, (_, k) => (k ? { x: p.x + (q.x - p.x) * k / n, y: p.y + (q.y - p.y) * k / n } : p));
+    });
+  };
   const roads: Road[] = [];
   const junctions: Point[] = [];
   // ring road: a loose loop just inside the wall, through seeded waypoints on the edges
@@ -698,7 +713,7 @@ function cityPlan(city: City, rowOf: Record<string, number>) {
   }
   if (ringCells.length > 3) {
     for (const n of ringCells) road[n] = 1;
-    const pts = chaikin(simplify(ringCells.map(ctr)), 3, true);
+    const pts = chaikin(besideYard(simplify(ringCells.map(ctr))), 3, true);
     pts.push(pts[0]);
     roads.push(withLength('ring', pts, 13));
   }
@@ -725,7 +740,7 @@ function cityPlan(city: City, rowOf: Record<string, number>) {
     for (const n of seg) road[n] = 1;
     const pts = seg.map(ctr);
     pts.push({ x: t.x, y: t.y });
-    roads.push(withLength('avenue', chaikin(simplify(pts), 2), 10));
+    roads.push(withLength('avenue', chaikin(besideYard(simplify(pts)), 2), 10));
   }
   // roundabouts where an avenue branches off (clear ground around, not too close to each other)
   const roundabouts: Roundabout[] = [];
@@ -791,6 +806,7 @@ function buildGrid(city: Omit<City, 'grid'>): Grid {
   for (const b of city.repoBlocks || []) fill(b.body, 0);
   for (const a of city.amenities || []) fill(a.body, 0);
   for (const m of city.landmarks || []) fill(m.foot, 0);
+  if (city.yard) fill(city.yard, 0); // nobody walks into the hammers
   for (const q of city.quarters) for (const s of q.streets) for (const hs of s.houses) fill({ x: hs.x, y: hs.y, w: hs.w, h: hs.h }, 0);
   for (const r of city.roundabouts || []) fill({ x: r.x - 3, y: r.y - 3, w: 6, h: 6 }, 0); // the fountain in the middle
   const walk = new Uint8Array(cols * rows);
@@ -1057,7 +1073,7 @@ function footNoise(seed: number, x: number, y: number): number {
  * rectangle); everything else is the country's own land (meadow, forest) showing through. Pure +
  * deterministic (same plan = same outline): the static layer paints it, tests check it.
  */
-export function cityFootprint(city: Pick<City, 'w' | 'h' | 'seed' | 'buildings' | 'repoBlocks' | 'amenities' | 'quarters' | 'plaza' | 'roads' | 'landmarks'>, cell = FOOT_CELL): Footprint {
+export function cityFootprint(city: Pick<City, 'w' | 'h' | 'seed' | 'buildings' | 'repoBlocks' | 'amenities' | 'quarters' | 'plaza' | 'roads' | 'landmarks'> & { yard?: Rect | null }, cell = FOOT_CELL): Footprint {
   const cols = Math.ceil(city.w / cell), rows = Math.ceil(city.h / cell);
   const mask = new Uint8Array(cols * rows);
   const seed = (city.seed || 0) ^ 0x51f0;
@@ -1068,6 +1084,7 @@ export function cityFootprint(city: Pick<City, 'w' | 'h' | 'seed' | 'buildings' 
     rects.push({ x: q.x, y: q.y, w: Math.min(q.w, 140), h: QUARTER_HEAD });
     for (const st of q.streets) { for (const h of st.houses) rects.push(h); st.lanes.forEach((ly, r) => rects.push({ x: q.x, y: ly, w: laneLength(q, st, r), h: LANE })); }
   }
+  if (city.yard) rects.push(city.yard);
   if (city.plaza) rects.push({ x: city.plaza.x + 20, y: city.plaza.y + 6, w: city.plaza.w - 40, h: city.plaza.h - 12 }); // its paving has round ends
   for (const r of rects) {
     const i0 = Math.max(0, Math.floor((r.x - 20) / cell)), i1 = Math.min(cols - 1, Math.floor((r.x + r.w + 20) / cell));
