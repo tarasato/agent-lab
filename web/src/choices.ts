@@ -1,5 +1,5 @@
 // What the viewer chose for the map: islands that are hidden, favourites, places set by hand, the skins of the
-// computer nodes and the weather. It stays in this browser.
+// computer nodes and the weather. It stays in this browser, and shared.ts gives it to the other devices.
 import { countryKey } from '/lib/world.mjs';
 import type { Point } from '/lib/city.mjs';
 import type { LabState, Session } from '/lib/types.mjs';
@@ -11,21 +11,29 @@ const STORE = 'agentlab.map', MANY = 200;
 type Kept = { sid: string; name: string };
 type State = Pick<LabState, 'sessions' | 'links'>;
 
-/** `on` = false: nothing is read or written, and nothing is chosen. */
-export function createChoices(on: boolean) {
-  let saved: { hidden?: string[]; kept?: [string, Kept][]; places?: [string, [number, number]][]; skin?: string; skins?: [string, string][]; weather?: string; light?: string; wild?: boolean } = {};
-  if (on) try { saved = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch { /* private mode */ }
+/** `on` = false: nothing is read or written, and nothing is chosen. `saved`: something was. */
+export function createChoices(on: boolean, saved?: () => void) {
   const rows = <V>(list: unknown): [string, V][] => (Array.isArray(list) ? list.filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[1]) : []);
   const isSkin = (v: unknown): v is Skin => typeof v === 'string' && Object.hasOwn(skins, v);
-  const hidden = new Set<string>(Array.isArray(saved.hidden) ? saved.hidden.filter((s) => typeof s === 'string') : []);
-  const kept = new Map(rows<Kept>(saved.kept).filter(([, k]) => typeof k.sid === 'string' && typeof k.name === 'string'));
+  const hidden = new Set<string>(), kept = new Map<string, Kept>(), own = new Map<string, Skin>();
   /** From the centre of the Datacenter to the corner of the island, by session and by country key. */
-  const places = new Map(rows<[number, number]>(saved.places).filter(([, p]) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
-  const own = new Map(rows<string>(saved.skins).filter((r): r is [string, Skin] => isSkin(r[1])));
-  let all: Skin | '' = isSkin(saved.skin) ? saved.skin : '';
-  let weather: WeatherMode = !on ? 'clear' : modes.includes(saved.weather as WeatherMode) ? saved.weather as WeatherMode : 'random';
-  let light: Light = lights.includes(saved.light as Light) ? saved.light as Light : 'off';
-  let wild = on && saved.wild !== false;
+  const places = new Map<string, [number, number]>();
+  let all: Skin | '' = '', weather: WeatherMode = 'clear', light: Light = 'off', wild = false;
+  function read() {
+    if (!on) return;
+    let kv: { hidden?: string[]; kept?: [string, Kept][]; places?: [string, [number, number]][]; skin?: string; skins?: [string, string][]; weather?: string; light?: string; wild?: boolean } = {};
+    try { kv = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch { /* private mode */ }
+    for (const m of [hidden, kept, places, own]) m.clear();
+    if (Array.isArray(kv.hidden)) for (const s of kv.hidden) if (typeof s === 'string') hidden.add(s);
+    for (const [key, k] of rows<Kept>(kv.kept)) if (typeof k.sid === 'string' && typeof k.name === 'string') kept.set(key, k);
+    for (const [key, p] of rows<[number, number]>(kv.places)) if (Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) places.set(key, p);
+    for (const [key, skin] of rows<string>(kv.skins)) if (isSkin(skin)) own.set(key, skin);
+    all = isSkin(kv.skin) ? kv.skin : '';
+    weather = modes.includes(kv.weather as WeatherMode) ? kv.weather as WeatherMode : 'random';
+    light = lights.includes(kv.light as Light) ? kv.light as Light : 'off';
+    wild = kv.wild !== false;
+  }
+  read();
   const asleep = new Map<string, Session>();
 
   function save() {
@@ -33,6 +41,7 @@ export function createChoices(on: boolean) {
     // the oldest go first: a session that is gone never comes back under its id
     for (const m of [hidden, places, own]) for (const k of m.keys()) { if (m.size <= MANY) break; m.delete(k); }
     try { localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather, light, wild })); } catch { /* private mode */ }
+    saved?.();
   }
   /** A favourite that the server no longer knows (it was started again, or had too many sessions): asleep, under its name. */
   function sleeper(key: string, { sid, name }: Kept): Session {
@@ -48,6 +57,8 @@ export function createChoices(on: boolean) {
   }
   return {
     hidden, kept, save,
+    /** What is chosen came from elsewhere: read it again. */
+    read,
     /** The state with the favourites that are missing from it. */
     complete<S extends State>(state: S): S {
       if (!kept.size) return state;

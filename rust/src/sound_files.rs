@@ -12,6 +12,10 @@ use std::sync::LazyLock;
 pub const PRESET: &str = "preset.json";
 /// Which preset plays, what is on and how loud: beside the presets, for every device that has nothing of its own.
 pub const SETTINGS: &str = "settings.json";
+/// The map that all devices share: what was chosen for it, and the world of the wild islanders (a text of the page).
+pub const MAP: [(&str, &str); 2] = [("choices", "map.json"), ("world", "world.json")];
+/// The most bytes that a change of the map may have.
+pub const MAP_MAX: usize = 512 * 1024;
 pub fn is_list(file: &str) -> bool {
     file == PRESET || file == SETTINGS
 }
@@ -71,8 +75,8 @@ pub fn sound_target(pathname: &str) -> Option<Target> {
 }
 
 /// `readList(…)`: what a preset.json or the settings say, None when that cannot be read.
-pub fn read_list(f: &Path) -> Option<Value> {
-    if std::fs::metadata(f).ok()?.len() > max_bytes(PRESET) as u64 {
+pub fn read_list(f: &Path, max: usize) -> Option<Value> {
+    if std::fs::metadata(f).ok()?.len() > max as u64 {
         return None;
     }
     let bytes = std::fs::read(f).ok()?;
@@ -91,7 +95,9 @@ pub fn list_presets(dir: &Path) -> Vec<Value> {
         .filter(|id| safe_name(id))
         .collect();
     ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    ids.iter().map(|id| json!({ "id": id, "preset": read_list(&dir.join(id).join(PRESET)) })).collect()
+    ids.iter()
+        .map(|id| json!({ "id": id, "preset": read_list(&dir.join(id).join(PRESET), max_bytes(PRESET)) }))
+        .collect()
 }
 
 /// `saveSound(dir, target, data)`: the folder comes with the first file, and a crash never leaves half a file.

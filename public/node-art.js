@@ -262,6 +262,34 @@ export function buildNodeStatic(city, board, skin = ownSkin(city)) {
     }
     return cv;
 }
+/** What stands on a computer node, for the shader: the board over the ground, and the packages and boards on it. */
+export function nodeTall(b) {
+    const board = 13, on = (r, z, m = 4, cut = 4) => ({ x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m + 4, z: board + z, cut });
+    return [{ x: 24, y: 28, w: 952, h: b.baseHeight - 44, z: board, cut: 48 }, on(main, 16, 4, 8), ...blocks.map(r => on(r, 9, 4, 8)),
+        ...[...b.chips.values()].filter(c => c.slot >= 0 && !c.end).map(c => on(c.box, 9)), ...(b.more.length ? [on(b.overflow, 9)] : []),
+        ...[...(b.bay ? [b.bay.box] : []), ...b.expansions.map(e => e.box)].map(r => on(r, 0, 4, 13)),
+        ...(b.bay?.slots || []).map(s => on(s.box, 7)), ...b.expansions.flatMap(e => e.blocks.flatMap(p => p.chips.map(c => on(c.box, 6, 2))))];
+}
+/** Its lights: the face of the main agent, the blocks where work is done, the chips and the cards of what runs. */
+export function nodeLamps(b, now, effective, asleep) {
+    const at = (r, reach, c, a) => ({ ...centre(r), r: reach + r.w / 2, c, a }), boards = [...(b.bay ? [b.bay.box] : []), ...b.expansions.map(e => e.box)];
+    const list = [at(main, 130, mint, asleep ? 0.25 : 0.7), ...boards.map(r => at(r, 60, '#2c8fd0', asleep ? 0.12 : 0.35))];
+    if (asleep)
+        return list;
+    for (const c of b.chips.values()) {
+        const p = power(c, now, effective);
+        if (c.end || !p.on && !p.fail)
+            continue;
+        if (c.slot >= 0)
+            list.push(at(c.box, 46, p.color, 0.7));
+        if (p.block)
+            list.push(at(p.block, 70, p.color, 0.9));
+    }
+    for (const s of b.bay?.slots || [])
+        if (s.job?.state === 'running')
+            list.push(at(s.box, 30, colors.running, 0.5));
+    return list;
+}
 const face = (g, size) => { g.font = 'bold ' + size + 'px "Leelawadee UI", "Segoe UI", sans-serif'; };
 const mono = (g, size) => { g.font = '600 ' + size + 'px Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace'; };
 const fits = new Map();

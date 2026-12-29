@@ -1,3 +1,5 @@
+import { createPace } from './pace.js';
+import { callText } from './last-call.js';
 import { createJobDetails, POLL_MS as JOB_POLL_MS } from './job-detail.js';
 import { createState, applyEvent, sessionPriority, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -230,6 +232,7 @@ const stream = keepOpen(() => {
     sounds.reset(d.serverNow, d.state.sessions);
     clockOffset = d.serverNow - Date.now();
     connected = true;
+    world.share();
     if (d.dev && d.assets) onAssets(d.assets);
     if (stale) { if (!pending) staleSince = Date.now(); pending = d.state; renderPanel(true); } // 60 s counts from the first restart
     else adopt(d.state);
@@ -249,6 +252,7 @@ const stream = keepOpen(() => {
     if (unseen()) listen(true); else earsAt = -1e9;
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
+  es.addEventListener('map', (e) => { try { world.share(JSON.parse(e.data) as object); } catch { /* the next one */ } });
   es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data) as AssetVersions));
   es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); stream.failed(); void locked(); };
   es.onopen = () => { connected = true; stream.heard(20_000); };
@@ -354,8 +358,12 @@ function refreshGroups() {
 /** Nothing is drawn: a tab in the background, or a screen that is off or locked (there the page still counts as visible, but gets no frames). */
 const unseen = () => document.hidden || performance.now() - drawnAt > 1000;
 let drawnAt = performance.now();
+const pace = createPace();
+for (const kind of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'resize']) window.addEventListener(kind, () => pace.stir(performance.now()), { passive: true });
 function frame(ts: number) {
   drawnAt = performance.now();
+  if (!pace.due(ts)) { requestAnimationFrame(frame); return; }
+  if (world.stirs()) pace.stir(ts);
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts;
   if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) { world.flyTo(restoreFocus); restoreFocus = null; }
@@ -761,7 +769,7 @@ function renderPanel(force?: boolean) {
       const perm = pm ? `<span class="chip" style="color:${permColor(pm)}">${esc(permLabel(pm))}</span>` : '';
       li.innerHTML = `<div class="row"><i class="dot" style="background:${color}"></i><b>${esc(ag.kind === 'head' ? headName(s, T.head) : names[ag.id] || ag.label || T.researcher)}</b>${ag.kind !== 'head' && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time" data-start="${ag.startedAt}" data-end="${ag.endedAt || ''}">${fmtDur(elapsed)}</span></div>
         <div class="row sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? `<span class="act">${esc((T.station[st as keyof Strings['station']] || st) + (ag.summary ? ' · ' + ag.summary : ''))}</span>` : ''}</div>
-        <div class="row chips">${perm}${tools}${tok}${rate}</div>`;
+        ${ag.status !== 'done' && ag.toolAt ? `<div class="row sub call" data-call="${esc(ag.id)}">${esc(callText(ag, now(), T))}</div>` : ''}<div class="row chips">${perm}${tools}${tok}${rate}</div>`;
       return li;
     };
     /** The rows of a list. Those that are over fold into one "+N" line beyond the first few (click to show them). */
@@ -957,6 +965,7 @@ setInterval(() => {
     const st = Number(el.dataset.start); const en = el.dataset.end ? Number(el.dataset.end) : now();
     el.textContent = fmtDur(en - st);
   }
+  for (const el of document.querySelectorAll<HTMLElement>('[data-call]')) { const a = state.sessions[focusId() || '']?.agents[el.dataset.call!]; if (a) el.textContent = callText(a, now(), T); }
   for (const j of jobsFor(state.sessions[focusId() || ''], now())) { // when it last printed something
     const out = lastOutput(j, now(), T), el = document.querySelector(`[data-job="${j.id}"] ${out ? '.ago' : '.st'}`);
     if (el) el.textContent = out ? out.after : jobLine(j, now(), T);

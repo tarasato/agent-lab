@@ -509,6 +509,11 @@ impl Lab {
         self.broadcast_both(data, None);
     }
 
+    /// What a page says to all the others.
+    pub fn tell(&mut self, frame: &str) {
+        self.broadcast(frame);
+    }
+
     /// The same with another frame for those that do not get the output of jobs.
     fn broadcast_both(&mut self, data: &str, less: Option<&str>) {
         if !self.clients.broadcast(data, less).is_empty() {

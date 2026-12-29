@@ -1,9 +1,10 @@
 import { newPicture } from './canvas.js';
-import { CHUNK, COLS, FIELD, GROWN, HOUSE, RIPE, ROWS, SAND, TILE, TREE, TRIBES } from './sandbox.js';
+import { drawLamps, drawTall } from './relief.js';
+import { CHUNK, COLS, FIELD, GROWN, HOUSE, RIPE, ROWS, SAND, STEP, TILE, TREE, TRIBES } from './sandbox.js';
 const SIDE = CHUNK * TILE, ACROSS = COLS / CHUNK, CELL = 4;
 const dice = (a, b) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 7, 0xc2b2ae35); h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d); return ((h ^ h >>> 12) >>> 0) / 2 ** 32; };
 export function createSandboxArt(s) {
-    const chunks = new Map();
+    const chunks = new Map(), stands = new Map();
     const land = (i, j) => (i < 0 || j < 0 || i >= COLS || j >= ROWS ? 0 : s.tile[j * COLS + i] ? 1 : 0);
     function paint(n) {
         const ci = (n % ACROSS) * CHUNK, cj = Math.floor(n / ACROSS) * CHUNK;
@@ -79,8 +80,28 @@ export function createSandboxArt(s) {
             }
         return cv;
     }
-    function person(g, p, t) {
-        const x = Math.round(p.x), y = Math.round(p.y), c = TRIBES[p.tribe - 1] || '#fff', sea = !s.tile[s.at(p.x, p.y)] && !p.held, small = p.age < 60 ? 1 : 0;
+    /** What stands in a chunk, and its windows. */
+    function standing(n) {
+        const ci = (n % ACROSS) * CHUNK, cj = Math.floor(n / ACROSS) * CHUNK, tall = [], lamps = [];
+        for (let j = cj; j < cj + CHUNK; j++)
+            for (let i = ci; i < ci + CHUNK; i++) {
+                const at = j * COLS + i, kind = s.tile[at], lv = s.level[at], x = i * TILE, y = j * TILE;
+                if (kind === TREE && lv >= 40) {
+                    const w = lv >= GROWN ? 12 : 8;
+                    tall.push({ x: x + 8 + Math.round(dice(at, 3) * 4 - 2) - w / 2, y: y + 11 - w, w, h: w + 3, z: w, cut: 2 });
+                }
+                if (kind === HOUSE) {
+                    tall.push({ x: x + 1, y: y + 1 - lv * 4, w: 14, h: 14 + lv * 4, z: 12 + lv * 5 });
+                    if (dice(at, 9) < 0.8)
+                        lamps.push({ x: x + 8, y: y + 11, r: 34, c: '#ffb95e', a: 0.8 });
+                }
+            }
+        return { tall, lamps };
+    }
+    /** `f`: how much of the step has passed; they are drawn on the way to where they are. */
+    const between = (p, f) => ({ x: (p.ox ?? p.x) + (p.x - (p.ox ?? p.x)) * f, y: (p.oy ?? p.y) + (p.y - (p.oy ?? p.y)) * f });
+    function person(g, p, t, f) {
+        const at = between(p, f), x = Math.round(at.x), y = Math.round(at.y), c = TRIBES[p.tribe - 1] || '#fff', sea = !s.tile[s.at(p.x, p.y)] && !p.held, small = p.age < 60 ? 1 : 0;
         const r = (dx, dy, w, h, ink) => { g.fillStyle = ink; g.fillRect(x + dx, y + dy, w, h); };
         const lift = p.held ? -8 : sea ? -2 + Math.round(Math.sin(t * 2 + p.id)) : p.mood === 'hi' || p.afraid ? -Math.round(Math.abs(Math.sin(t * 9 + p.id)) * 3) : 0, walking = p.path.length > 0 && !sea, foot = walking && Math.sin(t * 12 + p.id) > 0 ? 1 : 0;
         if (sea) {
@@ -113,11 +134,28 @@ export function createSandboxArt(s) {
         }
     }
     return {
-        forget() { chunks.clear(); },
+        forget() { chunks.clear(); stands.clear(); },
+        /** For the shader: how tall it is, and what gives light (`null`: not asked for). */
+        relief(tall, lamps, see, t) {
+            for (let b = Math.max(0, Math.floor((see.y - 60) / SIDE)); b <= Math.min(ROWS / CHUNK - 1, Math.floor((see.y + see.h + 60) / SIDE)); b++)
+                for (let a = Math.max(0, Math.floor((see.x - 60) / SIDE)); a <= Math.min(ACROSS - 1, Math.floor((see.x + see.w + 60) / SIDE)); a++) {
+                    const n = b * ACROSS + a;
+                    let on = stands.get(n);
+                    if (!on)
+                        stands.set(n, on = standing(n));
+                    drawTall(tall, on.tall);
+                    if (lamps)
+                        drawLamps(lamps, on.lamps);
+                }
+            if (lamps)
+                drawLamps(lamps, [...s.fire.keys()].map((i) => ({ ...s.mid(i), r: 62 + 8 * Math.sin(t * 9 + i), c: '#ff8a3c', a: 0.9 })));
+        },
         /** `g` stands at the corner of the grid; `see` = the part of it in the picture. */
-        draw(g, see, t, far, still) {
-            for (const n of s.dirty)
+        draw(g, see, t, far, still, f = 1) {
+            for (const n of s.dirty) {
                 chunks.delete(n);
+                stands.delete(n);
+            }
             s.dirty.clear();
             const inside = (x, y, m) => x > see.x - m && y > see.y - m && x < see.x + see.w + m && y < see.y + see.h + m;
             for (let b = Math.max(0, Math.floor(see.y / SIDE)); b <= Math.min(ROWS / CHUNK - 1, Math.floor((see.y + see.h) / SIDE)); b++)
@@ -146,10 +184,10 @@ export function createSandboxArt(s) {
                         g.fillRect(p.x - 3, p.y - 7, 6, 8);
                     }
                     else
-                        person(g, p, still ? 0 : t);
+                        person(g, p, still ? 0 : t, f);
                 }
             for (const e of s.effects) {
-                const u = e.age / e.lasts;
+                const age = e.age + f * STEP, u = Math.min(1, age / e.lasts);
                 if (e.kind === 'rain') {
                     g.fillStyle = 'rgba(205,220,240,.55)';
                     for (let k = 0; k < 7; k++)
@@ -188,7 +226,7 @@ export function createSandboxArt(s) {
                     g.fill();
                 }
                 if (e.kind === 'food') {
-                    const y = e.y - Math.max(0, 1 - e.age * 1.5) * 90;
+                    const y = e.y - Math.max(0, 1 - age * 1.5) * 90;
                     g.fillStyle = '#a8744a';
                     g.fillRect(e.x - 7, y - 10, 14, 10);
                     g.fillStyle = '#f2c84b';

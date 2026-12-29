@@ -7,6 +7,7 @@ export const I18N = {
       running: 'running', done: 'done', working: 'working', waiting: 'waiting', failed: 'failed', stopped: 'stopped',
       coming: 'queued', longest: 'Longest', close: 'Close runs', parent: 'Parent', all: 'All runs',
     },
+    calls: { last: 'Last call', count: '{} calls' },
     jobs: { title: 'Background', none: 'nothing running', watching: 'watching', last: 'last output', ago: '{} ago', silent: 'no output yet', by: 'Started by', more: 'more',
       how: 'How it is called', script: 'Script', output: 'Output', onMap: 'Show on the map', loading: 'Reading…', missing: 'Nothing more is known about this job.', error: 'The server does not answer.',
       local: 'The command, its script and its output are shown in a browser on this machine only, unless the server runs with --lan-all.' },

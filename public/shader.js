@@ -1,13 +1,13 @@
 export const lights = ['off', 'day', 'sunset', 'night', 'cycle'];
 export const DAY_S = 12 * 60;
 const hours = {
-    day: { sun: [-0.42, -0.5, 0.76], light: [1.12, 1.05, 0.94], sky: [0.62, 0.8, 0.98], ray: 0.5, glow: 0.4 },
-    sunset: { sun: [-0.62, -0.5, 0.5], light: [1.26, 0.84, 0.6], sky: [1, 0.56, 0.3], ray: 0.95, glow: 0.62 },
-    night: { sun: [-0.38, -0.55, 0.72], light: [0.42, 0.52, 0.8], sky: [0.1, 0.17, 0.34], ray: 0.22, glow: 0.95 },
+    day: { sun: [-0.42, -0.5, 0.76], light: [1.12, 1.05, 0.94], sky: [0.62, 0.8, 0.98], ray: 0.5, glow: 0.4, lamp: 0 },
+    sunset: { sun: [-0.62, -0.5, 0.5], light: [1.26, 0.84, 0.6], sky: [1, 0.56, 0.3], ray: 0.95, glow: 0.62, lamp: 0.4 },
+    night: { sun: [-0.38, -0.55, 0.72], light: [0.2, 0.27, 0.5], sky: [0.1, 0.17, 0.34], ray: 0.22, glow: 0.95, lamp: 1 },
 };
 const between = (a, b, u) => {
     const v = (x, y) => x.map((n, i) => n + (y[i] - n) * u), n = (x, y) => x + (y - x) * u;
-    return { sun: v(a.sun, b.sun), light: v(a.light, b.light), sky: v(a.sky, b.sky), ray: n(a.ray, b.ray), glow: n(a.glow, b.glow) };
+    return { sun: v(a.sun, b.sun), light: v(a.light, b.light), sky: v(a.sky, b.sky), ray: n(a.ray, b.ray), glow: n(a.glow, b.glow), lamp: n(a.lamp, b.lamp) };
 };
 /** A whole day takes DAY_S: long light, a short night, and a low sun between them. */
 export function hourAt(light, seconds) {
@@ -46,11 +46,11 @@ void main() {
     + (texture2D(scene, v + step1 * 3.231) + texture2D(scene, v - step1 * 3.231)) * 0.0703;
 }`;
 const FINAL = `${HEAD}
-uniform sampler2D scene, soft;
+uniform sampler2D scene, soft, tall, lamps;
 uniform vec4 crop;      // the part of the texture that holds the picture
 uniform vec4 cam;       // x, y, w, h of the view in world px
 uniform vec2 size;      // of the screen, px
-uniform float time, cover, ray, glow;
+uniform float time, cover, ray, glow, lamp;
 uniform vec3 sun, light, sky;
 
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -60,6 +60,16 @@ float noise(vec2 p) {
 }
 float fbm(vec2 p) { return noise(p) * 0.55 + noise(p * 2.03 + 17.3) * 0.28 + noise(p * 4.1 + 5.7) * 0.17; }
 vec3 linear(vec3 c) { return pow(max(c, 0.0), vec3(2.2)); }
+/** How much of the sun is taken by what stands towards it: a walk through the heights, from where this place is. */
+float shadow(vec2 at) {
+  float own = texture2D(tall, at).r * 85.0, reach = length(sun.xy) / sun.z, s = 0.0;
+  vec2 way = normalize(sun.xy) / cam.zw * crop.zw;
+  for (int i = 1; i <= 16; i++) {
+    float d = float(i) * 3.2 * reach;
+    s = max(s, smoothstep(0.5, 4.0, texture2D(tall, at + way * d).r * 85.0 - own - d / reach));
+  }
+  return s;
+}
 vec3 film(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 
 void main() {
@@ -67,9 +77,12 @@ void main() {
   vec3 own = texture2D(scene, crop.xy + v * crop.zw).rgb, b = texture2D(soft, v).rgb;
   // lamps and lit traces shine by themselves
   float m = max(own.r, max(own.g, own.b)), self = smoothstep(0.7, 1.0, m) * smoothstep(0.15, 0.55, m - min(own.r, min(own.g, own.b)));
-  vec3 c = linear(own) * mix(light * (1.0 - 0.28 * cover), vec3(1.05), self * 0.8);
   float cloud = smoothstep(0.42, 0.72, fbm(p / 760.0 + time * vec2(0.012, 0.007)));
-  c *= 1.0 - 0.34 * cloud * (1.0 - 0.7 * cover);
+  vec2 at = crop.xy + v * crop.zw;
+  vec3 warm = texture2D(lamps, at).rgb * lamp, day = light * (1.0 - 0.28 * cover) * (1.0 - 0.34 * cloud * (1.0 - 0.7 * cover));
+  day *= mix(vec3(1.0), 0.2 + 0.18 * sky, shadow(at) * (1.0 - 0.85 * cover) * (1.0 - 0.5 * cloud) * (1.0 - self));
+  warm = linear(warm); warm /= 1.0 + 0.8 * warm; // where many lamps meet it is not brighter than bright
+  vec3 c = linear(own) * mix(day, vec3(1.05), self * 0.8) + mix(linear(own), vec3(dot(linear(own), vec3(0.3, 0.6, 0.1))), 0.3) * warm * 3.6 + warm * 0.12;
   c += linear(b) * glow * 1.5 + b * glow * 0.12;
   // shafts of light from the sun, which stands beyond a corner of the picture
   vec2 far = v * vec2(size.x / size.y, 1.0) - (vec2(0.5 * size.x / size.y, 0.5) + normalize(sun.xy) * 1.25);
@@ -130,7 +143,7 @@ export function createShader() {
         g.enableVertexAttribArray(0);
         g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
         g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-        return made = { bright: program(g, BRIGHT), blur: program(g, BLUR), final: program(g, FINAL), scene: texture(g, g.NEAREST), small: [0, 1].map(() => ({ tex: texture(g, g.LINEAR), fb: g.createFramebuffer() })), w: 0, h: 0 };
+        return made = { bright: program(g, BRIGHT), blur: program(g, BLUR), final: program(g, FINAL), scene: texture(g, g.NEAREST), tall: texture(g, g.LINEAR), lamps: texture(g, g.LINEAR), small: [0, 1].map(() => ({ tex: texture(g, g.LINEAR), fb: g.createFramebuffer() })), w: 0, h: 0 };
     }
     cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; made = null; });
     cv.addEventListener('webglcontextrestored', () => { lost = false; });
@@ -187,9 +200,15 @@ export function createShader() {
                 g.activeTexture(g.TEXTURE1);
                 g.bindTexture(g.TEXTURE_2D, m.small[0].tex);
                 g.uniform1i(p.at('soft'), 1);
+                for (const [i, k] of ['tall', 'lamps'].entries()) {
+                    g.activeTexture(g.TEXTURE2 + i);
+                    g.bindTexture(g.TEXTURE_2D, m[k]);
+                    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, s[k]);
+                    g.uniform1i(p.at(k), 2 + i);
+                }
                 g.uniform4f(p.at('cam'), s.cam.x, s.cam.y, s.cam.w, s.cam.h);
                 g.uniform2f(p.at('size'), w, h);
-                for (const [k, v] of Object.entries({ time: s.time % 3600, cover, ray: o.ray, glow: o.glow }))
+                for (const [k, v] of Object.entries({ time: s.time % 3600, cover, ray: o.ray, glow: o.glow, lamp: o.lamp }))
                     g.uniform1f(p.at(k), v);
                 for (const k of ['sun', 'light', 'sky'])
                     g.uniform3f(p.at(k), ...o[k]);

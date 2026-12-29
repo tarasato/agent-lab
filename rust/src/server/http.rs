@@ -5,7 +5,8 @@
 
 use super::lab::{Cmd, LabHandle};
 use crate::sound_files::{
-    is_list, list_presets, max_bytes, read_list, remove_sound, save_sound, sound_target, Target, SETTINGS,
+    is_list, list_presets, max_bytes, read_list, remove_sound, save_sound, sound_target, Target, MAP, MAP_MAX, PRESET,
+    SETTINGS,
 };
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
@@ -193,7 +194,7 @@ async fn sounds_route(
     let dir = dir.to_path_buf();
     let all = pathname == "/api/sounds";
     if all && req.method() == Method::GET {
-        let read = move || (read_list(&dir.join(SETTINGS)), list_presets(&dir));
+        let read = move || (read_list(&dir.join(SETTINGS), max_bytes(PRESET)), list_presets(&dir));
         let (settings, presets) = tokio::task::spawn_blocking(read).await.unwrap_or_default();
         let body = crate::js::stringify(&serde_json::json!({ "edit": own, "settings": settings, "presets": presets }));
         return send(StatusCode::OK, Bytes::from(body), JSON_TYPE);
@@ -249,6 +250,71 @@ async fn sounds_route(
     }
     let save = tokio::task::spawn_blocking(move || save_sound(&dir, &at.id, &file, &data)).await;
     done(save, StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// The map that all devices share. A change is {by, choices} or {by, world}, which are kept, or {by, act}, which
+/// is only passed on: something that a viewer did to the wild islanders. Every page hears of it on the stream.
+async fn map_route(
+    req: Request<Incoming>,
+    trusted: bool,
+    dir: &Path,
+    lab: &LabHandle,
+) -> Result<Response<Body>, DestroySocket> {
+    let send = |status: StatusCode, body: String| {
+        let mut r = with_type(status, JSON_TYPE, Bytes::from(body));
+        r.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r.headers_mut().insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+        Ok(r)
+    };
+    let just = |status: StatusCode| send(status, String::new());
+    let origin = header_str(&req, ORIGIN).unwrap_or_default();
+    let from = origin.strip_prefix("https://").or(origin.strip_prefix("http://")).unwrap_or(&origin);
+    let own = trusted && (origin.is_empty() || Some(from) == header_str(&req, HOST).as_deref());
+    let dir = dir.to_path_buf();
+    if req.method() == Method::GET {
+        let read = move || MAP.map(|(_, file)| read_list(&dir.join(file), MAP_MAX));
+        let [choices, world] = tokio::task::spawn_blocking(read).await.unwrap_or_default();
+        let body = serde_json::json!({ "edit": own, "choices": choices, "world": world });
+        return send(StatusCode::OK, crate::js::stringify(&body));
+    }
+    if req.method() != Method::PUT {
+        return just(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let read = async {
+        let (mut body, mut data, mut size) = (req.into_body(), Vec::new(), 0usize);
+        while let Some(f) = body.frame().await {
+            let Ok(f) = f else { return Err(DestroySocket) };
+            if let Ok(d) = f.into_data() {
+                size += d.len();
+                if own && size <= MAP_MAX {
+                    data.extend_from_slice(&d);
+                }
+            }
+        }
+        Ok((data, size))
+    };
+    let Ok(body) = tokio::time::timeout(REQUEST_TIMEOUT, read).await else { return Err(DestroySocket) };
+    let (data, size) = body?;
+    if !own {
+        return just(StatusCode::FORBIDDEN);
+    }
+    if size > MAP_MAX {
+        return just(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let Ok(j) = crate::js::parse_json(&String::from_utf8_lossy(&data)) else { return just(StatusCode::BAD_REQUEST) };
+    let there = |k: &&str| j.get(*k).is_some_and(|v| !v.is_null());
+    let Some(what) = ["choices", "world", "act"].into_iter().find(there) else { return just(StatusCode::BAD_REQUEST) };
+    if let Some((_, file)) = MAP.into_iter().find(|(k, _)| *k == what) {
+        let text = crate::js::stringify(&j[what]);
+        let save = tokio::task::spawn_blocking(move || save_sound(&dir, "", file, text.as_bytes())).await;
+        if !matches!(save, Ok(Ok(()))) {
+            return just(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+    let by = j.get("by").and_then(|v| v.as_str()).unwrap_or_default();
+    let frame = crate::event::frame::event("map", &serde_json::json!({ "by": by, what: j[what] }));
+    lab.with(move |l| l.tell(&frame)).await;
+    just(StatusCode::NO_CONTENT)
 }
 
 /// `url.searchParams.get(k)` (form-urlencoded: `+` = space, percent-decoded, first match).
@@ -597,11 +663,16 @@ pub async fn handle(
         return sounds_route(req, peer, conn, &opts.sounds, &pathname).await;
     }
 
+    let all = opts.lan_all && (opts.login.is_some() || by_address(header_str(&req, HOST).as_deref()));
+    if pathname == "/api/map" {
+        let trusted = all || on_this_machine(peer.ip(), conn.local, header_str(&req, HOST).as_deref());
+        return map_route(req, trusted, &opts.sounds, &lab).await;
+    }
+
     if req.method() != Method::GET {
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
-    let all = opts.lan_all && (opts.login.is_some() || by_address(header_str(&req, HOST).as_deref()));
     if let Some((sid, aid)) = thoughts_path(&pathname) {
         let no = refuse(&req, peer, conn, all, sid, aid);
         return Ok(if let Some(no) = no { no } else { thoughts_route(&req, &lab, sid, aid).await });

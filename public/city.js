@@ -25,16 +25,19 @@ import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
 import * as M from './magic.js';
-import { screenContext } from './canvas.js';
+import { newPicture, screenContext } from './canvas.js';
 import * as G from './golems.js';
 import { createChoices } from './choices.js';
+import { callText, lastCaller } from './last-call.js';
+import { createShared } from './shared.js';
 import { skins } from './skins.js';
-import { createSandbox, COLS, ROWS, TILE, TRIBES, tools } from './sandbox.js';
+import { createSandbox, COLS, ROWS, STEP, TILE, TRIBES, tools } from './sandbox.js';
 import { createSandboxArt } from './sandbox-art.js';
-import { createShader, lights } from './shader.js';
-import { flash, blend, drawWeather, modes, newMix, weatherAt } from './weather.js';
+import { createShader, hourAt, lights } from './shader.js';
+import { flash, blend, drawWeather, kinds, modes, newMix, weatherAt } from './weather.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
+import { drawLamps, drawTall, greyOf } from './relief.js';
 import { I18N } from './i18n.js';
 /** How far from the Datacenter an island can be put (world px). */
 const PLACE_MAX = 5000;
@@ -78,9 +81,9 @@ const GLYPHS = {
 const GLYPH_COLOR = { btop: '#7dff6a', guide: '#ff9bea', panel: '#3ef0ff' };
 export function createWorld(env) {
     const { view, now } = env;
-    const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island, map: env.T.map || I18N.en.map, jobs: env.T.jobs || I18N.en.jobs };
+    const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island, map: env.T.map || I18N.en.map, jobs: env.T.jobs || I18N.en.jobs, calls: env.T.calls || I18N.en.calls };
     const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-    const choices = createChoices(!!env.islands);
+    const choices = createChoices(!!env.islands, () => tellAll());
     const getState = () => choices.complete(env.getState ? env.getState() : { sessions: {}, links: [] });
     // sid may be null / undefined (nothing selected): no session then
     const getSession = (sid) => (env.getSession && env.getSession(sid)) || (getState().sessions || {})[sid] || null;
@@ -169,7 +172,7 @@ export function createWorld(env) {
     const saveBoardPos = () => { try {
         localStorage.setItem('agentlab.boardAt', JSON.stringify(boardPos));
     }
-    catch { /* private mode */ } };
+    catch { /* private mode */ } tellAll(); };
     // its lower right corner makes it bigger or smaller: a factor per country key. A board that got a size by hand stays where it is
     const boardSize = (() => { try {
         return JSON.parse(localStorage.getItem('agentlab.boardSize') || '{}') || {};
@@ -180,7 +183,7 @@ export function createWorld(env) {
     const saveBoardSize = () => { try {
         localStorage.setItem('agentlab.boardSize', JSON.stringify(boardSize));
     }
-    catch { /* private mode */ } };
+    catch { /* private mode */ } tellAll(); };
     const sizeOf = (K) => { const z = Number(boardSize[foldKey(K)]); return z ? Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) : 1; };
     /** Back over its island, in its own size. */
     function resetBoard(sid) {
@@ -204,16 +207,67 @@ export function createWorld(env) {
     }
     let policy = 'mixed';
     const overrides = new Map();
-    if (env.islands)
+    function readStyles() {
+        if (!env.islands)
+            return;
+        let prefs = {};
         try {
-            const prefs = JSON.parse(localStorage.getItem('agentlab.islands') || '{}');
-            if (prefs.policy === 'node' || prefs.policy === 'city')
-                policy = prefs.policy;
-            for (const [sid, style] of Object.entries(prefs.overrides || {}))
-                if (style === 'node' || style === 'city')
-                    overrides.set(sid, style);
+            prefs = JSON.parse(localStorage.getItem('agentlab.islands') || '{}') || {};
         }
         catch { /* private mode */ }
+        policy = prefs.policy === 'node' || prefs.policy === 'city' ? prefs.policy : 'mixed';
+        overrides.clear();
+        for (const [sid, style] of Object.entries(prefs.overrides || {}))
+            if (style === 'node' || style === 'city')
+                overrides.set(sid, style);
+    }
+    readStyles();
+    // ---------------------------------------------------------- the same map on every device
+    /** What all devices share. Which boards are folded is left out, like the camera: that depends on the screen. */
+    const SHARED_KEYS = ['agentlab.map', 'agentlab.islands', 'agentlab.boardAt', 'agentlab.boardSize'];
+    let sharing = false;
+    const sharedNow = () => { const all = {}; for (const key of SHARED_KEYS)
+        try {
+            const v = JSON.parse(localStorage.getItem(key) || 'null');
+            if (v)
+                all[key] = v;
+        }
+        catch { /* private mode */ } return all; };
+    const shared = env.islands ? createShared({
+        by: Math.random().toString(36).slice(2, 10),
+        choices: () => { const all = sharedNow(); return Object.keys(all).length ? all : null; },
+        onChoices(all) {
+            const was = JSON.stringify(sharedNow());
+            for (const key of SHARED_KEYS)
+                try {
+                    if (all[key])
+                        localStorage.setItem(key, JSON.stringify(all[key]));
+                    else
+                        localStorage.removeItem(key);
+                }
+                catch { /* private mode */ }
+            if (JSON.stringify(sharedNow()) === was)
+                return;
+            choices.read();
+            readStyles();
+            if (picker)
+                picker.value = policy;
+            for (const [into, key] of [[boardPos, 'agentlab.boardAt'], [boardSize, 'agentlab.boardSize']]) {
+                for (const k of Object.keys(into))
+                    delete into[k];
+                Object.assign(into, all[key]);
+            }
+            if (!choices.wild && wild)
+                endWild();
+            changed(true);
+            changed();
+        },
+        onWorld(text) { wildNext = text; },
+        onAct: (act) => wildAct(act, false),
+    }) : null;
+    /** Something was chosen here: tell the others, once for all that is chosen in one go. */
+    function tellAll() { if (sharing || !shared)
+        return; sharing = true; queueMicrotask(() => { sharing = false; shared.choose(sharedNow()); }); }
     /** A colour for the board of the selected country. */
     function changeSkin(sid, skin) {
         const K = countries.get(sid);
@@ -235,6 +289,7 @@ export function createWorld(env) {
             localStorage.setItem('agentlab.islands', JSON.stringify({ policy, overrides: Object.fromEntries(overrides) }));
         }
         catch { /* private mode */ }
+        tellAll();
         refreshWorld(now(), true);
         renderCard();
     }
@@ -247,8 +302,9 @@ export function createWorld(env) {
     card.className = 'city-card';
     card.hidden = true;
     wrap.append(bar, card);
+    let picker = null;
     if (env.islands) {
-        const picker = document.createElement('select');
+        picker = document.createElement('select');
         picker.className = 'island-style';
         picker.title = T.island.global;
         picker.setAttribute('aria-label', T.island.global);
@@ -264,7 +320,9 @@ export function createWorld(env) {
     }
     // ---------------------------------------------------------- the wild islanders
     const WILD_KEY = 'agentlab.sandbox', WILD_SEA = 420; // more sea around the map, for them
-    let wild = null, wildArt = null, wildAt = 0, wildSaved = 0, tool = null;
+    let wild = null, wildArt = null, wildSaved = 0, tool = null;
+    /** The step they have come to, counted on the clock of the server, how much of the next one has passed, a world from another page, and what was done lately. */
+    let wildTick = 0, wildPart = 1, wildNext = null, wildActs = [];
     /** The corner of their grid: it lies fast to the Datacenter, wherever the map begins. */
     const wildO = () => (wild && world.dc ? { x: world.dc.core.x - (COLS * TILE) / 2, y: world.dc.core.y - (ROWS * TILE) / 2 } : null);
     const toWild = (p) => { const o = wildO(); if (!o || !cam)
@@ -275,13 +333,13 @@ export function createWorld(env) {
         if (!wild) {
             wild = createSandbox();
             wildArt = createSandboxArt(wild);
-            wildAt = wildSaved = now();
+            wildSaved = now();
             let text = null;
             try {
                 text = localStorage.getItem(WILD_KEY);
             }
             catch { /* private mode */ }
-            wildAt -= Math.min(600, wild.load(text, now())) * 1000; // they went on while nobody looked
+            wildLoad(text);
         }
         const o = wildO();
         // taken: an island with its beach, and what is beyond the edge of the map
@@ -298,28 +356,102 @@ export function createWorld(env) {
             return false;
         });
     }
+    /** They are where they were left; the next step catches up with what has passed since. */
+    function wildLoad(text) { const tick = Math.floor(now() / STEP_MS); wildTick = tick - Math.round(wild.load(text, tick * STEP_MS) / STEP); }
+    const STEP_MS = STEP * 1000;
+    const skies = Object.fromEntries(kinds.map((k) => [k, { ...newMix(), [k]: 1 }]));
     function wildStep(nowMs) {
         if (!wild)
             return;
-        wild.step(Math.max(0, nowMs - wildAt) / 1000, sky0);
-        wildAt = nowMs;
+        // what was done just now may be missing in the world that comes in
+        let again = -1;
+        if (wildNext !== null) {
+            again = wildTick;
+            wildLoad(wildNext);
+            wildNext = null;
+            for (const a of wildActs)
+                if (a.act.name && a.tick < wildTick && a.tick > wildTick - 12)
+                    wildDo(a.act);
+            const h = drag?.wild;
+            if (h?.p !== undefined && drag.moved)
+                h.told = 0;
+        }
+        const tick = Math.floor(nowMs / STEP_MS);
+        wildPart = nowMs / STEP_MS - tick;
+        if (tick - wildTick > 600 / STEP)
+            wildTick = tick - 600 / STEP;
+        for (; wildTick < tick; wildTick++) {
+            if (wildTick <= again)
+                for (const a of wildActs)
+                    if (a.tick === wildTick)
+                        wildDo(a.act);
+            wild.step(STEP, skies[weatherAt(choices.weather, wildTick * STEP_MS)]);
+        }
+        if (wildActs.length && wildActs[0].tick < tick - 80)
+            wildActs = wildActs.filter((a) => a.tick >= tick - 80);
+        const h = drag?.wild;
+        if (h?.p !== undefined && drag.moved && nowMs - (h.told || 0) > 1000) {
+            const p = wild.people.find((o) => o.id === h.p);
+            if (p) {
+                h.told = nowMs;
+                wildAct({ hold: p.id, x: p.x, y: p.y });
+            }
+        }
+        if (shared?.due(nowMs))
+            shared.tell(wild.save(wildTick * STEP_MS), nowMs);
         if (nowMs - wildSaved > 15000)
             wildSave(nowMs);
     }
     function wildSave(nowMs) { if (!wild)
         return; wildSaved = nowMs; try {
-        localStorage.setItem(WILD_KEY, wild.save(nowMs));
+        localStorage.setItem(WILD_KEY, wild.save(wildTick * STEP_MS));
     }
     catch { /* private mode, or full */ } }
+    function wildDo(act) {
+        if (!wild || (act.name && !wild.once(act.name)))
+            return false;
+        if ('tool' in act)
+            return tools.includes(act.tool) && wild.use(act.tool, act.x, act.y);
+        const id = 'poke' in act ? act.poke : 'hold' in act ? act.hold : act.drop, p = wild.people.find((o) => o.id === id);
+        if (!p)
+            return false;
+        if ('poke' in act)
+            wild.poke(p);
+        else if ('hold' in act) {
+            wild.hold(p);
+            if (Number.isFinite(act.x) && Number.isFinite(act.y)) {
+                p.x = p.ox = act.x;
+                p.y = p.oy = act.y;
+            }
+        }
+        else if (p.held)
+            wild.release(p);
+        return true;
+    }
+    /** Something is done to them, here (`own`) or on another device. It is done again if an older world comes in. */
+    function wildAct(act, own = true) {
+        if (!wild)
+            return;
+        if ('x' in act) {
+            act.x = Math.round(act.x);
+            act.y = Math.round(act.y);
+        }
+        if (own)
+            shared?.act(act); // it gets its name there
+        if (wildDo(act))
+            wildActs.push({ tick: wildTick, act });
+    }
+    function endWild() { wildSave(now()); setTool(null); wild = null; wildArt = null; wildNext = null; wildActs = []; }
     function setWild(on) {
-        if (!on) {
-            wildSave(now());
-            setTool(null);
-            wild = null;
-            wildArt = null;
+        if (!on && wild) {
+            if (shared?.live)
+                shared.tell(wild.save(wildTick * STEP_MS), now());
+            endWild();
         }
         choices.wild = on;
         changed();
+        if (on)
+            void shared?.start(); // the world as the server has it
     }
     const godBar = document.createElement('div');
     function setTool(to) {
@@ -628,6 +760,7 @@ export function createWorld(env) {
                 K.staticLayer = null;
                 K.sleepLayer = null;
                 K.hourLayer = undefined;
+                K.relief = undefined;
                 mini = null;
                 K.actors.clear();
                 K.spots.clear();
@@ -1682,7 +1815,7 @@ export function createWorld(env) {
         if (hit?.kind === 'wild') {
             const [kind, n] = hit.id.split(':'), who = kind === 'p' && wild?.people.find((o) => o.id === +n), r = view.getBoundingClientRect(), kx = r.width ? r.width / view.width : 1;
             if (who)
-                wild.poke(who);
+                wildAct({ poke: who.id });
             select(null);
             showTip(wildText(hit.id), r.left + p.x * kx, r.top + p.y * kx);
             return;
@@ -1843,11 +1976,11 @@ export function createWorld(env) {
             const at = zoom || compassAt(p) || (procsOpen && within(p, procsBox)) ? null : pick(p, drag.touch), sized = at?.kind === 'size' ? banners.find((b) => b.sid === at.sid) : null;
             const free = tool && !zoom && !at?.ui && !miniHit(p), who = free && tool === 'hand' ? personNear(p, drag.touch) : undefined;
             if (free && (who || tool === 'land' || tool === 'sea')) {
-                drag.wild = { p: who, tool: tool };
+                drag.wild = { p: who?.id, tool: tool };
                 if (!who) {
                     const g = toWild(p);
                     if (g)
-                        wild?.use(tool, g.x, g.y);
+                        wildAct({ tool: tool, ...g });
                 }
             }
             else if (moving && !zoom)
@@ -1920,21 +2053,28 @@ export function createWorld(env) {
             return;
         }
         if (drag && pointers.size === 1 && drag.wild) {
-            const { p: who, tool: with0 } = drag.wild, g = toWild(p);
+            const h = drag.wild, who = h.p === undefined ? null : wild?.people.find((o) => o.id === h.p), g = toWild(p);
             if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) {
                 clearTimeout(drag.timer);
                 drag.moved = true;
                 hideTip();
-                if (who)
-                    wild?.hold(who);
             }
             if (drag.moved && g) {
-                if (who) {
-                    who.x = g.x;
-                    who.y = g.y;
+                if (h.p === undefined) {
+                    const i = wild?.at(g.x, g.y);
+                    if (i !== h.told) {
+                        h.told = i;
+                        wildAct({ tool: h.tool, ...g });
+                    }
+                } // once for each tile
+                else if (who && now() - (h.told || 0) > 150) {
+                    h.told = now();
+                    wildAct({ hold: who.id, ...g });
                 }
-                else
-                    wild?.use(with0, g.x, g.y);
+                else if (who) {
+                    who.x = who.ox = g.x;
+                    who.y = who.oy = g.y;
+                }
             }
             return;
         }
@@ -2012,7 +2152,7 @@ export function createWorld(env) {
                         tapAt(p, hit);
                 }
                 else if (g && !drag.wild)
-                    wild?.use(tool, g.x, g.y);
+                    wildAct({ tool, ...g });
             }
             else if (moving && !drag.zoom && !m && !hit?.ui) { /* only a drag counts */ }
             else if (drag.zoom)
@@ -2038,8 +2178,13 @@ export function createWorld(env) {
         saveBoardSize(); }
     function endDrag() { if (drag) {
         clearTimeout(drag.timer);
-        if (drag.wild?.p?.held)
-            wild?.release(drag.wild.p);
+        if (drag.wild?.p !== undefined && drag.moved) {
+            const id = drag.wild.p, p = wild?.people.find((o) => o.id === id);
+            if (p) {
+                wildAct({ hold: id, x: p.x, y: p.y });
+                wildAct({ drop: id });
+            }
+        }
         if (drag.moved)
             saveDrag(drag);
     } drag = null; }
@@ -2474,6 +2619,74 @@ export function createWorld(env) {
                 }
         return list;
     }
+    const RIM = 18; // the lamps of a village shine a little beyond it
+    let tallCv = null, lampCv = null;
+    /** What the shader needs beside the picture (relief.ts): the same view at a half of its size, and at a quarter. */
+    function reliefOf(bs, ix, iy, BW, BH, ch, nowMs, t) {
+        tallCv ||= document.createElement('canvas');
+        lampCv ||= document.createElement('canvas');
+        const [tall, lamps] = [[tallCv, 2], [lampCv, 4]].map(([cv, less]) => {
+            if (cv.width !== BW / less || cv.height !== BH / less) {
+                cv.width = BW / less;
+                cv.height = BH / less;
+            }
+            const g = cv.getContext('2d');
+            g.setTransform(1, 0, 0, 1, 0, 0);
+            g.fillStyle = '#000';
+            g.fillRect(0, 0, cv.width, cv.height);
+            return g;
+        });
+        const dark = hourAt(choices.light, nowMs / 1000).lamp > 0, wo = wildO(), dc = world.dc;
+        const stand = (x, y) => { tall.setTransform(bs / 2, 0, 0, bs / 2, (x * bs - ix) / 2, (y * bs - iy) / 2); lamps.setTransform(bs / 4, 0, 0, bs / 4, (x * bs - ix) / 4, (y * bs - iy) / 4); };
+        if (wo && wildArt) {
+            stand(wo.x, wo.y);
+            wildArt.relief(tall, dark ? lamps : null, { x: cam.x - wo.x, y: cam.y - wo.y, w: cam.w, h: ch }, reduced.matches ? 0 : t);
+        }
+        if (dc && dcB && C.inView(cam, dc, 90, aspect())) {
+            stand(0, 0);
+            drawTall(tall, [{ ...dcB, z: 14, cut: 6 }]);
+            if (dark)
+                drawLamps(lamps, [{ x: dcB.x + dcB.w / 2, y: dcB.y + dcB.h / 2, r: dcB.w * 0.85, c: '#3fd6a0', a: 0.6 }]);
+        }
+        for (const K of countries.values()) {
+            if (!K.city || !K.wc || !countryInView(K, 90))
+                continue;
+            stand(K.wc.x, K.wc.y);
+            if (K.node) {
+                drawTall(tall, NA.nodeTall(K.node));
+                if (dark)
+                    drawLamps(lamps, NA.nodeLamps(K.node, nowMs, effectiveStation, K.sleeping));
+                continue;
+            }
+            if (!K.staticLayer)
+                layerOf(K);
+            if (K.relief?.base !== K.staticLayer) {
+                const { cv, g } = newPicture(Math.ceil(K.city.w / 4) + 2 * RIM, Math.ceil(K.city.h / 4) + 2 * RIM);
+                g.setTransform(0.25, 0, 0, 0.25, RIM, RIM);
+                drawLamps(g, CA.lampsOf(K.city));
+                K.relief = { base: K.staticLayer, tall: CA.buildCityRelief(K.city), lamps: cv };
+            }
+            const { w, h } = K.city;
+            tall.globalCompositeOperation = 'lighten';
+            tall.drawImage(K.relief.tall, 0, 0, w, h);
+            tall.fillStyle = greyOf(24);
+            for (const q of K.city.quarters)
+                for (const st of q.streets)
+                    for (const o of st.houses)
+                        tall.fillRect(o.x, o.y + 3, 20, 29);
+            tall.globalCompositeOperation = 'source-over';
+            if (!dark)
+                continue;
+            lamps.globalCompositeOperation = 'lighter';
+            lamps.globalAlpha = K.sleeping ? 0.25 : 1;
+            lamps.drawImage(K.relief.lamps, -RIM * 4, -RIM * 4, K.relief.lamps.width * 4, K.relief.lamps.height * 4);
+            lamps.globalAlpha = 1;
+            lamps.globalCompositeOperation = 'source-over';
+            const s = getSession(K.sid);
+            drawLamps(lamps, K.city.quarters.flatMap((q) => q.streets.flatMap((st) => st.houses.map((o) => { const on = !K.sleeping && ['work', 'waiting'].includes(houseMode(o, s)); return { x: o.x + 10, y: o.y + 24, r: on ? 52 : 26, c: on ? '#ffc879' : '#c98d4a', a: on ? 0.9 : 0.35 }; }))));
+        }
+        return { tall: tallCv, lamps: lampCv };
+    }
     let restBs = 0; // the buffer scale of the last frame
     function draw(nowMs, nowP) {
         const t = tSec;
@@ -2503,7 +2716,7 @@ export function createWorld(env) {
         const wo = wildO();
         if (wo && wildArt) {
             bctx.setTransform(bs, 0, 0, bs, wo.x * bs - ix, wo.y * bs - iy);
-            wildArt.draw(bctx, { x: cam.x - wo.x, y: cam.y - wo.y, w: cam.w, h: ch }, t, k < 0.45 * dpr(), reduced.matches);
+            wildArt.draw(bctx, { x: cam.x - wo.x, y: cam.y - wo.y, w: cam.w, h: ch }, t, k < 0.45 * dpr(), reduced.matches, wildPart);
         }
         const dc = world.dc;
         if (dc && dcB && C.inView(cam, dc, 40, aspect())) {
@@ -2584,7 +2797,7 @@ export function createWorld(env) {
         // whole display px: a sub-pixel offset resamples the pixel art (a shimmer whenever it changes)
         if (lit) {
             const done = shader.draw(vctx, W0, H0, { from: buf, x: cam.x * bs - ix, y: cam.y * bs - iy, w: cam.w * bs, h: ch * bs, cam: { x: cam.x, y: cam.y, w: cam.w, h: ch },
-                time: reduced.matches ? 0 : t, light: choices.light, clock: nowMs / 1000, weather: sky0 });
+                time: reduced.matches ? 0 : t, light: choices.light, clock: nowMs / 1000, weather: sky0, ...reliefOf(bs, ix, iy, BW, BH, ch, nowMs, t) });
             if (falls && done) {
                 vctx.save();
                 drawWeather(vctx, sky0, { w: W0, h: H0, x: cam.x * k, y: cam.y * k, scale: k, dot: Math.max(1, Math.round((dot * k) / bs)) }, nowMs / 1000, reduced.matches);
@@ -3971,9 +4184,12 @@ export function createWorld(env) {
             const st = countryStatus(s, now()), { main, subs } = crewStatus(s, now());
             const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${T.monitor.main}: ${main ? T.monitor[main] : '—'} · ${T.monitor.subs}: ${subs.total ? `${subs.working} ${T.monitor.working} · ${subs.idle} ${T.monitor.idle}${subs.waiting ? ` · ${subs.waiting} ${T.monitor.waiting}` : ''}` : T.monitor.none}`;
             html = `<div class="row"><i class="dot" style="background:${K.wc.color}"></i> <b>${esc(K.wc.name)}</b>${K.sleeping ? `<span class="type">${esc(T.city.asleep)}</span>` : ''}${closeX()}</div>
-        <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div>
+        <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div><div class="sub time"></div>
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button></div>`;
+            // who called a tool last: the main agent may rest while one of its sub-agents makes the island blink
+            const last = s && lastCaller(s);
+            time = last ? `${T.calls.last}: ${jobBy(s, last.id)} · ${callText(last, now(), T)}` : '';
             if (env.islands) {
                 html += skinRow(K);
                 const star = choices.kept.has(foldKey(K));
@@ -4007,7 +4223,7 @@ export function createWorld(env) {
         renderCard(); if (active)
         renderMenu(); }, 500);
     // ---------------------------------------------------------- frame
-    let lastDt = 0.016;
+    let lastDt = 0.016, camWas = null;
     function simulate(dt, drawing) {
         lastDt = dt;
         tSec += dt;
@@ -4043,6 +4259,12 @@ export function createWorld(env) {
             topFrac = Math.abs(tf - topFrac) < 0.002 ? tf : topFrac + (tf - topFrac) * Math.min(1, dt * 4);
             updateCam(dt);
             draw(nowMs, nowP);
+        },
+        /** Does the view move, by more than half a pixel in a picture? A slower glide looks the same with half the pictures. */
+        stirs() {
+            const was = camWas, k = cam ? view.width / cam.w / 2 : 0;
+            camWas = cam && { ...cam };
+            return !!cam && (!was || Math.abs(cam.x - was.x) * k > 0.25 || Math.abs(cam.y - was.y) * k > 0.25 || Math.abs(cam.w - was.w) * k > 0.25);
         },
         /** Keep the crowds moving without drawing (the btop view covers the canvas). */
         step(dt) { simulate(dt, false); },
@@ -4116,6 +4338,11 @@ export function createWorld(env) {
                 cam = clamp(C.camZoomAt(cam, cam.w / FOLLOW_W, 0.5, 0.5, aspect()));
             renderCard();
         },
+        /** The map that all devices share: ask for it (no message), or what the stream said about it. */
+        share(message) { if (message)
+            shared?.hear(message, now());
+        else
+            void shared?.start(); },
         /** Select a background job from the side panel, and stay with its place while it has one. */
         focusJob(id, sid = hudSid()) {
             const K = countries.get(sid);
@@ -4143,7 +4370,7 @@ export function createWorld(env) {
                     actors.set(k, a);
             const first = countries.get(hudSid());
             return {
-                wild, world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
+                wild, relief: { tall: tallCv, lamps: lampCv }, world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
                 board: dcB, dcFly, procsOpen, panelKind, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
                 buffer: { w: buf.width, h: buf.height },
                 city: first ? first.city : null,

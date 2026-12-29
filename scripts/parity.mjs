@@ -950,6 +950,20 @@ const SCENARIOS = [
     },
   },
   {
+    id: 24, name: 'the map that all devices share: kept, told on the stream, and what is refused', serverArgs: ['--lan'],
+    steps: () => {
+      const list = { path: '/api/map' }, put = (body, headers = {}) => ({ method: 'PUT', path: '/api/map', body: typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body), headers });
+      return [
+        { name: 'nothing yet, then choices and a world', http: [list, put({ by: 'a', choices: { weather: 'snow', places: [['ก', [1.5, -2]]] } }), put({ by: 'b', world: '{"v":2,"x":0.1}\n' }), list] },
+        { name: 'passed on, not kept', http: [put({ act: { tool: 'rain', x: 1e21 } }), put({ by: 3, act: false, more: 1 }), put({ by: 'a', choices: [], act: 1 }), list] },
+        { name: 'refused', http: [put('{'), put('3'), put('null'), put('[]'), put({ by: 'a' }), put({ choices: null, world: null }), put(''), put(Buffer.alloc(512 * 1024 + 1, 32)), { method: 'DELETE', path: '/api/map' }, { method: 'POST', path: '/api/map', body: '{}' }, { path: '/sounds/map.json' }, list] },
+        { name: 'who may change it', http: [
+          put({ choices: 1 }, { Origin: '$self' }), put({ choices: 2 }, { Origin: 'http://evil.example' }), put({ choices: 3 }, { Origin: 'null' }), put({ choices: 4 }, { Host: '$lan' }), { ...list, headers: { Host: '$lan' } }, list,
+        ] },
+      ];
+    },
+  },
+  {
     id: 23, name: '--pwd: the login page and nothing else, wrong passwords, then the wait', serverArgs: ['--lan', '--lan-all', '--pwd', 'open'],
     steps: (E) => {
       const login = (body) => ({ method: 'POST', path: '/login', body });

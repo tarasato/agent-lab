@@ -19,7 +19,7 @@ import { RateCache } from './lib/tokrate.mjs';
 import { JobReader, jobDetail } from './lib/bgtasks.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
-import { SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
+import { MAP, MAP_MAX, SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -336,6 +336,36 @@ export function createLabServer(opts) {
       try { saveSound(soundsDir, at, data); return send(204); } catch { return send(500); }
     });
   }
+  /**
+   * The map that all devices share. A change is {by, choices} or {by, world}, which are kept, or {by, act}, which is
+   * only passed on: something that a viewer did to the wild islanders. Every page hears of it on the stream.
+   */
+  function mapRoute(req, res) {
+    const send = (code, body = '') => {
+      res.writeHead(code, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      res.end(body);
+    };
+    const { origin } = req.headers, own = (onThisMachine(req) || seesAll(req)) && (!origin || origin.replace(/^https?:\/\//, '') === req.headers.host);
+    if (req.method === 'GET') {
+      const [choices, world] = [MAP.choices, MAP.world].map((at) => readList(soundsDir, at, MAP_MAX));
+      return send(200, JSON.stringify({ edit: own, choices, world }));
+    }
+    if (req.method !== 'PUT') return send(405);
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (own && size <= MAP_MAX) chunks.push(c); });
+    req.on('end', () => {
+      if (!own) return send(403);
+      if (size > MAP_MAX) return send(413);
+      let j; try { j = JSON.parse(Buffer.concat(chunks).toString()); } catch { return send(400); }
+      const what = ['choices', 'world', 'act'].find((k) => j && j[k] !== undefined && j[k] !== null);
+      if (!what) return send(400);
+      if (MAP[what]) try { saveSound(soundsDir, MAP[what], JSON.stringify(j[what])); } catch { return send(500); }
+      const data = `event: map\ndata: ${JSON.stringify({ by: typeof j.by === 'string' ? j.by : '', [what]: j[what] })}\n\n`;
+      for (const c of clients) c.write(data);
+      return send(204);
+    });
+  }
   /** Private text (a thought log, a job): who may read it, and how often. Null: the answer is sent. */
   function privateRoute(req, res, [, sid, id]) {
     const send = (code, body) => {
@@ -422,6 +452,8 @@ export function createLabServer(opts) {
     if (login && login.guard(req, res, url.pathname, () => fs.readFileSync(path.join(ROOT, 'public', 'login.html'), 'utf8'))) return;
 
     if (url.pathname === '/api/sounds' || url.pathname.startsWith('/sounds/')) return soundsRoute(req, res, url.pathname);
+
+    if (url.pathname === '/api/map') return mapRoute(req, res);
 
     if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
 

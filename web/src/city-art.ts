@@ -7,6 +7,7 @@ import { CRYSTAL, valueNoise } from '/lib/world.mjs';
 import { spotAt, YARD, staticSize, STATIC_MAX, roadPoint, cityFootprint, laneLength } from '/lib/city.mjs';
 import * as A from './art.js';
 import { newPicture } from './canvas.js';
+import { silhouettes, type Lamp } from './relief.js';
 import type { Ctx2D, Color, FxSink, PropResult, Mail, HumInfo, CostInfo } from './art.js';
 import type { City, Building, Rect, Point, Cam, House, Amenity, Road } from '/lib/city.mjs';
 import type { Flag, Terrain } from '/lib/world.mjs';
@@ -233,6 +234,27 @@ export function buildCityStatic(city: City, max = STATIC_MAX) {
   return cv;
 }
 
+/** How tall a village is, for the shader: the same strokes once more, as silhouettes. The houses of the agents come and go: they are not in it. */
+export function buildCityRelief(city: City) {
+  const { w, h, s } = staticSize(city.w / 2, city.h / 2), scale = s / 2, { cv, g } = newPicture(w, h), prev = ctx, was = lights;
+  lights = { panes: [], lamps: [], bulbs: [] }; // they are known already
+  const group = (z: number, paint: () => void) => silhouettes(g, w, h, scale, z, (c) => { ctx = c; paint(); });
+  group(19, () => {
+    for (const pk of city.parks || []) drawPark(pk, true);
+    for (const a of city.amenities || []) if (a.id === 'garden') gardenTrees(a);
+  });
+  group(30, () => { for (const a of city.amenities || []) if (a.id !== 'garden') drawAmenity(a); for (const b of city.repoBlocks || []) drawRepoBlock(b, true); });
+  group(42, () => { for (const b of city.buildings) BUILDINGS[b.id]?.(b.body.x, b.body.y, b.body.w, b.body.h, b); });
+  ctx = prev; lights = was;
+  return cv;
+}
+/** The lamps, doors and windows of a village. */
+export function lampsOf(city: City): Lamp[] {
+  const on = lightsOf.get(city); if (!on) return [];
+  return [...on.lamps.map((l) => ({ x: l.x, y: l.y - 4, r: l.r * 2, c: l.c, a: 0.75 })),
+    ...on.panes.filter((p) => rnd(p.x, p.y) < 0.72).map((p) => ({ x: p.x + p.w / 2, y: p.y + p.h / 2, r: 15, c: '#ffc46b', a: 0.9 }))];
+}
+
 function polyPath(pts: Point[]) {
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
@@ -246,11 +268,12 @@ function strokePoly(pts: Point[], w: number, c: Color, cap: CanvasLineCap = 'rou
 }
 
 /** A grove on spare land: trees in clumps with clearings, bushes and flowers between them. */
-function drawPark(pk: Rect) {
+function drawPark(pk: Rect, tallOnly = false) {
   const plants: { x: number; y: number; k: number }[] = [];
   for (let gy = pk.y + 20; gy < pk.y + pk.h; gy += 13) for (let gx = pk.x + 10; gx < pk.x + pk.w - 8; gx += 17) {
     const x = gx + Math.floor(rnd(gx, gy) * 13) - 6, y = gy + Math.floor(rnd(gy, gx) * 9) - 4, n = valueNoise(911 + pk.x, x / 46, y / 38);
     if (n > 0.5) plants.push({ x, y, k: rnd(x, y) });
+    else if (tallOnly) continue;
     else if (n > 0.4 && rnd(y, x) < 0.5) bush(x, y, rnd(x, y + 1));
     else if (rnd(x + 5, y) < 0.35) flowers(x, y);
   }
@@ -335,6 +358,7 @@ function drawBridge(x: number, y: number, ang: number, rw: number) {
   ctx.restore();
 }
 
+function gardenTrees({ x, y, w }: Rect) { tree(x + 15, y + 34, LEAVES[2], 0.9); tree(x + w - 14, y + 34, LEAVES[5], 0.9); tree(x + 16, y + 78, LEAVES[5], 0.9); tree(x + w - 16, y + 78, LEAVES[0], 0.9); }
 /** Static art of the amenities (market, temple, garden, power plant). */
 export function drawAmenity(a: Amenity) {
   const { x, y, w } = a, b = a.body;
@@ -369,7 +393,7 @@ export function drawAmenity(a: Amenity) {
     for (let k = x + 9; k < x + w - 10; k += 5) for (const fy of [y + 9, y + a.h - 13]) if (Math.abs(k - x - w / 2 + 2) > 6 || fy < y + 20) r(k, fy, 3, 3, ['#ff8fbd', '#ffe066', '#ffffff', '#b9a2ff'][Math.floor(rnd(k, fy) * 4)]);
     ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2 + 3, b.h / 2 + 3, DAY.stoneL); ellipse(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, b.h / 2, DAY.water); ellipse(b.x + b.w / 2 - 2, b.y + b.h / 2 - 1, b.w / 2 - 4, b.h / 2 - 3, DAY.waterL);
     ellipse(b.x + b.w / 2 + 5, b.y + b.h / 2 + 2, 3, 1.6, '#4b9a4a'); px(b.x + b.w / 2 + 5, b.y + b.h / 2 + 1, '#ff9bc4');
-    tree(x + 15, y + 34, LEAVES[2], 0.9); tree(x + w - 14, y + 34, LEAVES[5], 0.9); tree(x + 16, y + 78, LEAVES[5], 0.9); tree(x + w - 16, y + 78, LEAVES[0], 0.9);
+    gardenTrees(a);
   } else if (a.id === 'power') {
     // a power plant: a reactor dome between a row of solar panels and a cooling stack
     const by = b.y + b.h;

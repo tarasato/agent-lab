@@ -2,14 +2,15 @@
 // changes, and over it what moves.
 import type { Ctx2D } from './art.js';
 import { newPicture, type Picture } from './canvas.js';
-import { CHUNK, COLS, FIELD, GROWN, HOUSE, RIPE, ROWS, SAND, TILE, TREE, TRIBES, type Person, type Sandbox } from './sandbox.js';
+import { drawLamps, drawTall, type Lamp, type Tall } from './relief.js';
+import { CHUNK, COLS, FIELD, GROWN, HOUSE, RIPE, ROWS, SAND, STEP, TILE, TREE, TRIBES, type Person, type Sandbox } from './sandbox.js';
 
 const SIDE = CHUNK * TILE, ACROSS = COLS / CHUNK, CELL = 4;
 const dice = (a: number, b: number) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 7, 0xc2b2ae35); h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d); return ((h ^ h >>> 12) >>> 0) / 2 ** 32; };
 type Box = { x: number; y: number; w: number; h: number };
 
 export function createSandboxArt(s: Sandbox) {
-  const chunks = new Map<number, Picture | null>();
+  const chunks = new Map<number, Picture | null>(), stands = new Map<number, { tall: Tall[]; lamps: Lamp[] }>();
   const land = (i: number, j: number) => (i < 0 || j < 0 || i >= COLS || j >= ROWS ? 0 : s.tile[j * COLS + i] ? 1 : 0);
 
   function paint(n: number): Picture | null {
@@ -51,8 +52,21 @@ export function createSandboxArt(s: Sandbox) {
     return cv;
   }
 
-  function person(g: Ctx2D, p: Person, t: number) {
-    const x = Math.round(p.x), y = Math.round(p.y), c = TRIBES[p.tribe - 1] || '#fff', sea = !s.tile[s.at(p.x, p.y)] && !p.held, small = p.age < 60 ? 1 : 0;
+  /** What stands in a chunk, and its windows. */
+  function standing(n: number) {
+    const ci = (n % ACROSS) * CHUNK, cj = Math.floor(n / ACROSS) * CHUNK, tall: Tall[] = [], lamps: Lamp[] = [];
+    for (let j = cj; j < cj + CHUNK; j++) for (let i = ci; i < ci + CHUNK; i++) {
+      const at = j * COLS + i, kind = s.tile[at], lv = s.level[at], x = i * TILE, y = j * TILE;
+      if (kind === TREE && lv >= 40) { const w = lv >= GROWN ? 12 : 8; tall.push({ x: x + 8 + Math.round(dice(at, 3) * 4 - 2) - w / 2, y: y + 11 - w, w, h: w + 3, z: w, cut: 2 }); }
+      if (kind === HOUSE) { tall.push({ x: x + 1, y: y + 1 - lv * 4, w: 14, h: 14 + lv * 4, z: 12 + lv * 5 }); if (dice(at, 9) < 0.8) lamps.push({ x: x + 8, y: y + 11, r: 34, c: '#ffb95e', a: 0.8 }); }
+    }
+    return { tall, lamps };
+  }
+
+  /** `f`: how much of the step has passed; they are drawn on the way to where they are. */
+  const between = (p: Person, f: number) => ({ x: (p.ox ?? p.x) + (p.x - (p.ox ?? p.x)) * f, y: (p.oy ?? p.y) + (p.y - (p.oy ?? p.y)) * f });
+  function person(g: Ctx2D, p: Person, t: number, f: number) {
+    const at = between(p, f), x = Math.round(at.x), y = Math.round(at.y), c = TRIBES[p.tribe - 1] || '#fff', sea = !s.tile[s.at(p.x, p.y)] && !p.held, small = p.age < 60 ? 1 : 0;
     const r = (dx: number, dy: number, w: number, h: number, ink: string) => { g.fillStyle = ink; g.fillRect(x + dx, y + dy, w, h); };
     const lift = p.held ? -8 : sea ? -2 + Math.round(Math.sin(t * 2 + p.id)) : p.mood === 'hi' || p.afraid ? -Math.round(Math.abs(Math.sin(t * 9 + p.id)) * 3) : 0, walking = p.path.length > 0 && !sea, foot = walking && Math.sin(t * 12 + p.id) > 0 ? 1 : 0;
     if (sea) { r(-7, lift + 1, 14, 3, '#7a5236'); r(-6, lift + 4, 12, 1, '#543621'); r(-9, lift + 5, 18, 1, 'rgba(169,228,255,.6)'); }
@@ -64,10 +78,19 @@ export function createSandboxArt(s: Sandbox) {
   }
 
   return {
-    forget() { chunks.clear(); },
+    forget() { chunks.clear(); stands.clear(); },
+    /** For the shader: how tall it is, and what gives light (`null`: not asked for). */
+    relief(tall: Ctx2D, lamps: Ctx2D | null, see: Box, t: number) {
+      for (let b = Math.max(0, Math.floor((see.y - 60) / SIDE)); b <= Math.min(ROWS / CHUNK - 1, Math.floor((see.y + see.h + 60) / SIDE)); b++) for (let a = Math.max(0, Math.floor((see.x - 60) / SIDE)); a <= Math.min(ACROSS - 1, Math.floor((see.x + see.w + 60) / SIDE)); a++) {
+        const n = b * ACROSS + a; let on = stands.get(n);
+        if (!on) stands.set(n, on = standing(n));
+        drawTall(tall, on.tall); if (lamps) drawLamps(lamps, on.lamps);
+      }
+      if (lamps) drawLamps(lamps, [...s.fire.keys()].map((i) => ({ ...s.mid(i), r: 62 + 8 * Math.sin(t * 9 + i), c: '#ff8a3c', a: 0.9 })));
+    },
     /** `g` stands at the corner of the grid; `see` = the part of it in the picture. */
-    draw(g: Ctx2D, see: Box, t: number, far: boolean, still: boolean) {
-      for (const n of s.dirty) chunks.delete(n);
+    draw(g: Ctx2D, see: Box, t: number, far: boolean, still: boolean, f = 1) {
+      for (const n of s.dirty) { chunks.delete(n); stands.delete(n); }
       s.dirty.clear();
       const inside = (x: number, y: number, m: number) => x > see.x - m && y > see.y - m && x < see.x + see.w + m && y < see.y + see.h + m;
       for (let b = Math.max(0, Math.floor(see.y / SIDE)); b <= Math.min(ROWS / CHUNK - 1, Math.floor((see.y + see.h) / SIDE)); b++) for (let a = Math.max(0, Math.floor(see.x / SIDE)); a <= Math.min(ACROSS - 1, Math.floor((see.x + see.w) / SIDE)); a++) {
@@ -80,15 +103,15 @@ export function createSandboxArt(s: Sandbox) {
         for (let k = 0; k < 4; k++) { const h = 5 + 6 * Math.abs(Math.sin((still ? 0 : t) * 7 + k * 2 + i)); g.fillStyle = ['#ff6a2b', '#ffb13b', '#ff8a2b', '#ffe27a'][k]; g.fillRect(Math.round(x - 7 + k * 4), Math.round(y + 6 - h), 3, Math.round(h)); }
       }
       for (const p of [...s.people].sort((a, b) => a.y - b.y)) if (inside(p.x, p.y, 20)) {
-        if (far) { g.fillStyle = TRIBES[p.tribe - 1] || '#fff'; g.fillRect(p.x - 3, p.y - 7, 6, 8); } else person(g, p, still ? 0 : t);
+        if (far) { g.fillStyle = TRIBES[p.tribe - 1] || '#fff'; g.fillRect(p.x - 3, p.y - 7, 6, 8); } else person(g, p, still ? 0 : t, f);
       }
       for (const e of s.effects) {
-        const u = e.age / e.lasts;
+        const age = e.age + f * STEP, u = Math.min(1, age / e.lasts);
         if (e.kind === 'rain') { g.fillStyle = 'rgba(205,220,240,.55)'; for (let k = 0; k < 7; k++) g.fillRect(e.x - 70 + k * 18, e.y - 96 - (k % 3) * 7, 34, 16); g.fillStyle = 'rgba(150,205,255,.8)'; for (let k = 0; k < 40; k++) g.fillRect(e.x - 66 + dice(k, 1) * 132, e.y - 80 + ((dice(k, 2) + (still ? 0 : t * 1.6)) % 1) * 120, 1, 7); }
         if (e.kind === 'bolt') { g.fillStyle = `rgba(255,255,255,${0.9 * (1 - u)})`; let x = e.x + 30; for (let y = e.y - 300; y < e.y; y += 20) { const next = y + 20 >= e.y ? e.x : x + (dice(y, Math.floor(e.x)) - 0.55) * 26; for (let k = 0; k < 20; k += 2) g.fillRect(x + (next - x) * k / 20 - 1, y + k, 4, 3); x = next; } g.fillStyle = `rgba(255,240,170,${0.5 * (1 - u)})`; g.beginPath(); g.arc(e.x, e.y, 34, 0, 7); g.fill(); }
         if (e.kind === 'meteor') { const x = e.x + (1 - u) * 260, y = e.y - (1 - u) * 420; for (let k = 6; k >= 0; k--) { g.fillStyle = `rgba(255,${200 - k * 22},80,${0.8 - k * 0.1})`; g.fillRect(x - 8 + k * 9, y - 8 - k * 14, 16 - k, 16 - k); } g.fillStyle = '#5a4038'; g.fillRect(x - 7, y - 7, 14, 14); }
         if (e.kind === 'boom') { g.fillStyle = `rgba(255,190,90,${0.7 * (1 - u)})`; g.beginPath(); g.arc(e.x, e.y, 16 + u * 70, 0, 7); g.fill(); }
-        if (e.kind === 'food') { const y = e.y - Math.max(0, 1 - e.age * 1.5) * 90; g.fillStyle = '#a8744a'; g.fillRect(e.x - 7, y - 10, 14, 10); g.fillStyle = '#f2c84b'; g.fillRect(e.x - 5, y - 13, 10, 4); g.fillStyle = '#7a5236'; g.fillRect(e.x - 7, y - 6, 14, 1); }
+        if (e.kind === 'food') { const y = e.y - Math.max(0, 1 - age * 1.5) * 90; g.fillStyle = '#a8744a'; g.fillRect(e.x - 7, y - 10, 14, 10); g.fillStyle = '#f2c84b'; g.fillRect(e.x - 5, y - 13, 10, 4); g.fillStyle = '#7a5236'; g.fillRect(e.x - 7, y - 6, 14, 1); }
       }
     },
     /** All land, for the little map. */

@@ -3,6 +3,9 @@
 // depends on a session. The viewer can disturb them (use()), and an island of a session that comes to lie over
 // theirs takes the place: what stood there is gone, and the people row away.
 //
+// Two devices that begin with the same text (save()) and take the same steps see the same: chance comes from a
+// generator that is part of the text.
+//
 // Pure: no page, no clock. Places are tiles, counted from a corner that lies at a fixed distance from the Datacenter.
 import type { Mix } from './weather.js';
 
@@ -17,12 +20,18 @@ const NAMES = ['Reedhollow', 'Saltmere', 'Gullwick', 'Driftholm', 'Palmrest', 'K
 const PEOPLE = 220, SPEED = 26, SAIL = 44, CATCH_UP = 600;
 
 export type Job = 'harvest' | 'plow' | 'chop' | 'build' | 'reclaim' | 'plant' | 'wander';
-/** `x`, `y` in px from the corner of the grid. `path`: the tiles still to go, the next one last. */
-export interface Person { id: number; tribe: number; x: number; y: number; path: number[]; job: Job | null; at: number; work: number; age: number; life: number; dir: number; afraid: number; mood: '' | '!' | 'hi'; moodFor: number; held?: boolean }
+/** One step of their world, in seconds. */
+export const STEP = 0.25;
+/** Somebody who is held is let go when nobody says any more that they are held (s). */
+const HOLD = 5;
+/** `x`, `y` in px from the corner of the grid, `ox`, `oy` where that was a step ago. `path`: the tiles still to go, the next one last. */
+export interface Person { id: number; tribe: number; x: number; y: number; path: number[]; job: Job | null; at: number; work: number; age: number; life: number; dir: number; afraid: number; mood: '' | '!' | 'hi'; moodFor: number; held?: boolean; ox?: number; oy?: number }
 export interface Tribe { id: number; name: string; home: number; food: number; wood: number; next: number; hungry: number }
 export interface Census { people: number; land: number; grass: number; fields: number; ripe: number; trees: number; houses: number; room: number }
 export interface Effect { kind: 'bolt' | 'meteor' | 'rain' | 'food' | 'boom'; x: number; y: number; age: number; lasts: number }
-type Saved = { v: 1; at: number; tile: string; level: string; owner: string; tribes: Tribe[]; people: [number, number, number, number, number][] };
+type Land = { at: number; tile: string; level: string; owner: string; tribes: Tribe[] };
+type Saved = Land & { v: 1; people: [number, number, number, number, number][] }
+  | Land & { v: 2; people: Person[]; rng: number; ids: number; second: number; fire: [number, number][]; effects: Effect[]; census: [number, Census][]; done?: string[] };
 
 /** Runs of the same byte: "3x250.1.2x4". */
 const pack = (a: Uint8Array) => { const out: string[] = []; for (let i = 0; i < a.length;) { let n = 1; while (a[i + n] === a[i]) n++; out.push(n > 1 ? `${a[i]}x${n}` : String(a[i])); i += n; } return out.join('.'); };
@@ -32,9 +41,12 @@ function unpack(s: string, a: Uint8Array) {
   return i === a.length;
 }
 
-export function createSandbox(random: () => number = Math.random) {
+export function createSandbox(chance?: () => number) {
+  let rng = Math.floor(Math.random() * 2 ** 32);
+  const random = chance || (() => { rng = (rng + 0x9e3779b9) >>> 0; let h = Math.imul(rng ^ rng >>> 15, 0x2c1b3c6d); h = Math.imul(h ^ h >>> 12, 0x297a2d39); return ((h ^ h >>> 15) >>> 0) / 2 ** 32; });
   const SIZE = COLS * ROWS;
   const tile = new Uint8Array(SIZE), level = new Uint8Array(SIZE), owner = new Uint8Array(SIZE), closed = new Uint8Array(SIZE);
+  const was = [new Uint8Array(SIZE), new Uint8Array(SIZE), new Uint8Array(SIZE)];
   const fire = new Map<number, number>(), claimed = new Set<number>(), dirty = new Set<number>();
   let tribes: Tribe[] = [], people: Person[] = [], effects: Effect[] = [], ids = 0, second = 0, begun = false, census = new Map<number, Census>();
   const col = (i: number) => i % COLS, row = (i: number) => Math.floor(i / COLS);
@@ -52,8 +64,10 @@ export function createSandbox(random: () => number = Math.random) {
     if (kind && closed[i]) return;
     tile[i] = kind; level[i] = grown; owner[i] = kind ? tribe : 0;
     if (kind < TREE) fire.delete(i);
-    for (const n of around(i, 1.5)) dirty.add(Math.floor(row(n) / CHUNK) * (COLS / CHUNK) + Math.floor(col(n) / CHUNK)); // a coast is painted with its neighbours
+    touch(i);
   }
+  /** Its picture is out of date, and so are those of its neighbours, which share the coast. */
+  function touch(i: number) { for (const n of around(i, 1.5)) dirty.add(Math.floor(row(n) / CHUNK) * (COLS / CHUNK) + Math.floor(col(n) / CHUNK)); }
   const tribeOf = (id: number) => tribes.find((t) => t.id === id);
   const count = (id: number): Census => census.get(id) || { people: 0, land: 0, grass: 0, fields: 0, ripe: 0, trees: 0, houses: 0, room: 0 };
   function takeCensus() {
@@ -167,7 +181,8 @@ export function createSandbox(random: () => number = Math.random) {
     if (job === 'plant' && tile[i] === GRASS) set(i, TREE);
   }
   function move(p: Person, dt: number) {
-    if (p.held) return;
+    p.ox = p.x; p.oy = p.y;
+    if (p.held) { if ((p.work -= dt) <= 0) self.release(p); return; }
     p.moodFor -= dt; if (p.moodFor <= 0) p.mood = '';
     p.afraid = Math.max(0, p.afraid - dt);
     if (p.path.length) {
@@ -231,7 +246,10 @@ export function createSandbox(random: () => number = Math.random) {
     }
   }
 
+  let did: string[] = [];
   const self = {
+    /** What a viewer does has a name, and is done once only: it can come twice, by itself and as part of a world. */
+    once(name: string): boolean { if (did.includes(name)) return false; did.push(name); if (did.length > 300) did.shift(); return true; },
     tile, level, owner, fire, dirty,
     get people() { return people; }, get tribes() { return tribes; }, get effects() { return effects; },
     count, tribeOf, at, mid,
@@ -244,8 +262,8 @@ export function createSandbox(random: () => number = Math.random) {
     },
     step(dt: number, weather?: Mix) {
       if (!begun) return;
-      for (let left = Math.min(dt, CATCH_UP); left > 0; left -= 0.25) {
-        const d = Math.min(0.25, left);
+      for (let left = Math.min(dt, CATCH_UP); left > 0; left -= STEP) {
+        const d = Math.min(STEP, left);
         for (const e of effects) e.age += d;
         for (const e of effects) if (e.kind === 'meteor' && e.age >= e.lasts) { e.kind = 'boom'; e.age = 0; e.lasts = 0.9; hit(e.x, e.y); }
         effects = effects.filter((e) => e.age < e.lasts);
@@ -279,23 +297,32 @@ export function createSandbox(random: () => number = Math.random) {
       return best;
     },
     poke(p: Person) { scare(p.x, p.y, 10); },
-    hold(p: Person) { drop(p); p.held = true; p.mood = '!'; p.moodFor = 1e9; },
+    /** Has to be said again now and then: else they are let go. */
+    hold(p: Person) { drop(p); p.held = true; p.mood = '!'; p.moodFor = 1e9; p.work = HOLD; },
     /** Let go: on land the tribe of that land has one more, at sea it takes a boat. */
     release(p: Person) { p.held = false; p.moodFor = 2; p.work = 0.3; const i = at(p.x, p.y); if (i >= 0 && tile[i] && tribeOf(owner[i])) p.tribe = owner[i]; },
     save(now: number): string {
-      const s: Saved = { v: 1, at: now, tile: pack(tile), level: pack(level), owner: pack(owner), tribes, people: people.map((p) => [p.tribe, Math.round(p.x), Math.round(p.y), Math.round(p.age), Math.round(p.life)]) };
+      const s: Saved = { v: 2, at: now, tile: pack(tile), level: pack(level), owner: pack(owner), tribes, people, rng, ids, second, fire: [...fire], effects, census: [...census], done: did };
       return JSON.stringify(s);
     },
     /** Go on where it was left. Returns the seconds that have passed since. */
     load(text: string | null, now: number): number {
       try {
         const s = JSON.parse(text || 'null') as Saved | null;
-        if (s?.v !== 1 || !Array.isArray(s.tribes) || !Array.isArray(s.people) || !unpack(s.tile, tile) || !unpack(s.level, level) || !unpack(s.owner, owner)) throw 0;
+        if ((s?.v !== 1 && s?.v !== 2) || !Array.isArray(s.tribes) || !Array.isArray(s.people) || !unpack(s.tile, was[0]) || !unpack(s.level, was[1]) || !unpack(s.owner, was[2])) throw 0;
+        for (let i = 0; i < SIZE; i++) if (tile[i] !== was[0][i] || owner[i] !== was[2][i] || Math.floor(level[i] / 20) !== Math.floor(was[1][i] / 20) || (level[i] >= RIPE) !== (was[1][i] >= RIPE) || (level[i] >= GROWN) !== (was[1][i] >= GROWN)) touch(i);
+        tile.set(was[0]); level.set(was[1]); owner.set(was[2]);
         tribes = s.tribes.filter((t) => t.id > 0 && t.id <= TRIBES.length && typeof t.name === 'string' && [t.home, t.food, t.wood, t.next].every(Number.isFinite));
-        people = s.people.filter((p) => p.every(Number.isFinite) && at(p[1], p[2]) >= 0).map(([tribe, x, y, age, life]) => ({ ...born(tribe, 0, age), x, y, life }));
-        for (let n = (COLS / CHUNK) * (ROWS / CHUNK); n-- > 0;) dirty.add(n);
+        fire.clear(); claimed.clear(); effects = [];
+        if (s.v === 1) people = s.people.filter((p) => p.every(Number.isFinite) && at(p[1], p[2]) >= 0).map(([tribe, x, y, age, life]) => ({ ...born(tribe, 0, age), x, y, life }));
+        else {
+          people = s.people.filter((p) => [p.id, p.tribe, p.x, p.y, p.at, p.work, p.age, p.life].every(Number.isFinite) && Array.isArray(p.path) && at(p.x, p.y) >= 0);
+          for (const p of people) if (p.at >= 0) claimed.add(p.at);
+          for (const [i, left] of s.fire) fire.set(i, left);
+          effects = s.effects; census = new Map(s.census); ids = s.ids; second = s.second; rng = s.rng; did = Array.isArray(s.done) ? s.done : [];
+        }
         return Math.max(0, (now - s.at) / 1000);
-      } catch { tile.fill(0); level.fill(0); owner.fill(0); tribes = []; people = []; return 0; }
+      } catch { tile.fill(0); level.fill(0); owner.fill(0); tribes = []; people = []; effects = []; fire.clear(); claimed.clear(); for (let n = (COLS / CHUNK) * (ROWS / CHUNK); n-- > 0;) dirty.add(n); return 0; }
     },
   };
   function hit(x: number, y: number) {

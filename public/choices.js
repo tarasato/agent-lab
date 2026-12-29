@@ -1,29 +1,47 @@
 // What the viewer chose for the map: islands that are hidden, favourites, places set by hand, the skins of the
-// computer nodes and the weather. It stays in this browser.
+// computer nodes and the weather. It stays in this browser, and shared.ts gives it to the other devices.
 import { countryKey } from '/lib/world.mjs';
 import { skins } from './skins.js';
 import { modes } from './weather.js';
 import { lights } from './shader.js';
 const STORE = 'agentlab.map', MANY = 200;
-/** `on` = false: nothing is read or written, and nothing is chosen. */
-export function createChoices(on) {
-    let saved = {};
-    if (on)
-        try {
-            saved = JSON.parse(localStorage.getItem(STORE) || '{}') || {};
-        }
-        catch { /* private mode */ }
+/** `on` = false: nothing is read or written, and nothing is chosen. `saved`: something was. */
+export function createChoices(on, saved) {
     const rows = (list) => (Array.isArray(list) ? list.filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[1]) : []);
     const isSkin = (v) => typeof v === 'string' && Object.hasOwn(skins, v);
-    const hidden = new Set(Array.isArray(saved.hidden) ? saved.hidden.filter((s) => typeof s === 'string') : []);
-    const kept = new Map(rows(saved.kept).filter(([, k]) => typeof k.sid === 'string' && typeof k.name === 'string'));
+    const hidden = new Set(), kept = new Map(), own = new Map();
     /** From the centre of the Datacenter to the corner of the island, by session and by country key. */
-    const places = new Map(rows(saved.places).filter(([, p]) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
-    const own = new Map(rows(saved.skins).filter((r) => isSkin(r[1])));
-    let all = isSkin(saved.skin) ? saved.skin : '';
-    let weather = !on ? 'clear' : modes.includes(saved.weather) ? saved.weather : 'random';
-    let light = lights.includes(saved.light) ? saved.light : 'off';
-    let wild = on && saved.wild !== false;
+    const places = new Map();
+    let all = '', weather = 'clear', light = 'off', wild = false;
+    function read() {
+        if (!on)
+            return;
+        let kv = {};
+        try {
+            kv = JSON.parse(localStorage.getItem(STORE) || '{}') || {};
+        }
+        catch { /* private mode */ }
+        for (const m of [hidden, kept, places, own])
+            m.clear();
+        if (Array.isArray(kv.hidden))
+            for (const s of kv.hidden)
+                if (typeof s === 'string')
+                    hidden.add(s);
+        for (const [key, k] of rows(kv.kept))
+            if (typeof k.sid === 'string' && typeof k.name === 'string')
+                kept.set(key, k);
+        for (const [key, p] of rows(kv.places))
+            if (Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
+                places.set(key, p);
+        for (const [key, skin] of rows(kv.skins))
+            if (isSkin(skin))
+                own.set(key, skin);
+        all = isSkin(kv.skin) ? kv.skin : '';
+        weather = modes.includes(kv.weather) ? kv.weather : 'random';
+        light = lights.includes(kv.light) ? kv.light : 'off';
+        wild = kv.wild !== false;
+    }
+    read();
     const asleep = new Map();
     function save() {
         if (!on)
@@ -39,6 +57,7 @@ export function createChoices(on) {
             localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather, light, wild }));
         }
         catch { /* private mode */ }
+        saved?.();
     }
     /** A favourite that the server no longer knows (it was started again, or had too many sessions): asleep, under its name. */
     function sleeper(key, { sid, name }) {
@@ -54,6 +73,8 @@ export function createChoices(on) {
     }
     return {
         hidden, kept, save,
+        /** What is chosen came from elsewhere: read it again. */
+        read,
         /** The state with the favourites that are missing from it. */
         complete(state) {
             if (!kept.size)
