@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en" data-login="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0f1c">
+<title>Agent Lab</title>
+<style>
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: #0b0f1c; color: #dfe6ff; font: 16px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  form { box-sizing: border-box; width: min(320px, calc(100vw - 32px)); padding: 22px; display: grid; gap: 12px; background: #121a2e; border: 1px solid #222c4a; border-radius: 10px; }
+  h1 { margin: 0; font-size: 16px; letter-spacing: 1px; text-transform: uppercase; color: #3ef0ff; }
+  label { font-size: 13px; color: #8892b5; }
+  input, button { box-sizing: border-box; width: 100%; padding: 10px 12px; font: inherit; color: #dfe6ff; background: #0b0f1c; border: 1px solid #222c4a; border-radius: 6px; }
+  button { cursor: pointer; background: #13223f; border-color: #3ef0ff; }
+  p { display: none; margin: 0; font-size: 13px; color: #ff5468; }
+  [data-login=wrong] .wrong, [data-login=slow] .slow { display: block; }
+</style>
+</head>
+<body>
+<form method="post" action="/login" enctype="text/plain">
+  <h1>Agent Lab</h1>
+  <label for="pwd">Password</label>
+  <input id="pwd" name="pwd" type="password" autocomplete="current-password" required autofocus>
+  <p class="wrong" role="alert">That is not the password.</p>
+  <p class="slow" role="alert">Too many wrong passwords. Try again in a minute.</p>
+  <button>Open</button>
+</form>
+</body>
+</html>

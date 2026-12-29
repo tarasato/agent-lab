@@ -3,12 +3,14 @@
 // or plays a demo, and streams lab events to browsers over SSE. No dependencies.
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createState, applyEvent, sessionPriority, snapshot } from './lib/state.mjs';
 import { sanitizeEvent, statuslineFields } from './lib/mapping.mjs';
+import { createLogin } from './lib/login.mjs';
 import { TranscriptTailer, latestProject, defaultProjectsRoot, openSessions, projectsRoots, readLatestUsage, rootFor, startFolder } from './lib/transcript.mjs';
 import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, recentSessions, runName, runPhases } from './lib/workflow.mjs';
 import { startDemo } from './lib/demo.mjs';
@@ -24,14 +26,17 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 const DEMO_SCENARIOS = ['default', 'swarm', 'world'];
 
+const PWD_MISSING = '--pwd needs a password (one that does not start with --)';
+
 export function parseArgs(argv) {
-  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false, lanOutput: false, lanAll: false };
+  const o = { port: Number(process.env.AGENT_LAB_PORT) || 6767, lan: false, demo: false, tail: false, project: null, projectsRoot: defaultProjectsRoot(), quiet: false, dev: false, lanOutput: false, lanAll: false, pwd: process.env.AGENT_LAB_PWD || null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '--lan') o.lan = true;
     else if (a === '--lan-output') o.lanOutput = true;
     else if (a === '--lan-all') o.lanAll = true;
+    else if (a === '--pwd') o.pwd = argv[++i] || '';
     else if (a === '--demo') { o.demo = 'default'; if (DEMO_SCENARIOS.includes(argv[i + 1])) o.demo = argv[++i]; }
     else if (a.startsWith('--demo=')) o.demo = DEMO_SCENARIOS.includes(a.slice(7)) ? a.slice(7) : 'default';
     else if (a === '--tail') { o.tail = true; if (argv[i + 1] && !argv[i + 1].startsWith('--')) o.project = argv[++i]; }
@@ -41,6 +46,7 @@ export function parseArgs(argv) {
     else if (a === '--dev') o.dev = true;
     else if (a === '--help' || a === '-h') o.help = true;
   }
+  if (!o.help && o.pwd !== null && (!o.pwd || (o.pwd.startsWith('--') && argv.includes('--pwd')))) throw new Error(PWD_MISSING); // never open by mistake
   return o;
 }
 
@@ -290,10 +296,11 @@ export function createLabServer(opts) {
     return localOnly(req) || (!!from && from === to && hostName(req) === from);
   }
   /**
-   * With --lan-all another device sees what this machine sees, if it asks for this machine by its address: a page
-   * from elsewhere that got a name for that address (DNS rebinding) does not pass.
+   * With --lan-all another device sees what this machine sees, if it asks for it by an address (its own one, or the
+   * public one in front of it): a page from elsewhere that got a name for that address (DNS rebinding) does not pass.
+   * With --pwd a name will do: such a page does not have the cookie.
    */
-  const seesAll = (req) => !!opts.lanAll && hostName(req) === String((req.socket && req.socket.localAddress) || '-').replace(/^::ffff:/, '');
+  const seesAll = (req) => !!opts.lanAll && (!!login || net.isIPv4(hostName(req)));
   /** May this browser see what background jobs wrote last? Other devices need --lan-output or --lan-all. */
   const seesOutput = (req) => !!opts.lanOutput || seesAll(req) || onThisMachine(req);
 
@@ -378,6 +385,7 @@ export function createLabServer(opts) {
     return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
   }
 
+  const login = opts.pwd ? createLogin(opts.pwd) : null;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     if (!hostAllowed(req)) { res.writeHead(403); return res.end('forbidden host'); }
@@ -410,6 +418,8 @@ export function createLabServer(opts) {
       });
       return;
     }
+
+    if (login && login.guard(req, res, url.pathname, () => fs.readFileSync(path.join(ROOT, 'public', 'login.html'), 'utf8'))) return;
 
     if (url.pathname === '/api/sounds' || url.pathname.startsWith('/sounds/')) return soundsRoute(req, res, url.pathname);
 
@@ -685,7 +695,7 @@ function lanAddresses() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('agent-lab [--port 6767] [--lan] [--lan-output] [--lan-all] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]');
+    console.log('agent-lab [--port 6767] [--lan] [--lan-output] [--lan-all] [--pwd password] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]');
     return;
   }
   // Dev mode under scripts/dev.mjs: state survives restarts through the supervisor (IPC, memory only).
@@ -712,7 +722,9 @@ async function main() {
     console.log('(hook posts are still accepted from this machine only)');
     if (opts.lanAll) console.log('(other devices also see the thought logs and the background jobs: command, script and output)');
     else if (opts.lanOutput) console.log('(other devices also see the last line that a background command wrote)');
+    if (!opts.pwd) console.log('(no password: whoever reaches this port sees the page; --pwd <password> asks for one)');
   }
+  if (opts.pwd) console.log('(every browser has to give the password first)');
   const bye = async () => {
     if (ipc) { clearTimeout(handoffTimer); await new Promise((r) => sendHandoff(r)); }
     await lab.close(); process.exit(0);

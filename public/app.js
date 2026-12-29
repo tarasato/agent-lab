@@ -259,6 +259,14 @@ function adopt(next) {
     pending = null;
     renderPanel(true);
 }
+/** A server with --pwd that was started again asks for the password again: show its login page. */
+async function locked() {
+    try {
+        if ((await fetch('/login')).status === 401)
+            location.reload();
+    }
+    catch { /* it is away */ }
+}
 const stream = keepOpen(() => {
     const es = new EventSource('/stream');
     es.addEventListener('snapshot', (e) => {
@@ -308,7 +316,7 @@ const stream = keepOpen(() => {
         schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
     });
     es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data)));
-    es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); stream.failed(); };
+    es.onerror = () => { sounds.reset(Infinity); connected = false; renderPanel(true); stream.failed(); void locked(); };
     es.onopen = () => { connected = true; stream.heard(20_000); };
     return es;
 });

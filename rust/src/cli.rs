@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const DEMO_SCENARIOS: &[&str] = &["default", "swarm", "world"];
 pub const DEFAULT_PORT: u16 = 6767;
 pub const USAGE: &str =
-    "agent-lab [--port 6767] [--lan] [--lan-output] [--lan-all] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]";
+    "agent-lab [--port 6767] [--lan] [--lan-output] [--lan-all] [--pwd password] [--demo[=default|swarm|world]] [--tail [project-folder]] [--projects-root dir] [--sounds dir] [--no-agents] [--dev]";
 
 /// Parsed options (parseArgs + hidden test flags).
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,8 @@ pub struct Opts {
     pub lan_output: bool,
     /// other devices see all that this machine sees (thought logs too)
     pub lan_all: bool,
+    /// the password of the page
+    pub pwd: Option<String>,
     /// Some("default" | "swarm" | "world") with --demo
     pub demo: Option<String>,
     pub tail: bool,
@@ -85,6 +87,8 @@ pub fn env_port(v: Option<&str>) -> u16 {
     check_port(env_port_num(v)).unwrap_or(DEFAULT_PORT)
 }
 
+pub const PWD_MISSING: &str = "--pwd needs a password (one that does not start with --)";
+
 /// `parseArgs(argv)`. `port_env` = $AGENT_LAB_PORT, `projects_root` = default projects root.
 /// Err for a port Node would fail to listen on (not with --help: Node prints the usage first).
 pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBuf) -> Result<Opts, String> {
@@ -94,6 +98,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
         lan: false,
         lan_output: false,
         lan_all: false,
+        pwd: None,
         demo: None,
         tail: false,
         project: None,
@@ -123,6 +128,7 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
             "--lan" => o.lan = true,
             "--lan-output" => o.lan_output = true,
             "--lan-all" => o.lan_all = true,
+            "--pwd" => o.pwd = Some(next(&mut i).unwrap_or_default()),
             "--demo" => {
                 o.demo = Some("default".into());
                 if let Some(n) = argv.get(i + 1).filter(|n| DEMO_SCENARIOS.contains(&n.as_str())) {
@@ -156,6 +162,9 @@ pub fn parse_args(argv: &[String], port_env: Option<&str>, projects_root: PathBu
             }
         }
         i += 1;
+    }
+    if !o.help && o.pwd.as_ref().is_some_and(|p| p.is_empty() || p.starts_with("--")) {
+        return Err(PWD_MISSING.into()); // never open by mistake
     }
     match check_port(port) {
         Ok(p) => o.port = p,
@@ -210,8 +219,8 @@ pub fn banner(port: u16, modes: &[String], project: Option<&str>) -> String {
     format!("Agent Lab running: http://localhost:{port}  (mode: {}{p})", modes.join(" + "))
 }
 
-/// The --lan lines printed after the banner. `output`: with --lan-output, `all`: with --lan-all.
-pub fn lan_lines(port: u16, addrs: &[String], output: bool, all: bool) -> Vec<String> {
+/// The --lan lines printed after the banner. `output`: with --lan-output, `all`: with --lan-all, `pwd`: with --pwd.
+pub fn lan_lines(port: u16, addrs: &[String], output: bool, all: bool, pwd: bool) -> Vec<String> {
     let urls: Vec<String> = addrs.iter().map(|a| format!("http://{a}:{port}")).collect();
     let mut lines = vec![
         format!("LAN mode: viewable from other devices at {}", urls.join(" , ")),
@@ -223,6 +232,9 @@ pub fn lan_lines(port: u16, addrs: &[String], output: bool, all: bool) -> Vec<St
         );
     } else if output {
         lines.push("(other devices also see the last line that a background command wrote)".to_string());
+    }
+    if !pwd {
+        lines.push("(no password: whoever reaches this port sees the page; --pwd <password> asks for one)".to_string());
     }
     lines
 }
@@ -398,8 +410,11 @@ mod tests {
         assert_eq!(js_number_arg("1e3"), 1000.0);
         assert!(js_number_arg("inf").is_nan());
         assert!(js_number_arg("12abc").is_nan());
-        assert_eq!(p(&["--port", "0"]).port, 0);
         let bad = |a: &[&str]| parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None, "/r".into());
+        for a in [&["--pwd"][..], &["--pwd", ""], &["--pwd", "--lan"]] {
+            assert_eq!(bad(a).unwrap_err(), PWD_MISSING, "never open by mistake");
+        }
+        assert_eq!(p(&["--port", "0"]).port, 0);
         assert_eq!(
             bad(&["--port"]).unwrap_err(),
             "options.port should be >= 0 and < 65536. Received type number (NaN)."
@@ -421,15 +436,15 @@ mod tests {
         );
         assert_eq!(banner(6870, &["demo".to_string()], None), "Agent Lab running: http://localhost:6870  (mode: demo)");
         assert_eq!(
-            lan_lines(6767, &["192.168.1.5".into(), "10.0.0.2".into()], false, false),
+            lan_lines(6767, &["192.168.1.5".into(), "10.0.0.2".into()], false, false, true),
             [
                 "LAN mode: viewable from other devices at http://192.168.1.5:6767 , http://10.0.0.2:6767".to_string(),
                 "(hook posts are still accepted from this machine only)".to_string(),
             ]
         );
-        assert_eq!(lan_lines(1, &[], false, false)[0], "LAN mode: viewable from other devices at ");
-        assert_eq!(lan_lines(1, &[], true, false).len(), 3);
-        assert!(lan_lines(1, &[], true, true)[2].contains("thought logs"));
+        assert_eq!(lan_lines(1, &[], false, false, true)[0], "LAN mode: viewable from other devices at ");
+        assert_eq!(lan_lines(1, &[], true, false, false).len(), 4);
+        assert!(lan_lines(1, &[], true, true, true)[2].contains("thought logs"));
         assert_eq!(
             no_project_message(Path::new("/x/projects")),
             "no Claude Code project transcripts found under /x/projects"

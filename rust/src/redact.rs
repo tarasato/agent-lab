@@ -125,7 +125,7 @@ static TEXT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (js_regex(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)(\S+)", "g"), "${1}***"),
         (
             js_regex(
-                r#"((?:^|\s)--(?:password|passwd|pass|passphrase|secret|token|api-key|key)(?:=|\s+))("[^"]*"|'[^']*'|\S+)"#,
+                r#"((?:^|\s)--(?:password|passwd|pwd|pass|passphrase|secret|token|api-key|key)(?:=|\s+))("[^"]*"|'[^']*'|\S+)"#,
                 "gi",
             ),
             "${1}***",

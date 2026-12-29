@@ -48,6 +48,8 @@ pub struct HttpOpts {
     pub lan_output: bool,
     /// other devices see all that this machine sees
     pub lan_all: bool,
+    /// the password of the page (--pwd)
+    pub login: Option<std::sync::Arc<super::login::Login>>,
     pub port: u16,
 }
 
@@ -163,10 +165,11 @@ pub fn on_this_machine(peer: IpAddr, local: Option<IpAddr>, host: Option<&str>) 
     thoughts_local(peer, host) || (local == Some(peer) && host_name(host) == peer.to_string())
 }
 
-/// With --lan-all another device sees what this machine sees, if it asks for this machine by its address: a page
-/// from elsewhere that got a name for that address (DNS rebinding) does not pass.
-pub fn by_address(local: Option<IpAddr>, host: Option<&str>) -> bool {
-    local.is_some_and(|ip| host_name(host) == ip.to_canonical().to_string())
+/// With --lan-all another device sees what this machine sees, if it asks for it by an address (its own one, or
+/// the public one in front of it): a page from elsewhere that got a name for that address (DNS rebinding) does not
+/// pass. With --pwd a name will do: such a page does not have the cookie.
+pub fn by_address(host: Option<&str>) -> bool {
+    host_name(host).parse::<Ipv4Addr>().is_ok()
 }
 
 /// The user's own sounds. Whoever sees the page hears them; only the page on this machine changes them.
@@ -582,6 +585,14 @@ pub async fn handle(
         return Ok(simple(StatusCode::NO_CONTENT, ""));
     }
 
+    let req = match &opts.login {
+        Some(login) => match login.guard(req, peer.ip(), &pathname, &opts.root).await? {
+            Ok(req) => req,
+            Err(answer) => return Ok(answer),
+        },
+        None => req,
+    };
+
     if pathname == "/api/sounds" || pathname.starts_with("/sounds/") {
         return sounds_route(req, peer, conn, &opts.sounds, &pathname).await;
     }
@@ -590,7 +601,7 @@ pub async fn handle(
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
-    let all = opts.lan_all && by_address(conn.local, header_str(&req, HOST).as_deref());
+    let all = opts.lan_all && (opts.login.is_some() || by_address(header_str(&req, HOST).as_deref()));
     if let Some((sid, aid)) = thoughts_path(&pathname) {
         let no = refuse(&req, peer, conn, all, sid, aid);
         return Ok(if let Some(no) = no { no } else { thoughts_route(&req, &lab, sid, aid).await });

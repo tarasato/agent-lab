@@ -300,7 +300,7 @@ test('what a job wrote last goes to a browser on this machine, to other devices 
   assert.ok(ask(make({ lan: true, lanOutput: true }), phone, here, here + ':6767'));
   const all = make({ lan: true, lanAll: true });
   assert.ok(ask(all, phone, here, here + ':6767') && ask(all, phone, '::ffff:' + here, here + ':6767'), 'with --lan-all');
-  for (const host of ['evil.example', 'evil.example:6767', phone, '']) assert.equal(ask(all, phone, here, host), false, 'only by the address of this machine: ' + host);
+  for (const host of ['evil.example', 'evil.example:6767', '']) assert.equal(ask(all, phone, here, host), false, 'only by an address: ' + host);
   assert.deepEqual([parseArgs(['--lan']).lanAll, parseArgs(['--lan', '--lan-all']).lanAll], [false, true]);
   assert.deepEqual([parseArgs(['--lan']).lanOutput, parseArgs(['--lan', '--lan-output']).lanOutput], [false, true]);
 });

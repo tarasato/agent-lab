@@ -44,6 +44,8 @@ async fn run() {
         return;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env_pwd = std::env::var_os("AGENT_LAB_PWD").filter(|p| !p.is_empty()).map(|p| p.to_string_lossy().into_owned());
+    let opts = cli::Opts { pwd: opts.pwd.clone().or(env_pwd), ..opts };
     let env_root = std::env::var_os("AGENT_LAB_ROOT").map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let root = cli::find_root(opts.root.as_deref(), env_root.as_deref(), exe.as_deref(), &cwd);
@@ -99,6 +101,7 @@ async fn run() {
         lan: opts.lan,
         lan_output: opts.lan_output,
         lan_all: opts.lan_all,
+        login: opts.pwd.clone().map(|p| Arc::new(agent_lab::server::login::Login::new(p))),
         port: opts.port,
     };
     if let Err(e) = http::serve(handle.clone(), http_opts).await {
@@ -123,9 +126,12 @@ async fn run() {
     };
     println!("{}", cli::banner(opts.port, &modes, project.as_deref()));
     if opts.lan {
-        for l in cli::lan_lines(opts.port, &cli::lan_addresses(), opts.lan_output, opts.lan_all) {
+        for l in cli::lan_lines(opts.port, &cli::lan_addresses(), opts.lan_output, opts.lan_all, opts.pwd.is_some()) {
             println!("{l}");
         }
+    }
+    if opts.pwd.is_some() {
+        println!("(every browser has to give the password first)");
     }
     wait_for_signal().await;
     if let Some(tx) = ipc_tx {

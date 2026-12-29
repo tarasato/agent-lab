@@ -190,13 +190,12 @@ fn local_only_needs_a_loopback_socket_and_a_loopback_host() {
 }
 
 #[test]
-fn lan_all_needs_the_address_of_this_machine() {
-    let ok = |local: &str, host: &str| by_address(Some(local.parse().unwrap()), Some(host));
-    assert!(ok("192.168.7.2", "192.168.7.2:6767") && ok("::ffff:192.168.7.2", "192.168.7.2"));
-    for host in ["evil.example", "evil.example:6767", "192.168.7.20", "", "localhost"] {
-        assert!(!ok("192.168.7.2", host), "{host}");
+fn lan_all_needs_an_address() {
+    assert!(by_address(Some("192.168.7.2:6767")) && by_address(Some("203.0.113.7")), "its own, or a public one");
+    for host in ["evil.example", "evil.example:6767", "192.168.7.2.nip.example", "", "localhost"] {
+        assert!(!by_address(Some(host)), "{host}");
     }
-    assert!(!by_address(None, Some("192.168.7.2")) && !by_address(Some("192.168.7.2".parse().unwrap()), None));
+    assert!(!by_address(None));
 }
 
 #[test]

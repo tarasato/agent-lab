@@ -6,6 +6,7 @@
 
 pub mod http;
 pub mod lab;
+pub mod login;
 pub mod sse;
 
 /// Files under lib/ the browser may load (keep in sync with SHARED_LIB in lib/live.mjs;

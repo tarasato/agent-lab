@@ -427,7 +427,7 @@ async function startServer(kind, { port, projects, proc, sys, sounds, epoch, ext
   const t0 = Date.now();
   for (;;) {
     if (srv.exited !== null) throw new Error(`${kind} server exited (${srv.exited}): ${srv.err.trim().slice(0, 500)}`);
-    try { const r = await request(port, { path: '/api/state' }); if (r.status === 200) break; } catch { /* not yet */ }
+    try { const r = await request(port, { path: '/api/state' }); if (r.status === 200 || r.status === 401) break; } catch { /* not yet */ }
     if (Date.now() - t0 > 15000) throw new Error(`${kind} server did not come up on ${port}: ${srv.err.trim().slice(0, 500)}`);
     await sleep(50);
   }
@@ -495,7 +495,7 @@ function openStream(port, frames, tag) {
   let buf = '';
   const st = { req, headers: null, ended: false };
   req.on('response', (res) => {
-    st.headers = { status: res.statusCode, contentType: res.headers['content-type'], cacheControl: res.headers['cache-control'], connection: res.headers.connection, accel: res.headers['x-accel-buffering'] };
+    st.headers = { status: res.statusCode, contentType: res.headers['content-type'], cacheControl: res.headers['cache-control'], connection: res.statusCode === 200 ? res.headers.connection : '(not a stream)', accel: res.headers['x-accel-buffering'] };
     res.setEncoding('utf8');
     res.on('data', (d) => {
       buf += d;
@@ -946,6 +946,17 @@ const SCENARIOS = [
           { ...list, headers: { Host: '$lan' } }, put('/sounds/b/b.wav', 'x', { Host: '$lan' }), drop('/sounds/b/a.wav', { Host: '$lan' }), { ...get('/sounds/b/a.wav'), headers: { Host: '$lan' } }, get('/sounds/b/b.wav'),
         ] },
         { name: 'deleted', http: [drop('/sounds/b/a.wav'), drop('/sounds/b/a.wav'), drop('/sounds/b'), drop('/sounds/b'), drop(set), get(`${set}/ding.wav`), list] },
+      ];
+    },
+  },
+  {
+    id: 23, name: '--pwd: the login page and nothing else, wrong passwords, then the wait', serverArgs: ['--lan', '--lan-all', '--pwd', 'open'],
+    steps: (E) => {
+      const login = (body) => ({ method: 'POST', path: '/login', body });
+      return [
+        { name: 'locked', http: ['/', '/?x=1', '/index.html', '/login', '/stream', '/api/state', '/app.js', '/none', { method: 'HEAD', path: '/' }, { method: 'PUT', path: '/sounds/b/a.wav', body: 'x' }, { path: '/', headers: { Cookie: 'agentlab_0=0; x' } }] },
+        { name: 'hooks still come in', http: [hook([ev(E, { type: 'stop' })])] },
+        { name: 'wrong ones', http: [login('pwd=x\r\n'), login('open'), login(''), login('pwd=open \r\n'), login('pwd=open\r\n\r\n'), login('pwd=open\r\n')] },
       ];
     },
   },

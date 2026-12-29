@@ -301,12 +301,12 @@ test('server: 404 for a bad aid, an unknown session or a path escape', async () 
   await lab.close();
 });
 
-test('server: with --lan-all another device reads thoughts, if it asks for this machine by its address', async () => {
+test('server: with --lan-all another device reads thoughts, if it asks for it by an address', async () => {
   const url = '/api/agent/sid1/main/thoughts', phone = { remoteAddress: '192.168.7.20', localAddress: '192.168.7.2' };
   const lab = setup({ lan: true, lanAll: true }), closed = setup({ lan: true });
   const ask = async (l, host) => (await fakeCall(l, { url, host, socket: { ...phone } })).status;
-  assert.equal(await ask(lab, '192.168.7.2:6767'), 200);
-  for (const host of ['evil.example', 'localhost', '192.168.7.20']) assert.equal(await ask(lab, host), 403, host);
+  for (const host of ['192.168.7.2:6767', '203.0.113.7:6767']) assert.equal(await ask(lab, host), 200, 'its own, or a public one');
+  for (const host of ['evil.example', 'localhost', '192.168.7.2.nip.example']) assert.equal(await ask(lab, host), 403, host);
   assert.equal(await ask(closed, '192.168.7.2:6767'), 403);
   await lab.close(); await closed.close();
 });
