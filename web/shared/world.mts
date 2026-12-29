@@ -85,16 +85,20 @@ export function isSleeping(s: Pick<Session, 'agents' | 'ended' | 'lastAt'> | nul
   return !!s.ended || now - (s.lastAt || 0) > SLEEP_MS;
 }
 
+/** What the viewer chose for the islands: the sessions whose island is hidden, and the country keys that stay when they are closed. */
+export interface Choice { hidden?: { has(sid: string): boolean }; kept?: { has(key: string): boolean } }
+export const countryKey = (s: Pick<Session, 'id' | 'country'>): string => s.country?.key || s.id;
+
 /**
- * The sessions that have a country: those that did some work. Of one folder that is every open one; a closed one
- * stays (asleep) only until another session works there, or its country would lie beside the new one under the same name.
+ * The sessions that have a country: those that did some work and are open. A closed one stays for SLEEP_MS,
+ * for good when its country is a favourite, and only until another session works in the same folder.
  */
-export function onMap(state: Pick<LabState, 'sessions'> | null | undefined): Session[] {
-  const all = Object.values<Session>(state?.sessions || {}).filter((s) => s.hasActivity), keep = new Map<string, Session>();
-  const keyOf = (s: Session) => s.country?.key || s.id;
+export function onMap(state: Pick<LabState, 'sessions'> | null | undefined, now = Date.now(), { hidden, kept }: Choice = {}): Session[] {
+  const all = Object.values<Session>(state?.sessions || {}).filter((s) => s.hasActivity && (!s.ended || now - (s.lastAt || 0) <= SLEEP_MS || kept?.has(countryKey(s))));
+  const first = new Map<string, Session>();
   const before = (a: Session, b: Session) => Number(!a.ended) - Number(!b.ended) || (a.lastAt || 0) - (b.lastAt || 0) || (a.id < b.id ? -1 : 1);
-  for (const s of all) { const k = keyOf(s), was = keep.get(k); if (!was || before(was, s) < 0) keep.set(k, s); }
-  return all.filter((s) => !s.ended || keep.get(keyOf(s)) === s);
+  for (const s of all) { const k = countryKey(s), was = first.get(k); if (!was || before(was, s) < 0) first.set(k, s); }
+  return all.filter((s) => (!s.ended || first.get(countryKey(s)) === s) && !hidden?.has(s.id));
 }
 
 /** Flag from the country key: 3-band pattern, band colours, rune glyph. */
@@ -113,8 +117,8 @@ export function flagFor(key: string, color: string): Flag {
  * Colour = hash(country key) over COUNTRY_COLORS, moved on when it equals one of the two
  * countries before it (neighbours on the map stay distinct).
  */
-export function countries(state: Pick<LabState, 'sessions'> | null | undefined, now = Date.now()): Country[] {
-  const list = onMap(state).sort((a, b) => (a.startedAt - b.startedAt) || (a.id < b.id ? -1 : 1));
+export function countries(state: Pick<LabState, 'sessions'> | null | undefined, now = Date.now(), choice: Choice = {}): Country[] {
+  const list = onMap(state, now, choice).sort((a, b) => (a.startedAt - b.startedAt) || (a.id < b.id ? -1 : 1));
   const out: Country[] = [];
   for (const s of list) {
     const key = (s.country && s.country.key) || s.id;
@@ -195,7 +199,7 @@ export function shelfPack(sizes: { w: number; h: number }[], { sea = SEA, aspect
  */
 export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'> = Country, K extends CityShape = City>(
   list: C[] | null | undefined,
-  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid, yard: (c as { yard?: boolean }).yard })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT }: { build?: (c: C) => K; sea?: number; aspect?: number } = {},
+  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid, yard: (c as { yard?: boolean }).yard })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT, place }: { build?: (c: C) => K; sea?: number; aspect?: number; place?: (c: C) => Point | undefined } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
   const sizes = cs.map((c) => ({ w: c.city.w, h: c.city.h }));
@@ -204,7 +208,7 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   if (!cs.length) packed = shelfPack(sizes, { sea, aspect });
   else {
     // the Datacenter sits at the exact centre of the world; the countries are packed around it
-    const rp = radialPack({ w: DC_W, h: DC_H }, sizes, { sea, aspect });
+    const rp = radialPack({ w: DC_W, h: DC_H }, sizes, { sea, aspect, at: cs.map((c) => place?.(c)) });
     const p = rp.hub;
     dc = { x: p.x, y: p.y, w: DC_W, h: DC_H, land: { x: p.x + DC_INSET, y: p.y + DC_INSET, w: DC_W - 2 * DC_INSET, h: DC_H - 2 * DC_INSET }, core: { x: p.x + DC_W / 2, y: p.y + DC_H / 2 } };
     packed = rp;
@@ -219,26 +223,42 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   return { w: packed.w, h: packed.h, countries: cs, bySid, dc, signature: worldSignature(list) };
 }
 
+type Box = { x: number; y: number; w: number; h: number };
+const apart = (b: Box, placed: Box[], sea: number) => placed.every((q) => b.x >= q.x + q.w + sea || q.x >= b.x + b.w + sea || b.y >= q.y + q.h + sea || q.y >= b.y + b.h + sea);
+/** The free spot for a rectangle of `size` that is nearest to `want`: there, or along the edge of what is in the way. */
+export function nearestSpot(placed: Box[], size: { w: number; h: number }, want: Point, sea = SEA): Point {
+  const at = { x: Math.round(want.x), y: Math.round(want.y) }, free = (p: Point) => apart({ ...p, w: size.w, h: size.h }, placed, sea);
+  if (free(at)) return at;
+  // the nearest one has each side either where it was wanted or against something
+  const xs = [at.x, ...placed.flatMap((q) => [q.x - sea - size.w, q.x + q.w + sea])], ys = [at.y, ...placed.flatMap((q) => [q.y - sea - size.h, q.y + q.h + sea])];
+  const far = (p: Point) => Math.hypot(p.x - want.x, p.y - want.y);
+  return xs.flatMap((x) => ys.map((y) => ({ x, y }))).sort((a, b) => far(a) - far(b)).find(free)!;
+}
+
 /**
  * Radial packing around a hub (the Datacenter): the hub lies at the centre, then every rectangle (in
  * order) takes the free spot touching an already placed one (any side, aligned to its start / middle
  * / end) that keeps the map smallest and closest to `aspect` around the hub — so the world grows in
  * rings around it, deterministic, `sea` between all coasts. The world box is symmetric about the
  * hub (sea around), so the hub's centre is the world's centre exactly.
+ * `at`: where a rectangle was put by hand, from the centre of the hub. Those go first; one that has no room there
+ * (it grew, or two want the same place) goes to the free spot that is nearest to it.
  * Returns {w, h, hub: {x, y}, pos: [{x, y}]}.
  */
-export function radialPack(hub: { w: number; h: number }, sizes: { w: number; h: number }[], { sea = SEA, aspect = WORLD_ASPECT }: { sea?: number; aspect?: number } = {}): { w: number; h: number; hub: Point; pos: Point[] } {
-  type Box = { x: number; y: number; w: number; h: number };
+export function radialPack(hub: { w: number; h: number }, sizes: { w: number; h: number }[], { sea = SEA, aspect = WORLD_ASPECT, at = [] }: { sea?: number; aspect?: number; at?: (Point | undefined)[] } = {}): { w: number; h: number; hub: Point; pos: Point[] } {
   // hub centred on (0, 0) while packing
   const hx = -Math.round(hub.w / 2), hy = -Math.round(hub.h / 2);
   const placed: Box[] = [{ x: hx, y: hy, w: hub.w, h: hub.h }];
   const ext = (b: Box) => ({ ex: Math.max(Math.abs(b.x), Math.abs(b.x + b.w)), ey: Math.max(Math.abs(b.y), Math.abs(b.y + b.h)) });
   let ex = Math.max(-hx, hx + hub.w), ey = Math.max(-hy, hy + hub.h);
-  const free = (b: Box) => placed.every((q) => b.x >= q.x + q.w + sea || q.x >= b.x + b.w + sea || b.y >= q.y + q.h + sea || q.y >= b.y + b.h + sea);
-  const pos: Point[] = [];
-  for (const s of sizes) {
+  const free = (b: Box) => apart(b, placed, sea);
+  const pos: Point[] = new Array(sizes.length);
+  const order = sizes.map((_, i) => i).sort((a, b) => Number(!at[a]) - Number(!at[b]) || a - b);
+  for (const i of order) {
+    const s = sizes[i], want = at[i];
     let best: { b: Box; cost: number; ex: number; ey: number } | null = null;
-    for (const q of placed) {
+    if (want) { const b = { ...nearestSpot(placed, s, want, sea), w: s.w, h: s.h }, e = ext(b); best = { b, cost: 0, ex: Math.max(ex, e.ex), ey: Math.max(ey, e.ey) }; }
+    else for (const q of placed) {
       const xs = [q.x, q.x + Math.round((q.w - s.w) / 2), q.x + q.w - s.w];
       const ys = [q.y, q.y + Math.round((q.h - s.h) / 2), q.y + q.h - s.h];
       const cands: Box[] = [];
@@ -253,7 +273,7 @@ export function radialPack(hub: { w: number; h: number }, sizes: { w: number; h:
       }
     }
     placed.push(best!.b); ex = best!.ex; ey = best!.ey;
-    pos.push({ x: best!.b.x, y: best!.b.y });
+    pos[i] = { x: best!.b.x, y: best!.b.y };
   }
   const W = 2 * (ex + sea), H = 2 * (ey + sea);
   const ox = ex + sea, oy = ey + sea;
@@ -485,8 +505,8 @@ export const FOCUS_QUIET_MS = 30 * 1000; // the auto-picked country is kept whil
  * FOCUS_QUIET_MS, so two busy sessions do not take turns on every event (each swap changed the
  * board, the panel and the camera's top margin: the world jumped up and down).
  */
-export function stickyFocus(state: Pick<LabState, 'sessions'> | null | undefined, prev: string | null | undefined, now = Date.now(), quietMs = FOCUS_QUIET_MS): string | null {
-  const ss = onMap(state), p = ss.find((s) => s.id === prev);
+export function stickyFocus(state: Pick<LabState, 'sessions'> | null | undefined, prev: string | null | undefined, now = Date.now(), quietMs = FOCUS_QUIET_MS, choice: Choice = {}): string | null {
+  const ss = onMap(state, now, choice), p = ss.find((s) => s.id === prev);
   if (p && !p.ended && now - (p.lastAt || 0) <= quietMs) return prev!;
   let best: Session | null = null;
   for (const s of ss) if (!best || (s.lastAt || 0) > (best.lastAt || 0)) best = s;

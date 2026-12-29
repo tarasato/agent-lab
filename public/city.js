@@ -27,9 +27,14 @@ import * as NA from './node-art.js';
 import * as M from './magic.js';
 import { screenContext } from './canvas.js';
 import * as G from './golems.js';
+import { createChoices } from './choices.js';
+import { skins } from './skins.js';
+import { blend, drawWeather, modes, newMix, weatherAt } from './weather.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import { I18N } from './i18n.js';
+/** How far from the Datacenter an island can be put (world px). */
+const PLACE_MAX = 5000;
 const MIN_DWELL = 1100;
 const TALK_MS = 4500;
 const MAIL_MS = 7000;
@@ -70,10 +75,12 @@ const GLYPHS = {
 const GLYPH_COLOR = { btop: '#7dff6a', guide: '#ff9bea', panel: '#3ef0ff' };
 export function createWorld(env) {
     const { view, now } = env;
-    const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island, jobs: env.T.jobs || I18N.en.jobs };
-    const getState = env.getState || (() => ({ sessions: {}, links: [] }));
+    const T = { ...env.T, runs: env.T.runs || I18N.en.runs, island: env.T.island || I18N.en.island, map: env.T.map || I18N.en.map, jobs: env.T.jobs || I18N.en.jobs };
+    const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    const choices = createChoices(!!env.islands);
+    const getState = () => choices.complete(env.getState ? env.getState() : { sessions: {}, links: [] });
     // sid may be null / undefined (nothing selected): no session then
-    const getSession = (sid) => (env.getSession ? env.getSession(sid) : (getState().sessions || {})[sid]) || null;
+    const getSession = (sid) => (env.getSession && env.getSession(sid)) || (getState().sessions || {})[sid] || null;
     const getNames = (sid) => (env.getNames ? env.getNames(sid) : {}) || {};
     const looks = env.looks, effectiveStation = env.effectiveStation;
     const showTip = env.showTip || (() => { }); // long-press (touch) = what a mouse sees on hover
@@ -203,6 +210,11 @@ export function createWorld(env) {
                     overrides.set(sid, style);
         }
         catch { /* private mode */ }
+    /** A colour for the board of the selected country. */
+    function changeSkin(sid, skin) { const K = countries.get(sid); if (K) {
+        choices.setSkin(foldKey(K), skin);
+        changed(true);
+    } }
     function changeStyle(sid, style) {
         if (sid) {
             if (style === 'node' || style === 'city')
@@ -243,6 +255,125 @@ export function createWorld(env) {
         picker.addEventListener('change', () => changeStyle(null, picker.value));
         bar.append(picker);
     }
+    // ---------------------------------------------------------- the map menu: weather, colours, places, hidden islands
+    let moving = false;
+    const menu = document.createElement('div'), menuButton = document.createElement('button'), moveBar = document.createElement('div');
+    const option = (v, label, now) => `<option value="${v}"${v === now ? ' selected' : ''}>${esc(label)}</option>`;
+    /** Sessions whose island is hidden and would be on the map. */
+    const hiddenNow = () => { const st = getState(); return W.onMap(st, now(), { kept: choices.kept }).filter((s) => choices.hidden.has(s.id)); };
+    let menuSig = '';
+    function renderMenu() {
+        if (!env.islands)
+            return;
+        const gone = hiddenNow(), M0 = T.map;
+        menuButton.dataset.n = gone.length ? String(gone.length) : '';
+        if (menu.hidden) {
+            menuSig = '';
+            return;
+        }
+        const sky = weatherAt(choices.weather, now()), auto = choices.weather === 'random' || choices.weather === 'cycle';
+        const html = `<div class="row"><b>${esc(M0.title)}</b><button type="button" class="x-close" data-do="close" aria-label="${esc(M0.close)}">✕</button></div>
+      <label>${esc(M0.weather)}<select data-pick="weather">${modes.map((v) => option(v, M0.kinds[v], choices.weather)).join('')}</select></label>
+      ${auto ? `<div class="sub">${esc(M0.now)}: ${esc(M0.kinds[sky])}</div>` : ''}
+      <label>${esc(M0.skinAll)}<select data-pick="skin">${option('', M0.skinAuto, choices.skin)}${Object.keys(skins).map((v) => option(v, M0.skins[v], choices.skin)).join('')}</select></label>
+      <div class="btns"><button type="button" data-do="move">${esc(M0.move)}</button><button type="button" data-do="arrange"${choices.placed ? '' : ' disabled'}>${esc(M0.arrange)}</button></div>
+      <div class="row head"><b>${esc(M0.hidden)}${gone.length ? ` (${gone.length})` : ''}</b>${gone.length > 1 ? `<button type="button" data-do="all">${esc(M0.showAll)}</button>` : ''}</div>
+      ${gone.map((s) => `<div class="row"><span>${esc(s.country?.name || s.label || s.id.slice(0, 8))}</span><button type="button" data-show="${esc(s.id)}">${esc(M0.show)}</button></div>`).join('') || `<div class="sub">${esc(M0.none)}</div>`}`;
+        if (html !== menuSig) {
+            menu.innerHTML = html;
+            menuSig = html;
+        }
+    }
+    function openMenu(open) { menu.hidden = !open; menuButton.setAttribute('aria-expanded', String(open)); renderMenu(); }
+    /** Something on the map was chosen: lay it out again. `skins` = the boards only need new paint. */
+    function changed(paint = false) {
+        if (paint) {
+            for (const K of countries.values())
+                if (K.node) {
+                    K.staticLayer = null;
+                    K.sleepLayer = null;
+                }
+            mini = null;
+        }
+        else {
+            worldSig = null;
+            refreshWorld(now(), true);
+        }
+        renderCard();
+        renderMenu();
+    }
+    function hide(sid, yes) {
+        choices.hide(sid, yes);
+        if (yes && selected && sidOf(selected) === sid)
+            selected = null;
+        changed();
+    }
+    function setMoving(on) {
+        if (on === moving)
+            return;
+        moving = on;
+        moveBar.hidden = !on;
+        if (on) {
+            select(null);
+            openMenu(false);
+            overview();
+            mode = 'manual';
+        }
+        else {
+            endDrag();
+            mode = 'auto';
+        }
+    }
+    if (env.islands) {
+        menuButton.type = 'button';
+        menuButton.id = 'map-button';
+        menuButton.title = T.map.title;
+        menuButton.setAttribute('aria-label', T.map.title);
+        menuButton.setAttribute('aria-expanded', 'false');
+        menuButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17c1.5 1.4 3 1.4 4.5 0s3-1.4 4.5 0 3 1.4 4.5 0 3-1.4 4.5 0"/><path d="M5 14c1.6-3.6 4-5 7-5s5.4 1.4 7 5"/><path d="M12 9V4l5 1.7-5 1.8"/></svg>';
+        menuButton.addEventListener('click', () => openMenu(!!menu.hidden));
+        bar.append(menuButton);
+        menu.id = 'map-menu';
+        menu.hidden = true;
+        moveBar.className = 'move-bar';
+        moveBar.hidden = true;
+        moveBar.innerHTML = `<span>${esc(T.map.moving)}</span><button type="button">${esc(T.map.done)}</button>`;
+        moveBar.addEventListener('click', (e) => { if (e.target.closest('button'))
+            setMoving(false); });
+        wrap.append(menu, moveBar);
+        menu.addEventListener('change', (e) => {
+            const el = e.target;
+            if (el.dataset.pick === 'weather') {
+                choices.weather = el.value;
+                renderMenu();
+            }
+            if (el.dataset.pick === 'skin') {
+                choices.setSkin(null, el.value);
+                changed(true);
+            }
+        });
+        menu.addEventListener('click', (e) => {
+            const b = e.target.closest('button');
+            if (!b)
+                return;
+            if (b.dataset.show)
+                hide(b.dataset.show, false);
+            if (b.dataset.do === 'close')
+                openMenu(false);
+            if (b.dataset.do === 'all') {
+                for (const s of hiddenNow())
+                    choices.hide(s.id, false);
+                changed();
+            }
+            if (b.dataset.do === 'move')
+                setMoving(true);
+            if (b.dataset.do === 'arrange') {
+                choices.unplace();
+                changed();
+                overview();
+            }
+        });
+    }
     bar.addEventListener('click', (e) => {
         const b = e.target.closest('button');
         if (!b)
@@ -257,12 +388,24 @@ export function createWorld(env) {
         if (!b)
             return;
         cardHeld = false; // the click has landed: the card may change now
+        if (b.dataset.skin !== undefined && selected?.sid)
+            changeSkin(selected.sid, b.dataset.skin);
         if (b.dataset.style && selected?.sid)
             changeStyle(selected.sid, b.dataset.style);
         if (b.dataset.aid && selected?.sid) {
             const sid = selected.sid;
             select({ kind: 'house', sid, id: b.dataset.aid });
             openThoughts(sid, b.dataset.aid);
+        }
+        const K = selected && countries.get(sidOf(selected));
+        if (K && b.dataset.act === 'hide') {
+            hide(K.sid, true);
+            return;
+        }
+        if (K && b.dataset.act === 'keep') {
+            const key = foldKey(K);
+            choices.keep(key, choices.kept.has(key) ? null : { sid: K.sid, name: K.wc.name });
+            changed();
         }
         if (b.dataset.act === 'close')
             select(null);
@@ -323,7 +466,7 @@ export function createWorld(env) {
             return; // a burst of events: at most 20 rebuild checks a second
         listAt = nowMs;
         stateSig = fp;
-        const list = W.countries(st, nowMs);
+        const list = W.countries(st, nowMs, choices);
         nextRemoval = Infinity;
         for (const c of list) {
             let K = countries.get(c.sid);
@@ -375,12 +518,16 @@ export function createWorld(env) {
             return node ? c.sid + '#node:' + node.width + '/' + node.height : W.worldSignature([c]);
         }).join('||');
         if (sig !== worldSig) {
-            world = W.buildWorld(list, { build: c => {
+            const was = world.dc?.core, placeOf = choices.placer(list.map((c) => c.sid));
+            world = W.buildWorld(list, { place: c => placeOf(c.sid, c.key), build: c => {
                     const board = countries.get(c.sid).node;
                     return board ? N.parcel(board, c.sid) : C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid, yard: c.yard });
                 } });
             worldSig = sig;
             mini = null;
+            // the map is measured from its corner, and that moves when the map grows: what is in the picture stays there
+            if (was && world.dc)
+                shift(world.dc.core.x - was.x, world.dc.core.y - was.y);
             terrain = W.buildTerrain(world);
             terrainLayer = null;
             for (const c of world.countries) {
@@ -449,6 +596,26 @@ export function createWorld(env) {
                 selected = null;
                 card.hidden = true;
             }
+        }
+    }
+    function shift(dx, dy) {
+        if (!dx && !dy)
+            return;
+        const by = (p) => ({ ...p, x: p.x + dx, y: p.y + dy });
+        if (cam)
+            cam = by(cam);
+        if (drag?.cam0)
+            drag.cam0 = by(drag.cam0);
+        if (drag?.island) {
+            drag.island.at &&= by(drag.island.at);
+            drag.island.spot &&= by(drag.island.spot);
+        }
+        if (pinch)
+            pinch.cam0 = by(pinch.cam0);
+        for (const m of messengers) {
+            m.pts = m.pts.map(by);
+            if (m.ctl)
+                m.ctl = by(m.ctl);
         }
     }
     /** How far the pier and the river mouths reach to the sea (world map terrain, walked in 4 px steps). */
@@ -1463,6 +1630,30 @@ export function createWorld(env) {
         return { x: ((p.x - m.x) / m.w) * world.w, y: ((p.y - m.y) / m.h) * world.h };
     }
     const within = (p, r) => !!r && p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h;
+    /** The island under a point of the canvas, by its board or its land, held where it was touched. */
+    function grabbed(p) {
+        const w = C.screenToWorld(cam, p.x, p.y, view.width), sid = boardAt(p)?.sid;
+        const K = [...countries.values()].find((c) => c.wc && c.city && (sid ? c.sid === sid : within({ x: w.x - c.wc.x, y: w.y - c.wc.y }, c.city.land)));
+        return K ? { K, x: w.x - K.wc.x, y: w.y - K.wc.y } : null;
+    }
+    /** An island follows the finger; `spot` = where there is room for it. */
+    function carry(h, p) {
+        const w = C.screenToWorld(cam, p.x, p.y, view.width), dc = world.dc, near = (v, mid) => Math.max(mid - PLACE_MAX, Math.min(mid + PLACE_MAX, v));
+        h.at = { x: near(w.x - h.x, dc.core.x), y: near(w.y - h.y, dc.core.y) };
+        h.spot = W.nearestSpot([dc, ...world.countries.filter((c) => c.sid !== h.K.sid)], h.K.wc, h.at);
+    }
+    /** It stays there, and all others where they are now. */
+    function putDown({ K, spot }) {
+        const core = world.dc?.core;
+        if (!spot || !core || !countries.has(K.sid))
+            return;
+        for (const c of [...world.countries].sort((a, b) => Number(a.sid === K.sid) - Number(b.sid === K.sid))) {
+            const { x, y } = c.sid === K.sid ? spot : c;
+            choices.put(c.sid, c.key, { x: x - core.x, y: y - core.y });
+        }
+        choices.save();
+        changed();
+    }
     const boardAt = (p) => banners.find((b) => within(p, b));
     // One finger zooms too: tap, touch again and slide (or let go: a step closer). So a tap on the map waits a
     // moment for a second one before it counts; a tap on a button, a herald board or a panel does not.
@@ -1493,7 +1684,9 @@ export function createWorld(env) {
             const bn = !compassAt(p) && !(procsOpen && within(p, procsBox)) ? boardAt(p) : null;
             const BK = bn && bn.open && !within(p, bn.fold) ? countries.get(bn.sid) : null;
             const at = zoom || compassAt(p) || (procsOpen && within(p, procsBox)) ? null : pick(p, drag.touch), sized = at?.kind === 'size' ? banners.find((b) => b.sid === at.sid) : null;
-            if (sized) {
+            if (moving && !zoom)
+                drag.island = at?.ui ? null : grabbed(p);
+            else if (sized) {
                 const K = countries.get(sized.sid), w = C.screenToWorld(cam, sized.x, sized.y, view.width);
                 drag.size = { K, ...w, left: sized.x, top: sized.y, from: sizeOf(K), by: sized.w + sized.h };
             }
@@ -1560,6 +1753,17 @@ export function createWorld(env) {
             }
             return;
         }
+        if (drag && pointers.size === 1 && drag.island) {
+            if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) {
+                clearTimeout(drag.timer);
+                drag.moved = true;
+                view.style.cursor = 'grabbing';
+                hideTip();
+            }
+            if (drag.moved)
+                carry(drag.island, p);
+            return;
+        }
         if (drag && pointers.size === 1 && drag.board) {
             const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
             if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) {
@@ -1605,13 +1809,18 @@ export function createWorld(env) {
         pointers.delete(e.pointerId);
         if (pointers.size < 2)
             pinch = null;
-        if (drag && (drag.board || drag.size) && drag.moved)
+        if (drag?.island && drag.moved) {
+            if (e.type === 'pointerup')
+                putDown(drag.island);
+        }
+        else if (drag && (drag.board || drag.size) && drag.moved)
             saveDrag(drag); // a herald board was dragged: remember where, or how big
         else if (drag && drag.long && pointers.size === 0)
             hovered = null; // the long-press was not a tap
         else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
             const m = miniHit(p), hit = m ? null : pick(p, drag.touch);
-            if (drag.zoom)
+            if (moving && !drag.zoom && !m && !hit?.ui) { /* only a drag counts */ }
+            else if (drag.zoom)
                 zoomBy(1.8, p.x / view.width, p.y / view.height);
             else if (m) {
                 mode = 'manual';
@@ -1786,6 +1995,14 @@ export function createWorld(env) {
             zoomBy(1 / 1.4);
             return true;
         }
+        if (e.key === 'Escape' && moving) {
+            setMoving(false);
+            return true;
+        }
+        if (e.key === 'Escape' && !menu.hidden && env.islands) {
+            openMenu(false);
+            return true;
+        }
         if (e.key === 'Escape' && procsOpen) {
             procsOpen = false;
             boardHot = null;
@@ -1837,7 +2054,7 @@ export function createWorld(env) {
      */
     function layerOf(K) {
         if (!K.staticLayer) {
-            K.staticLayer = K.node ? NA.buildNodeStatic(K.city, K.node) : CA.buildCityStatic(K.city, C.STATIC_MAX);
+            K.staticLayer = K.node ? NA.buildNodeStatic(K.city, K.node, choices.skinOf(foldKey(K)) || undefined) : CA.buildCityStatic(K.city, C.STATIC_MAX);
             K.sleepLayer = null;
             K.layerBuilds = (K.layerBuilds || 0) + 1;
         }
@@ -2058,6 +2275,8 @@ export function createWorld(env) {
                 }
         return list;
     }
+    const sky0 = newMix();
+    let skyOn = false; // how much there is of each kind of weather
     let restBs = 0; // the buffer scale of the last frame
     function draw(nowMs, nowP) {
         const t = tSec;
@@ -2149,6 +2368,12 @@ export function createWorld(env) {
             bctx.globalAlpha = 1;
         }
         bctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (env.islands) {
+            blend(sky0, weatherAt(choices.weather, nowMs), lastDt, !skyOn);
+            skyOn = true;
+            if (sky0.clear < 1)
+                drawWeather(bctx, sky0, { w: bw, h: bh, x: ix, y: iy, scale: bs, dot: Math.max(1, Math.round((1.4 * dpr() * bs) / k)) }, t, reduced.matches);
+        }
         vctx.setTransform(1, 0, 0, 1, 0, 0);
         vctx.imageSmoothingEnabled = false;
         vctx.fillStyle = CA.CPAL.void;
@@ -2381,6 +2606,8 @@ export function createWorld(env) {
             M.drawBeam(c, pad, age, reduced.matches);
             c.restore();
         }
+        if (moving)
+            drawMoving(c, k, D);
         drawCompass(c);
         minimap(c, D);
         drawProcsPanel(c, D); // over the minimap (it has its own ✕)
@@ -2403,6 +2630,32 @@ export function createWorld(env) {
             c.fillStyle = '#c7cfe8';
             c.fillText(T.empty, view.width / 2, view.height * 0.6);
         }
+    }
+    /** Every island that can be moved has a frame; the one in the hand is seen where it is held, over a frame where it will lie. */
+    function drawMoving(c, k, D) {
+        const held = drag?.moved ? drag.island : null;
+        c.save();
+        c.lineWidth = 2 * D;
+        c.setLineDash([8 * D, 6 * D]);
+        for (const K of countries.values()) {
+            if (!K.wc || !K.city)
+                continue;
+            const L = K.city.land, mine = held?.K === K, p = S(K.wc.x + L.x, K.wc.y + L.y, k);
+            c.strokeStyle = mine ? '#ffffff55' : A.hexA(K.wc.color, 0.9);
+            c.strokeRect(p.x, p.y, L.w * k, L.h * k);
+        }
+        if (held?.at && held.spot && held.K.wc) {
+            const { K, at, spot } = held, L = K.city.land, a = S(at.x, at.y, k), z = S(spot.x + L.x, spot.y + L.y, k);
+            c.setLineDash([]);
+            c.lineWidth = 3 * D;
+            c.strokeStyle = '#7dffb2';
+            c.fillStyle = '#7dffb226';
+            c.fillRect(z.x, z.y, L.w * k, L.h * k);
+            c.strokeRect(z.x, z.y, L.w * k, L.h * k);
+            c.globalAlpha = 0.75;
+            c.drawImage(K.node ? layerOf(K) : villageOf(K), a.x, a.y, K.city.w * k, K.city.h * k);
+        }
+        c.restore();
     }
     /** The work done in a house of a village: its colour, how many are at it, and when a call last reached it. */
     function workAt(K, id) {
@@ -2845,10 +3098,11 @@ export function createWorld(env) {
             || W.spansAt(inSea, y / k, (y + h) / k).some(([a, z]) => a * k < x + w && z * k > x);
         // the island that the camera frames (null = all of them)
         const solo = dcFly ? '' : countries.size === 1 ? list[0].sid : flySid;
+        const starred = (K) => (choices.kept.has(foldKey(K)) ? '★ ' : '') + K.wc.name;
         const byHand = (K) => boardFold[foldKey(K)] === 'open';
         const out = list.map((K) => {
             const s = getSession(K.sid);
-            const b = { K, box: { x: 0, y: 0, w: 0, h: low }, full: K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : ''), name: K.wc.name, max: text(K.city.land.w * k), fw: 0, bfs: 0, status: statusSegs(K, nowMs), sfs: own.sfs, rowH: 0,
+            const b = { K, box: { x: 0, y: 0, w: 0, h: low }, full: starred(K) + (K.sleeping ? ` · ${T.city.asleep}` : ''), name: starred(K), max: text(K.city.land.w * k), fw: 0, bfs: 0, status: statusSegs(K, nowMs), sfs: own.sfs, rowH: 0,
                 lines: s && (byHand(K) || (!tooFar(k) && !isFolded(K))) ? boardLines(s, nowMs) : null, lf: 0, lh: 0, moved: false };
             size(b);
             place(b);
@@ -3335,7 +3589,6 @@ export function createWorld(env) {
         c.strokeRect(m.x + Math.max(0, cam.x) * sx, m.y + Math.max(0, cam.y) * sx, Math.min(world.w, cam.w) * sx, Math.min(world.h, cam.w / aspect()) * sx);
     }
     // ---------------------------------------------------------- info card (DOM)
-    const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     const fmtDur = (ms) => { const s0 = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s0 / 3600), m = Math.floor((s0 % 3600) / 60), x = s0 % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
     const fmtTok = (n) => (!n ? '0' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
     // The card is rebuilt only when its content changes; the running time is written into its
@@ -3483,9 +3736,16 @@ export function createWorld(env) {
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button></div>`;
             if (env.islands) {
+                const star = choices.kept.has(foldKey(K));
+                html += `<div class="island-options"><button type="button" data-act="keep" aria-pressed="${star}" title="${esc(T.map.keepTip)}">${star ? '★' : '☆'} ${esc(T.map.keep)}</button>
+          <button type="button" data-act="hide" title="${esc(T.map.hideTip)}">${esc(T.map.hide)}</button></div>`;
                 const value = overrides.get(K.sid) || 'random';
                 html += `<div class="island-options">${esc(T.island.style)} ` +
                     ['city', 'node', 'random'].map(v => `<button type="button" data-style="${v}" aria-pressed="${value === v}"${policy !== 'mixed' ? ' disabled' : ''}>${esc(T.island[v])}</button>`).join(' ') + '</div>';
+                if (K.node) {
+                    const own = choices.ownSkin(foldKey(K));
+                    html += `<div class="island-options">${esc(T.map.skin)} <button type="button" data-skin="" aria-pressed="${!own}">${esc(T.map.skinOwn)}</button> ` + Object.entries(skins).map(([v, p]) => `<button type="button" class="swatch" data-skin="${v}" aria-pressed="${own === v}" aria-label="${esc(T.map.skins[v])}" title="${esc(T.map.skins[v])}" style="background:${p.base};border-color:${p.edge}"></button>`).join('') + '</div>';
+                }
             }
         }
         else {
@@ -3508,7 +3768,8 @@ export function createWorld(env) {
         card.hidden = false;
     }
     setInterval(() => { if (active && selected)
-        renderCard(); }, 500);
+        renderCard(); if (active)
+        renderMenu(); }, 500);
     // ---------------------------------------------------------- frame
     let lastDt = 0.016;
     function simulate(dt, drawing) {
@@ -3558,6 +3819,8 @@ export function createWorld(env) {
             }
             else {
                 panel.close();
+                setMoving(false);
+                openMenu(false);
                 card.hidden = true;
                 pointers.clear();
                 endDrag();
@@ -3594,6 +3857,8 @@ export function createWorld(env) {
         compassRight() { const b = compassBox(); return b.x + b.w + 3 * dpr(); },
         overview,
         get focusSid() { return focusSid; },
+        /** What the viewer chose, and the sessions with its favourites: what else shows the islands goes by them too. */
+        choices, get state() { return getState(); },
         /** Select (and follow) an agent from the side panel. */
         focusAgent(aid, sid = hudSid()) {
             const K = countries.get(sid);

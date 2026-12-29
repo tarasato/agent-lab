@@ -1,0 +1,104 @@
+// What the viewer chose for the map: islands that are hidden, favourites, places set by hand, the skins of the
+// computer nodes and the weather. It stays in this browser.
+import { countryKey } from '/lib/world.mjs';
+import { skins } from './skins.js';
+import { modes } from './weather.js';
+const STORE = 'agentlab.map', MANY = 200;
+/** `on` = false: nothing is read or written, and nothing is chosen. */
+export function createChoices(on) {
+    let saved = {};
+    if (on)
+        try {
+            saved = JSON.parse(localStorage.getItem(STORE) || '{}') || {};
+        }
+        catch { /* private mode */ }
+    const rows = (list) => (Array.isArray(list) ? list.filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[1]) : []);
+    const isSkin = (v) => typeof v === 'string' && Object.hasOwn(skins, v);
+    const hidden = new Set(Array.isArray(saved.hidden) ? saved.hidden.filter((s) => typeof s === 'string') : []);
+    const kept = new Map(rows(saved.kept).filter(([, k]) => typeof k.sid === 'string' && typeof k.name === 'string'));
+    /** From the centre of the Datacenter to the corner of the island, by session and by country key. */
+    const places = new Map(rows(saved.places).filter(([, p]) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)));
+    const own = new Map(rows(saved.skins).filter((r) => isSkin(r[1])));
+    let all = isSkin(saved.skin) ? saved.skin : '';
+    let weather = !on ? 'clear' : modes.includes(saved.weather) ? saved.weather : 'random';
+    const asleep = new Map();
+    function save() {
+        if (!on)
+            return;
+        // the oldest go first: a session that is gone never comes back under its id
+        for (const m of [hidden, places, own])
+            for (const k of m.keys()) {
+                if (m.size <= MANY)
+                    break;
+                m.delete(k);
+            }
+        try {
+            localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather }));
+        }
+        catch { /* private mode */ }
+    }
+    /** A favourite that the server no longer knows (it was started again, or had too many sessions): asleep, under its name. */
+    function sleeper(key, { sid, name }) {
+        let s = asleep.get(key);
+        if (!s || s.id !== sid) {
+            const main = { id: 'main', sid, kind: 'head', label: '', agentType: '', phase: '', batch: '', status: 'idle', station: 'coffee', summary: '', tool: '', since: 0, startedAt: 0, endedAt: null, lastAt: 0,
+                tools: {}, toolTotal: 0, tokens: { ctx: 0, out: 0 }, result: null, repo: '', waiting: false };
+            s = { id: sid, label: name, startedAt: 0, lastAt: 0, ended: true, hasActivity: true, agents: { main }, pendingLabels: [], spawns: {}, talk: null, mail: null,
+                status: { model: '', branch: '', add: 0, del: 0 }, sl: null, repos: {}, homeRepo: '', country: { name, key } };
+            asleep.set(key, s);
+        }
+        return s;
+    }
+    return {
+        hidden, kept, save,
+        /** The state with the favourites that are missing from it. */
+        complete(state) {
+            if (!kept.size)
+                return state;
+            const there = new Set(Object.values(state.sessions || {}).filter((s) => s.hasActivity).map(countryKey)), more = {};
+            for (const [key, k] of kept)
+                if (!there.has(key) && !state.sessions[k.sid])
+                    more[k.sid] = sleeper(key, k);
+            return Object.keys(more).length ? { ...state, sessions: { ...more, ...state.sessions } } : state;
+        },
+        hide(sid, yes) { hidden.delete(sid); if (yes)
+            hidden.add(sid); save(); },
+        keep(key, as) { kept.delete(key); if (as)
+            kept.set(key, as); save(); },
+        /** A finder of the places set by hand: each one is given away once, first to the session that was put there. */
+        placer(sids) {
+            const used = new Set(), mine = new Set(sids);
+            return (sid, key) => {
+                const p = places.get(sid) || (used.has(key) ? undefined : places.get(key));
+                if (!p)
+                    return;
+                if (mine.has(sid))
+                    used.add(key);
+                return { x: p[0], y: p[1] };
+            };
+        },
+        put(sid, key, at) { for (const k of [key, sid]) {
+            places.delete(k);
+            places.set(k, [Math.round(at.x), Math.round(at.y)]);
+        } },
+        get placed() { return places.size > 0; },
+        unplace() { places.clear(); save(); },
+        skinOf: (key) => own.get(key) || all,
+        ownSkin: (key) => own.get(key) || '',
+        /** The skin of one country, or of all of them (`key` = null: those with their own keep it). '' = each its own colour, as it comes. */
+        setSkin(key, skin) {
+            const v = isSkin(skin) ? skin : '';
+            if (key === null)
+                all = v;
+            else {
+                own.delete(key);
+                if (v)
+                    own.set(key, v);
+            }
+            save();
+        },
+        get skin() { return all; },
+        get weather() { return weather; },
+        set weather(v) { weather = v; save(); },
+    };
+}

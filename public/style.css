@@ -264,6 +264,42 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   .guide-lang { min-height: 44px; }
 }
 
+/* The map menu, and the bar while islands are moved. */
+.city-bar #map-button { position: relative; display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
+#map-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }
+#map-button[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; top: -6px; right: -6px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--amber); color: #10162a; font: 700 11px/16px sans-serif; text-align: center; }
+#map-menu {
+  position: absolute; z-index: 5; top: 48px; right: 8px; width: min(300px, calc(100% - 16px)); max-height: calc(100% - 56px); overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #6657a5; border-radius: 10px; background: rgba(15,22,42,.98); box-shadow: 0 8px 30px #03051199; padding: 6px 14px 12px; color-scheme: dark;
+}
+#map-menu[hidden], .move-bar[hidden] { display: none; }
+#map-menu .row, #map-menu label { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+#map-menu .row > b, #map-menu .row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#map-menu .head { border-top: 1px solid #303959; margin-top: 10px; }
+#map-menu label { justify-content: space-between; }
+#map-menu select { width: 160px; min-height: 36px; border-color: #4b5079; font-size: 13px; cursor: pointer; }
+#map-menu .sub { font-size: 12px; color: #aab3d6; text-align: right; }
+#map-menu .head + .sub { text-align: left; }
+#map-menu .btns { display: flex; gap: 8px; margin-top: 8px; }
+#map-menu .btns button { flex: 1; }
+#map-menu button { min-height: 34px; border-color: #4b5079; }
+#map-menu button:disabled { opacity: .45; cursor: default; }
+#map-menu :focus-visible, #map-button:focus-visible, .move-bar :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.move-bar { position: absolute; z-index: 4; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: calc(100% - 16px); padding: 8px 10px 8px 16px; border: 1px solid #7dffb2; border-radius: 10px; background: rgba(15,22,42,.96); font-size: 13px; }
+.move-bar button { flex: none; min-height: 34px; padding: 2px 12px; border-color: #7dffb2; color: #7dffb2; }
+.island-options .swatch { width: 26px; height: 26px; min-width: 26px; padding: 0; border-width: 3px; border-radius: 6px; }
+.island-options .swatch[aria-pressed=true] { outline: 2px solid var(--cyan); outline-offset: 1px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .city-bar #map-button, #map-menu button, .move-bar button { min-width: 44px; min-height: 44px; }
+  #map-menu select { min-height: 44px; }
+  #map-menu { top: 58px; max-height: calc(100% - 66px); }
+  .island-options .swatch { width: 34px; height: 34px; min-width: 34px; }
+}
+@media (max-width: 600px) {
+  .city-bar [data-act=in], .city-bar [data-act=out] { display: none; } /* two fingers do that, and the bar has to fit beside the compass */
+  #map-menu { position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px); }
+}
+
 /* Sound controls share the zoom toolbar. */
 .city-bar #sound-button { display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
 #sound-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }

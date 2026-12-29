@@ -259,10 +259,10 @@ test('node: its lines and what runs there can be heard, a town and a sleeping no
   assert.deepEqual([h.sent.length, h.sent[1][2]], [2, true]);
   assert.deepEqual(work().map((w) => w.station), ['microscope'], 'this one is over');
   const all = (status) => { for (const x of Object.values(h.session.agents)) x.status = status; };
-  news(() => { h.session.ended = true; all('idle'); });
-  assert.deepEqual([h.sent.length, work()], [2, undefined], 'the session ends: its lines blink, but it sleeps');
+  all('idle'); h.session.lastAt = 1; h.advance(700_000); h.city.frame(0.1);
+  assert.deepEqual([h.sent.length, work()], [2, undefined], 'quiet for long: it sleeps');
   const picker = h.bar.children[0]; picker.value = 'city'; picker.fire('change');
-  news(() => { h.session.ended = false; all('working'); });
+  news(() => all('working'));
   news((at) => { a.toolAt = at; });
   assert.deepEqual([h.sent.length, work()], [2, undefined], 'a town has bells instead');
 });
@@ -603,7 +603,7 @@ test('a village has a ley-line that ends in a crystal of the Datacenter, a compu
 
 test('village: a sleeping town shows the houses where something still runs, and only those', () => {
   const h = harness(), { flask, microscope } = I18N.en.island.stations;
-  h.session = mkSession('s1', [agent('a', 0, { status: 'done', endedAt: 1 })], { ended: true, background: [job('b1')] });
+  h.session = mkSession('s1', [agent('a', 0, { status: 'done', endedAt: 1 })], { lastAt: 1, background: [job('b1')] });
   h.session.agents.main.status = 'idle';
   h.tick(50, 40); h.city.onKey({ key: '0' }); h.tick(16, 40);
   const K = h.city.debug.countries.get('s1');
@@ -918,7 +918,7 @@ test('world: a link becomes a messenger (airship across the sea, a runner inside
 
 test('world: a sleeping country rests (no paths, idle at home) and says Zzz', () => {
   const h = harness();
-  const asleep = mkSession('z1', [agent('a1', 1, { status: 'idle', station: 'microscope' }), agent('a2', 2, { status: 'done' })], { ended: true, lastAt: 1 });
+  const asleep = mkSession('z1', [agent('a1', 1, { status: 'idle', station: 'microscope' }), agent('a2', 2, { status: 'done' })], { lastAt: 1 });
   asleep.agents.main.status = 'idle';
   h.session = asleep;
   h.tick(16, 60);
@@ -1106,7 +1106,7 @@ test('world: pictures that the graphics card lost are painted again, once', () =
 test('world perf: sleeping countries do no pathing; messengers stay capped with 12 countries', () => {
   const h = harness();
   const list = twelve();
-  for (const s of list.slice(6)) { s.ended = true; for (const a of Object.values(s.agents)) a.status = a.kind === 'head' ? 'idle' : 'idle'; }
+  for (const s of list.slice(6)) { s.lastAt = 1; for (const a of Object.values(s.agents)) a.status = a.kind === 'head' ? 'idle' : 'idle'; }
   h.sessions = list;
   h.tick(16, 120);
   const { countries } = h.city.debug;
@@ -1664,4 +1664,36 @@ test('optical link LED sleeps, holds idle, blinks at work and holds under reduce
   assert.notDeepEqual(sequence(true, 0), sequence(false, 0));
   assert.equal(sequence(false, 2).size, 2);
   assert.equal(sequence(false, 2, true).size, 1);
+});
+
+test('map: an island is hidden and brought back, moved by hand while islands are moved, and only then', () => {
+  const h = harness({ islands: true, w: 1400, h: 960 });
+  h.sessions = ['a', 'b', 'c'].map((id, i) => mkSession(id, [], { startedAt: i, country: { name: id, key: 'k' + id } }));
+  h.city.choices.weather = 'clear';
+  h.tick(16, 30);
+  const { choices, debug } = h.city, on = () => [...debug.countries.keys()], [menu, moveBar] = ['map-menu', 'move-bar'].map((n) => h.view.parentElement.children.find((el) => el.id === n || el.className === n));
+  const press = (el, dataset) => el.fire('click', { target: { closest: () => ({ dataset }) } });
+  press(menu, { show: 'none' }); assert.deepEqual(on(), ['a', 'b', 'c']);
+  choices.hide('b', true); h.tick(300, 5);
+  assert.deepEqual(on(), ['a', 'c']);
+  assert.ok(h.state.sessions.b, 'its session goes on');
+  press(menu, { show: 'b' }); assert.deepEqual(on().sort(), ['a', 'b', 'c']);
+
+  const place = (sid) => { const w = h.city.debug.world, c = w.bySid[sid]; return [c.x - w.dc.core.x, c.y - w.dc.core.y]; };
+  const drag = (sid, dx, dy) => {
+    const K = h.city.debug.countries.get(sid), L = K.city.land, cam = h.city.debug.cam, k = h.view.width / cam.w, x = (K.wc.x + L.x + L.w / 2 - cam.x) * k, y = (K.wc.y + L.y + L.h - 6 - cam.y) * k;
+    const e = (type, x, y) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y });
+    e('pointerdown', x, y); e('pointermove', x + dx / 2, y + dy / 2); h.tick(16, 2); e('pointermove', x + dx, y + dy); h.tick(16, 2); e('pointerup', x + dx, y + dy); h.tick(16, 5);
+  };
+  h.city.onKey({ key: '0' }); h.tick(16, 5);
+  const before = ['a', 'b', 'c'].map(place);
+  drag('b', 60, -90);
+  assert.deepEqual(['a', 'b', 'c'].map(place), before, 'a drag moves the map');
+  press(menu, { do: 'move' }); assert.equal(moveBar.hidden, false);
+  drag('b', 0, -300);
+  assert.notDeepEqual(place('b'), before[1]);
+  assert.deepEqual([place('a'), place('c')], [before[0], before[2]], 'the others stay');
+  h.city.onKey({ key: 'Escape' }); assert.equal(moveBar.hidden, true);
+  press(menu, { do: 'arrange' });
+  assert.deepEqual(['a', 'b', 'c'].map(place), before);
 });

@@ -70,7 +70,13 @@ No hook reports the end of such a command, so the server follows the transcripts
 - **Sub-agents** rise out of a magic circle in front of the guild hall, one after another, with their scroll (task). They work in the district for what they are doing (or at a holo-desk in their house) and report back before they vanish. Visors / goggles, coat = phase colour.
 - **Repo districts.** The home repo (the head's working folder) is the city core. Every other repo the crew touches (Read / Edit / Write / Glob / Grep paths, `cd` in Bash, the hook `cwd`) gets a district south of the core, signed `folder · branch` (max 6 per country, 8 remembered). An agent working in one walks there with its station icon over its head. Plain repos, submodules and worktrees are recognised; a detached HEAD shows its short sha.
 - **Messengers.** A message between agents flies as an airship courier with a glowing scroll: from the sender to its harbour, over the sea, to the other country's harbour and its main agent (a cross-session message or a hand-back from another session). Inside one country it is a runner. At most 12 fly at once; message bodies are never shown.
-- **Sleeping countries.** Opening a session or reporting its folder and settings alone leaves the map unchanged. An empty session disappears on exit. A session that did work and ended, or has been quiet for 10 minutes with nobody working, goes to sleep: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel. A closed session leaves the map when another one works in the same folder, so a folder has one country per open session and not one per past session.
+- **Sleeping countries.** Opening a session or reporting its folder and settings alone leaves the map unchanged. An empty session disappears on exit. A session that did work and ended, or has been quiet for 10 minutes with nobody working, goes to sleep: the city dims, a few windows twinkle, everyone rests at home, "Zzz" over the citadel. A closed session leaves the map 10 minutes after its last activity, or as soon as another one works in the same folder. A favourite stays (see *Map menu*).
+- **Map menu** (the island at the top right) and the card of a country (tap its banner). All of it is remembered in this browser only.
+  - *Hide* takes an island off the map; its session goes on. The menu lists hidden islands and brings them back.
+  - *Favourite* (★) keeps the island of a folder when its session is closed, also after a restart of the server.
+  - *Move islands*: drag an island to another place; the green frame shows where there is room. *Arrange again* packs them around the Datacenter as before.
+  - *Board colour*: ten skins for computer nodes, for all of them or for one (in its card).
+  - *Weather*: clear, clouds, rain, thunderstorm, snow or fog. Pick one, let them come one after another (3 minutes each) or by chance (6 minutes each, the default). Words stay on top of it. With reduced motion nothing moves and there is no lightning.
 - **Thought log.** Tap an agent: its card has a *Thoughts* button and the side panel (a third tab on a phone) shows what it thought, said and did, newest first. More loads as you scroll; new entries glow at the top. Encrypted thinking shows as "(thinking encrypted)". It is **local-only** — see Privacy.
 
 | Claude Code activity | House in a village, with the word on its sign |
@@ -431,6 +437,7 @@ lib/agents.mjs              the other coding agents: name + colour per kind
 rust/src/agents/            the other coding agents: Codex, Copilot, Hermes, Herdr (Rust server only)
 public/                     web page (compiled from web/src): pixel art drawn in code (no image assets); city.js = the world renderer,
                             city-art.js + art.js = the art, magic.js = the light of a push and the magic circle,
+                            weather.js = rain, snow, fog …, skins.js = the board colours, choices.js = what the viewer chose for the map,
                             btop.js = the mainboard renderer (in the world + full view),
                             thoughts.js = the thought-log panel, sounds.js = the alerts and the sound menu,
                             presets.js + zip.js = the user's own sounds, ambient.js = the ambient sound, calls.js = the

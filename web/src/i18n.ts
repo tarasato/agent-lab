@@ -25,6 +25,16 @@ export const I18N = {
       },
     },
     title: 'Agent Lab', subtitle: 'A live world of coding agents',
+    map: {
+      title: 'Map', close: 'Close the map menu', weather: 'Weather', now: 'Now',
+      kinds: { random: 'By chance', cycle: 'One after another', clear: 'Clear', clouds: 'Clouds', rain: 'Rain', storm: 'Thunderstorm', snow: 'Snow', fog: 'Fog' },
+      skin: 'Board colour', skinAll: 'Board colour', skinAuto: 'Automatic', skinOwn: 'As all',
+      skins: { green: 'Green', blue: 'Blue', black: 'Black', violet: 'Violet', red: 'Red', white: 'White', teal: 'Teal', pink: 'Pink', carbon: 'Carbon', camo: 'Camouflage' },
+      move: 'Move islands', arrange: 'Arrange again', moving: 'Drag an island to its new place', done: 'Done',
+      hidden: 'Hidden islands', none: 'No island is hidden.', show: 'Show', showAll: 'Show all',
+      hide: 'Hide', hideTip: 'Take this island off the map. Its session goes on; bring it back in the map menu.',
+      keep: 'Favourite', keepTip: 'A favourite stays on the map when its session is closed. Any other island goes 10 minutes later.',
+    },
     sound: {
       preset: 'Preset', fresh: 'New', newPreset: 'New preset', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
       none: 'No sounds yet. Add them with ▸ beside an alert.',

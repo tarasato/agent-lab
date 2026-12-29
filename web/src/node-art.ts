@@ -13,12 +13,9 @@ import { newPicture } from './canvas.js';
 import type { Picture } from './canvas.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
+import { plain, skins, type Skin } from './skins.js';
 import type { Bay, Chip, LinePath, NodeBoard, PhaseBlock, Station } from './node.js';
 
-const palettes = [
-  ['#075036', '#267659', '#73bb80'], ['#0d306a', '#24568c', '#528bc5'],
-  ['#181d28', '#55452c', '#c4994e'], ['#351e51', '#593978', '#b881d9'],
-];
 const gold = '#ffd480', ink = '#06111f', mint = '#55ffce', white = '#eef8ff';
 const accents = ['#62edff', '#ff9b63', '#ffd477', '#b4f88b', '#bda0ff', '#ff90d1', '#ffb96c', '#63ffcf', '#83baff', '#97f5e1'];
 const icons = [
@@ -72,13 +69,15 @@ function ic(g: Ctx2D, b: Rect) {
   fill(g, x + 6, y + 6, 4, 4, white);
 }
 
-export function buildNodeStatic(city: City, board: NodeBoard) {
+/** The skin that a node has as long as nobody picks one. */
+export const ownSkin = (city: City): Skin => plain[city.seed % plain.length];
+export function buildNodeStatic(city: City, board: NodeBoard, skin: Skin = ownSkin(city)) {
   const { w, h, s } = staticSize(city.w, city.h);
   const { cv, g } = newPicture(w, h);
   g.scale(s, s);
   let seed = city.seed;
   const rnd = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
-  const [base, mask, edge] = palettes[seed % palettes.length];
+  const { base, mask, edge, print } = skins[skin];
   const H = board.baseHeight;
   // Stepped chamfers, edge plating and the dark laminated edge underneath.
   g.beginPath();
@@ -89,6 +88,11 @@ export function buildNodeStatic(city: City, board: NodeBoard) {
     if (y > 28 && y < H - 32) fill(g, x + 5, y, 990 - 2 * x, 4, base);
   }
   g.save(); g.clip();
+  if (print === 'carbon') for (let y = 0; y < H; y += 8) for (let x = 0; x < 1000; x += 8) fill(g, x, y, 8, 8, (x + y) / 8 % 4 < 2 ? '#ffffff0b' : '#00000038');
+  if (print === 'camo') for (let i = 0; i < H / 5; i++) {
+    const x = rnd() * 1000, y = rnd() * H, color = ['#57683d', '#232d1d', '#77734c'][i % 3];
+    for (let j = 0; j < 5; j++) bevel(g, x + rnd() * 70, y + rnd() * 36, 40 + rnd() * 60, 18 + rnd() * 26, color, 8);
+  }
   for (let i = 0; i < H * 4; i++) fill(g, rnd() * 1000, rnd() * H, 6, 6, rnd() < 0.6 ? '#ffffff08' : '#00041116');
   for (let j = 0; j < H / 4; j++) {
     const x = Math.floor(rnd() * 1000), y = Math.floor(rnd() * H), dir = rnd() < 0.5 ? -1 : 1;

@@ -419,14 +419,14 @@ function restoreUi() {
 let restoreFocus = null; // a dev reload remembers the focused country until it is back
 function focusId() {
     const f = world.focusSid || restoreFocus;
-    if (f && onMap(state).some((s) => s.id === f))
+    if (f && onMap(world.state, now(), world.choices).some((s) => s.id === f))
         return f;
     return autoFocus();
 }
 // Nobody picked a country: the newest session, kept while it stays busy (lib/world.mjs stickyFocus).
 // The plain newest one swapped on every event when two sessions were busy: the herald board, the
 // side panel and the camera's top margin (the board's height) swapped with it, the world flickered.
-function autoFocus() { autoSid = stickyFocus(state, autoSid, now()); return autoSid; }
+function autoFocus() { autoSid = stickyFocus(world.state, autoSid, now(), undefined, world.choices); return autoSid; }
 function effectiveStation(agent) {
     if (agent.status === 'waiting')
         return 'waiting';
@@ -522,7 +522,7 @@ let boardHits = [], boardLists = false, btopNvtop = false;
 /** Every country as the mainboard shows it (one status entry each), in world order. */
 function boardCountries() {
     const nowMs = now();
-    return worldCountries(state, nowMs).map((c) => {
+    return worldCountries(world.state, nowMs, world.choices).map((c) => {
         const st = countryStatus(state.sessions[c.sid], nowMs);
         return { sid: c.sid, name: c.name, color: c.color, working: c.sleeping ? 0 : st.working, idle: st.idle, waiting: st.waiting, sleeping: c.sleeping };
     });

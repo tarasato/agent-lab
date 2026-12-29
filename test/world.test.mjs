@@ -434,3 +434,27 @@ test('a closed session leaves the map when another one works in its folder; open
   assert.deepEqual(map(b, one('empty', 'k', 3, { hasActivity: false })), ['b'], 'one that did nothing yet takes no place');
   assert.equal(stickyFocus({ sessions: Object.fromEntries([b, one('new', 'k', 1)]) }, 'b', T0 + 50), 'new', 'the panel shows no session that is not on the map');
 });
+
+test('a closed session goes after ten minutes, a favourite never, and a hidden one is on no map', () => {
+  const one = (id, key, more) => [id, { id, label: 'app', startedAt: T0, lastAt: T0, ended: true, hasActivity: true, agents: {}, country: { name: 'app', key }, ...more }];
+  const st = { sessions: Object.fromEntries([one('a', 'k'), one('b', 'z'), one('open', 'o', { ended: false })]) };
+  const map = (now, choice) => countries(st, now, choice).map((c) => c.sid);
+  assert.deepEqual(map(T0 + SLEEP_MS), ['a', 'b', 'open']);
+  assert.deepEqual(map(T0 + SLEEP_MS + 1), ['open']);
+  assert.deepEqual(map(T0 + 1e9, { kept: new Set(['z']) }), ['b', 'open']);
+  assert.deepEqual(map(T0, { hidden: new Set(['a', 'open']) }), ['b']);
+  assert.equal(stickyFocus(st, 'open', T0 + 1, undefined, { hidden: new Set(['open']) }), 'a', 'the panel follows');
+});
+
+test('an island put somewhere by hand lies there; one without room lies next to it, the others around', () => {
+  const list = (n) => Array.from({ length: n }, (_, i) => ({ sid: 's' + i, quarters: [], repos: [] }));
+  const build = () => ({ w: 400, h: 300 }), rel = (w) => w.countries.map((c) => [c.x - w.dc.core.x, c.y - w.dc.core.y]);
+  const apart = (w) => { const all = [w.dc, ...w.countries]; all.forEach((a, i) => all.slice(i + 1).forEach((b) => assert.ok(a.x >= b.x + b.w + SEA || b.x >= a.x + a.w + SEA || a.y >= b.y + b.h + SEA || b.y >= a.y + a.h + SEA))); };
+  const far = { x: 2000, y: -1500 }, w = buildWorld(list(5), { build, place: (c) => (c.sid === 's3' ? far : undefined) });
+  assert.deepEqual(rel(w)[3], [2000, -1500]); apart(w);
+  assert.deepEqual([w.dc.core.x * 2, w.dc.core.y * 2], [w.w, w.h], 'the Datacenter stays in the middle');
+  const two = buildWorld(list(2), { build, place: () => far });
+  apart(two); assert.deepEqual(rel(two)[0], [2000, -1500]);
+  assert.ok(Math.hypot(rel(two)[1][0] - 2000, rel(two)[1][1] + 1500) <= 400 + SEA);
+  apart(buildWorld(list(3), { build, place: () => ({ x: 0, y: 0 }) })); // on the Datacenter
+});
