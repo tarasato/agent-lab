@@ -5,7 +5,9 @@
 // - POSTs them to http://127.0.0.1:6767/hook (override: AGENT_LAB_PORT, or AGENT_LAB_URL on
 //   this machine only, e.g. http://localhost:6767) with a short timeout
 // - prints nothing and always exits 0, so Claude Code is never blocked or changed
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 export const DEFAULT_PORT = 6767;
@@ -25,10 +27,17 @@ export function target(env = process.env) {
   return { host, port };
 }
 
+/** Is this the hook of the plugin while the settings have the hook as well (install-hooks.mjs)? Then that one posts. */
+export function twice(env = process.env, home = os.homedir()) {
+  if (!env.CLAUDE_PLUGIN_ROOT) return false;
+  try { return JSON.stringify(JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'), 'utf8')).hooks || {}).includes('agent-lab-hook.mjs'); } catch { return false; }
+}
+
 const done = () => process.exit(0);
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop())) main();
 
 function main() {
+  if (twice()) return done();
   setTimeout(done, 1500); // hard cap, whatever happens
 
   let input = '';

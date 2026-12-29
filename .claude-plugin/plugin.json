@@ -1,0 +1,34 @@
+{
+  "name": "agent-lab",
+  "displayName": "Agent Lab",
+  "version": "0.1.0",
+  "description": "A live pixel-art world in the browser: every session, sub-agent and background job of your coding agents",
+  "author": {
+    "name": "tarasato",
+    "url": "https://github.com/tarasato"
+  },
+  "homepage": "https://github.com/tarasato/agent-lab",
+  "repository": "https://github.com/tarasato/agent-lab",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "monitor",
+    "dashboard",
+    "pixel-art"
+  ],
+  "hooks": {
+    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "StopFailure": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-lab-hook.mjs\"", "timeout": 2 }] }]
+  }
+}

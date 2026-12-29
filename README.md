@@ -8,6 +8,8 @@ A real-time pixel-art **world** for Claude Code and its sub-agents. The Rust ser
 
 Both pictures come from the demo (invented sessions). Run `npm run demo:world` to see it live.
 
+It is also a plugin for Claude Code, Codex and Hermes: see [Install as a plugin](#install-as-a-plugin).
+
 ## Computer nodes
 
 **Mixed** assigns a stable style by session ID. Tap a country's banner to choose **City**, **Computer node** or **Random**. The top-right selector can force all islands to either style. Returning to Mixed restores individual choices. This browser remembers both settings.
@@ -199,6 +201,24 @@ How it works: the server reads `/proc`, `/sys` and `/run/udev/data/+dmi:id` (rea
 
 GPU (nvtop) sources, all read-only and without root: **AMD** (amdgpu) `/sys/class/drm/cardN/device/` — `gpu_busy_percent`, `mem_busy_percent`, `mem_info_vram_used/total`, `mem_info_gtt_used/total`, `vcn_busy_percent` (encode / decode, one shared engine), `pp_dpm_sclk/mclk` (clock levels), `uevent` (driver, PCI id + slot), `hwmon/hwmonN/` (temp1..3 edge / junction / mem, power1_average / cap, fan1_input / max, pwm1, freq1/2 sclk / mclk); the model name from `product_name` or `/usr/share/hwdata/pci.ids`. **Per process** the way nvtop does it: the open `/dev/dri/*` files of each process this user can see (`/proc/<pid>/fd`, listed again every 10 s) and their `/proc/<pid>/fdinfo/<fd>` (`drm-client-id`, `drm-pdev`, `drm-memory-vram/gtt`, `drm-engine-gfx/compute/enc/dec` ns); a client counts once, GPU % = engine time between two scans over the wall time. The process scan runs at most every 2 s (at most 256 processes with GPU files, 16 rows per GPU). **NVIDIA**: `nvidia-smi --query-gpu=… --format=csv` and `--query-compute-apps` every 2 s, only while the driver is loaded (`/proc/driver/nvidia/gpus`); no per-process GPU % there. Intel cards (no amdgpu files) are not shown yet.
 
+## Install as a plugin
+
+Needs Node.js 18+. Nothing starts by itself: the page runs when you ask for it, and goes on until you stop it.
+
+| Agent | In a shell | Then type |
+|---|---|---|
+| Claude Code | `claude plugin install agent-lab --marketplace tarasato/agent-lab` | `/agent-lab:lab start` |
+| Codex | `codex plugin marketplace add tarasato/agent-lab`, then `codex plugin add agent-lab@agent-lab` | `$agent-lab:lab start` |
+| Hermes | `hermes plugins install tarasato/agent-lab --enable`; restart a Hermes that is running | `/agent-lab start` |
+
+At the prompt of Claude Code it is `/plugin install agent-lab --marketplace tarasato/agent-lab`. Then open <http://localhost:6767>. Sessions that were open before the installation have no hooks yet: start them again.
+
+- `start` takes the options of the server (`start --port 6800`, `start --lan`); `status`, `stop`. In Hermes the command takes no options, because others may type it in a chat.
+- **`build`** (needs [Rust](https://rustup.rs), a few minutes, once per version) makes the Rust server and `start` takes it from then on. It uses less memory and also shows Codex, Hermes and the other agents; without it only Claude Code is seen, so Codex and Hermes need it.
+- **With a password** start it in a terminal of your own, so that the password does not go through a chat: `AGENT_LAB_PWD='…' node <folder of the plugin>/scripts/lab.mjs start --lan`.
+- The built server, your own sounds and the log lie outside of the plugin, in `~/.local/share/agent-lab` (Windows: `%LOCALAPPDATA%\agent-lab`), so an update keeps them. After an update: `stop`, `start`.
+- The status line (model, limits, context on the herald boards) is not part of the plugin, because a plugin cannot wrap the one you have: see *Status line*.
+
 ## Run
 
 Node.js 18+ (the tests need 20+), no dependencies to install for running it (the compiled page is committed; TypeScript is only needed to change it — see *Working on the page (TypeScript)*).
@@ -333,13 +353,15 @@ The browser code is TypeScript (strict), compiled by `tsc` (the only devDependen
 
 ## Install the hooks (live view of every event)
 
+Not needed with the [plugin](#install-as-a-plugin), which brings its own. Whoever has both gets each event once.
+
 ```bash
 node scripts/install-hooks.mjs --dry-run   # show what would be added (changes nothing)
 node scripts/install-hooks.mjs --apply     # back up settings.json (settings.json.bak-agent-lab-<time>), then merge
 node scripts/install-hooks.mjs uninstall   # back up, then remove only the Agent Lab hooks
 ```
 
-- Writes to `~/.claude/settings.json` (user scope) by **merging**: existing hooks, permissions and other keys are kept. An invalid JSON file is never touched.
+- The hooks are **merged** into the user settings of Claude Code (`settings.json`): existing hooks, permissions and other keys are kept. An invalid JSON file is never touched.
 - Existing installations need the updated hook list for Claude Code API failure alerts.
 - Hooks added: `PreToolUse` `PostToolUse` `PostToolUseFailure` `PermissionRequest` `Notification` `UserPromptSubmit` `Stop` `StopFailure` `SubagentStart` `SubagentStop` `PreCompact` `SessionStart` `SessionEnd`.
 - The hook (`hooks/agent-lab-hook.mjs`) is fire-and-forget: short timeout (0.6 s per try, hard cap 1.5 s), prints nothing, always exits 0 — if the server is not running, Claude Code carries on as usual.
@@ -416,6 +438,7 @@ public/                     web page (compiled from web/src): pixel art drawn in
                             layer.js = what ambient.js and calls.js share,
                             i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks
+scripts/lab.mjs             start / stop / build in the background, for the plugin (skills/lab, __init__.py for Hermes)
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the herald board
 test/                       unit tests
 ```

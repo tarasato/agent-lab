@@ -1,0 +1,8 @@
+{
+  "name": "agent-lab",
+  "description": "One plugin: a live pixel-art world of what your coding agents are doing.",
+  "owner": { "name": "tarasato" },
+  "plugins": [
+    { "name": "agent-lab", "source": "./", "description": "A live pixel-art world in the browser: every session, sub-agent and background job of your coding agents" }
+  ]
+}

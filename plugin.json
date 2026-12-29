@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-lab",
+  "version": "0.1.0",
+  "description": "A live pixel-art world in the browser: every session, sub-agent and background job of your coding agents",
+  "author": {
+    "name": "tarasato",
+    "url": "https://github.com/tarasato"
+  },
+  "homepage": "https://github.com/tarasato/agent-lab",
+  "repository": "https://github.com/tarasato/agent-lab",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "monitor",
+    "dashboard",
+    "pixel-art"
+  ]
+}
