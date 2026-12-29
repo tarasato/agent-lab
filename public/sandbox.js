@@ -1,8 +1,18 @@
+// The wild islanders: small tribes in the sea between the islands of the sessions, with a life of their own. They
+// farm, cut wood, build, have children, pile up new land and sail off to found another village. Nothing here
+// depends on a session. The viewer can disturb them (use()), and an island of a session that comes to lie over
+// theirs takes the place: what stood there is gone, and the people row away.
+//
+// Two devices that begin with the same text (save()) and take the same steps see the same: chance comes from a
+// generator that is part of the text.
+//
+// Pure: no page, no clock. Places are tiles, counted from a corner that lies at a fixed distance from the Datacenter.
+import { createFleets } from './fleets.js';
 export const TILE = 16, COLS = 320, ROWS = 208, CHUNK = 16;
-export const WATER = 0, SAND = 1, GRASS = 2, TREE = 3, FIELD = 4, HOUSE = 5;
+export const WATER = 0, SAND = 1, GRASS = 2, TREE = 3, FIELD = 4, HOUSE = 5, PORT = 6, AIRFIELD = 7;
 /** Growth, in seconds of good weather. */
 export const RIPE = 60, GROWN = 90;
-export const tools = ['hand', 'rain', 'food', 'people', 'land', 'sea', 'bolt', 'meteor'];
+export const tools = ['hand', 'rain', 'food', 'people', 'land', 'sea', 'bolt', 'meteor', 'war', 'peace'];
 export const TRIBES = ['#ff8a5c', '#5cc8ff', '#c58bff', '#ffd45c', '#6fe08a', '#ff8fc4', '#e6ecf5', '#8a9bff'];
 const NAMES = ['Reedhollow', 'Saltmere', 'Gullwick', 'Driftholm', 'Palmrest', 'Kelpstead', 'Pebbleford', 'Tidewell', 'Coralby', 'Windmoor', 'Shellhaven', 'Mossport'];
 const PEOPLE = 220, SPEED = 26, SAIL = 44, CATCH_UP = 600;
@@ -68,9 +78,10 @@ export function createSandbox(chance) {
     function touch(i) { for (const n of around(i, 1.5))
         dirty.add(Math.floor(row(n) / CHUNK) * (COLS / CHUNK) + Math.floor(col(n) / CHUNK)); }
     const tribeOf = (id) => tribes.find((t) => t.id === id);
-    const count = (id) => census.get(id) || { people: 0, land: 0, grass: 0, fields: 0, ripe: 0, trees: 0, houses: 0, room: 0 };
+    const count = (id) => census.get(id) || nobody();
+    const nobody = () => ({ people: 0, land: 0, grass: 0, fields: 0, ripe: 0, trees: 0, houses: 0, room: 0, port: -1, airfield: -1 });
     function takeCensus() {
-        census = new Map(tribes.map((t) => [t.id, { people: 0, land: 0, grass: 0, fields: 0, ripe: 0, trees: 0, houses: 0, room: 0 }]));
+        census = new Map(tribes.map((t) => [t.id, nobody()]));
         for (const p of people) {
             const c = census.get(p.tribe);
             if (c)
@@ -94,6 +105,10 @@ export function createSandbox(chance) {
                 c.houses++;
                 c.room += 3 + level[i] * 2;
             }
+            else if (tile[i] === PORT)
+                c.port = i;
+            else if (tile[i] === AIRFIELD)
+                c.airfield = i;
         }
     }
     // ---------------------------------------------------------- land and people
@@ -124,7 +139,7 @@ export function createSandbox(chance) {
         const id = TRIBES.findIndex((_, n) => !tribeOf(n + 1)) + 1;
         if (!id)
             return null;
-        const free = NAMES.filter((n) => !tribes.some((t) => t.name === n)), t = { id, name: pickOne(free), home: i, food: 24, wood: 6, next: 20, hungry: 0 };
+        const free = NAMES.filter((n) => !tribes.some((t) => t.name === n)), t = { id, name: pickOne(free), home: i, food: 24, wood: 6, next: 20, hungry: 0, gold: 10, know: 0, stage: 0 };
         tribes.push(t);
         return t;
     }
@@ -173,7 +188,7 @@ export function createSandbox(chance) {
     function drop(p) { if (p.at >= 0)
         claimed.delete(p.at); p.at = -1; p.job = null; p.path = []; }
     /** Water next to land of the tribe that may become land: not where a session is, nor at the door of another tribe. */
-    const shoreFor = (i, id) => near4(i).find((n) => wet(n) && !claimed.has(n) && col(n) > 1 && col(n) < COLS - 2 && row(n) > 1 && row(n) < ROWS - 2 && around(n, 2.3).every((k) => !tile[k] || owner[k] === id));
+    const shoreFor = (i, id) => near4(i).find((n) => wet(n) && !claimed.has(n) && col(n) > 1 && col(n) < COLS - 2 && row(n) > 1 && row(n) < ROWS - 2 && around(n, 2.3).every((k) => (!tile[k] || owner[k] === id) && tile[k] !== PORT));
     function think(p) {
         const here = at(p.x, p.y), t = tribeOf(p.tribe);
         if (!t || here < 0)
@@ -216,6 +231,10 @@ export function createSandbox(chance) {
             jobs.push('reclaim');
         if (t.wood >= 16 && random() < 0.3)
             jobs.push('build');
+        if (c.port < 0 && c.houses >= 2 && t.wood >= 8)
+            jobs.unshift('port');
+        if (t.stage >= 3 && c.airfield < 0 && t.wood >= 12)
+            jobs.unshift('airfield');
         if (c.trees < c.land / 7 && c.grass > 6)
             jobs.push('plant');
         jobs.push('wander');
@@ -227,6 +246,8 @@ export function createSandbox(chance) {
             // a street stays free between two rows of houses
             build: (i) => mine(i) && (c.room < c.people + 3 || c.room >= c.houses * 7 ? tile[i] === GRASS && row(i) % 2 === row(t.home) % 2 && i !== t.home && centre(i, 3 + Math.sqrt(c.houses) * 1.4) : tile[i] === HOUSE && level[i] < 2),
             reclaim: (i) => owner[i] === p.tribe && random() < 0.3 && shoreFor(i, p.tribe) !== undefined,
+            port: (i) => mine(i) && tile[i] === SAND && near4(i).some((n) => wet(n) && near4(n).filter(wet).length > 2),
+            airfield: (i) => mine(i) && tile[i] === GRASS && !centre(i, 3) && near4(i).every((n) => tile[n] > 0 && tile[n] !== HOUSE),
             plant: (i) => mine(i) && tile[i] === GRASS && !centre(i, 4) && (col(i) + row(i)) % 2 === side,
         };
         for (const job of jobs) {
@@ -253,7 +274,7 @@ export function createSandbox(chance) {
             p.job = job;
             p.at = target;
             p.path = path;
-            p.work = { harvest: 2, plow: 3, chop: 4, build: 7, reclaim: 12 + c.land / 12, plant: 2 }[job];
+            p.work = { harvest: 2, plow: 3, chop: 4, build: 7, reclaim: 12 + c.land / 12, plant: 2, port: 9, airfield: 12 }[job];
             return;
         }
     }
@@ -279,6 +300,16 @@ export function createSandbox(chance) {
         else if (job === 'build' && tile[i] === HOUSE && t.wood >= 12 && level[i] < 2) {
             t.wood -= 12;
             set(i, HOUSE, p.tribe, level[i] + 1);
+        }
+        if (job === 'port' && tile[i] === SAND && c.port < 0 && t.wood >= 8) {
+            t.wood -= 8;
+            c.port = i;
+            set(i, PORT);
+        }
+        if (job === 'airfield' && tile[i] === GRASS && c.airfield < 0 && t.wood >= 12) {
+            t.wood -= 12;
+            c.airfield = i;
+            set(i, AIRFIELD);
         }
         if (job === 'reclaim' && !tile[i])
             set(i, SAND, p.tribe);
@@ -361,11 +392,12 @@ export function createSandbox(chance) {
                 fire.delete(i);
             }
             else
-                set(i, GRASS);
+                set(i, tile[i] === PORT ? SAND : GRASS);
             if (random() < 0.16)
                 ignite(pickOne(near4(i)));
         }
         takeCensus();
+        fleets.everySecond();
         for (const t of [...tribes]) {
             const c = count(t.id);
             if (!c.people) {
@@ -430,6 +462,49 @@ export function createSandbox(chance) {
                     p.path = way(here, dry, (i) => Math.hypot(mid(i).x - x, mid(i).y - y) > r) || [];
             }
     }
+    /** What a cannon ball or a bomb does to a tile. */
+    function damage(i) {
+        const { x, y } = mid(i);
+        scare(x, y, 3 * TILE);
+        if (tile[i] === PORT) {
+            if (random() < 0.3)
+                set(i, SAND);
+            else
+                effects.push({ kind: 'puff', x, y, age: 0, lasts: 0.6 });
+            return;
+        }
+        if (tile[i] === FIELD)
+            set(i, FIELD);
+        else
+            ignite(i);
+        effects.push({ kind: 'puff', x, y, age: 0, lasts: 0.6 });
+        const hurt = people.find((p) => !p.held && owner[i] === p.tribe && Math.hypot(p.x - x, p.y - y) < 1.5 * TILE);
+        if (hurt && random() < 0.35)
+            leave(hurt);
+    }
+    const fleets = createFleets({
+        tile, owner, closed, random, near4, around, at, mid, tribes: () => tribes, tribeOf, count, set, show: (e) => { effects.push(e); }, damage, scare,
+        join(loser, winner) {
+            for (const p of people)
+                if (p.tribe === loser) {
+                    drop(p);
+                    p.tribe = winner;
+                }
+            for (let i = 0; i < SIZE; i++)
+                if (owner[i] === loser) {
+                    if (tile[i] === PORT)
+                        set(i, SAND, winner);
+                    else if (tile[i] === AIRFIELD)
+                        set(i, GRASS, winner);
+                    else {
+                        owner[i] = winner;
+                        touch(i);
+                    }
+                }
+            tribes = tribes.filter((t) => t.id !== loser);
+            takeCensus();
+        },
+    });
     let did = [];
     const self = {
         /** What a viewer does has a name, and is done once only: it can come twice, by itself and as part of a world. */
@@ -438,7 +513,7 @@ export function createSandbox(chance) {
             did.shift(); return true; },
         tile, level, owner, fire, dirty,
         get people() { return people; }, get tribes() { return tribes; }, get effects() { return effects; },
-        count, tribeOf, at, mid,
+        count, tribeOf, at, mid, fleets,
         /** Where a session or the Datacenter is, nobody else can be: what is there goes under. */
         cover(isClosed) {
             for (let i = 0; i < SIZE; i++) {
@@ -483,6 +558,7 @@ export function createSandbox(chance) {
                     p.age += d;
                     move(p, d);
                 }
+                fleets.step(weather?.storm || 0);
                 for (const p of people.filter((o) => o.age > o.life && !o.held))
                     leave(p);
                 if ((second += d) >= 1) {
@@ -515,6 +591,24 @@ export function createSandbox(chance) {
                     return false;
                 t.food += 25;
                 show('food', 3);
+                for (const p of people)
+                    if (p.tribe === t.id) {
+                        p.mood = 'hi';
+                        p.moodFor = 3;
+                    }
+            }
+            if (tool === 'war') {
+                if (!t || !fleets.incite(t.id))
+                    return false;
+                for (const p of people)
+                    if (p.tribe === t.id) {
+                        p.mood = '!';
+                        p.moodFor = 3;
+                    }
+            }
+            if (tool === 'peace') {
+                if (!t || !fleets.pacify(t.id))
+                    return false;
                 for (const p of people)
                     if (p.tribe === t.id) {
                         p.mood = 'hi';
@@ -571,7 +665,7 @@ export function createSandbox(chance) {
         release(p) { p.held = false; p.moodFor = 2; p.work = 0.3; const i = at(p.x, p.y); if (i >= 0 && tile[i] && tribeOf(owner[i]))
             p.tribe = owner[i]; },
         save(now) {
-            const s = { v: 2, at: now, tile: pack(tile), level: pack(level), owner: pack(owner), tribes, people, rng, ids, second, fire: [...fire], effects, census: [...census], done: did };
+            const s = { v: 2, at: now, tile: pack(tile), level: pack(level), owner: pack(owner), tribes, people, rng, ids, second, fire: [...fire], effects, census: [...census], done: did, fleets: fleets.save() };
             return JSON.stringify(s);
         },
         /** Go on where it was left. Returns the seconds that have passed since. */
@@ -586,7 +680,8 @@ export function createSandbox(chance) {
                 tile.set(was[0]);
                 level.set(was[1]);
                 owner.set(was[2]);
-                tribes = s.tribes.filter((t) => t.id > 0 && t.id <= TRIBES.length && typeof t.name === 'string' && [t.home, t.food, t.wood, t.next].every(Number.isFinite));
+                tribes = s.tribes.filter((t) => t.id > 0 && t.id <= TRIBES.length && typeof t.name === 'string' && [t.home, t.food, t.wood, t.next].every(Number.isFinite)).map((t) => ({ ...t, gold: t.gold || 0, know: t.know || 0, stage: Math.min(3, Math.max(0, Math.floor(t.stage || 0))) }));
+                fleets.load(s.v === 2 ? s.fleets : undefined);
                 fire.clear();
                 claimed.clear();
                 effects = [];
@@ -600,7 +695,7 @@ export function createSandbox(chance) {
                     for (const [i, left] of s.fire)
                         fire.set(i, left);
                     effects = s.effects;
-                    census = new Map(s.census);
+                    census = new Map(s.census.map(([id, c]) => [id, { ...nobody(), ...c }]));
                     ids = s.ids;
                     second = s.second;
                     rng = s.rng;
@@ -609,6 +704,7 @@ export function createSandbox(chance) {
                 return Math.max(0, (now - s.at) / 1000);
             }
             catch {
+                fleets.load(undefined);
                 tile.fill(0);
                 level.fill(0);
                 owner.fill(0);

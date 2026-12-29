@@ -1,6 +1,6 @@
 import { newPicture } from './canvas.js';
 import { drawLamps, drawTall } from './relief.js';
-import { CHUNK, COLS, FIELD, GROWN, HOUSE, RIPE, ROWS, SAND, STEP, TILE, TREE, TRIBES } from './sandbox.js';
+import { AIRFIELD, CHUNK, COLS, FIELD, GROWN, HOUSE, PORT, RIPE, ROWS, SAND, STEP, TILE, TREE, TRIBES } from './sandbox.js';
 const SIDE = CHUNK * TILE, ACROSS = COLS / CHUNK, CELL = 4;
 const dice = (a, b) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 7, 0xc2b2ae35); h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d); return ((h ^ h >>> 12) >>> 0) / 2 ** 32; };
 export function createSandboxArt(s) {
@@ -60,6 +60,33 @@ export function createSandboxArt(s) {
                     r(cx - w / 2 + cut, foot - 3 - tall, w - 2 * cut, tall, leaf);
                     r(cx - w / 2 + cut, foot - 3 - tall, w - 2 * cut, 1, '#57ab5c');
                     r(cx - w / 2 + 1, foot - 2 - tall, Math.max(1, w / 2 - 1), 2, '#57ab5c');
+                }
+                if (kind === PORT) { // planks out over the water, wherever that is, and a shed with the colour of the tribe
+                    const c = TRIBES[s.owner[at] - 1] || '#ddd', wood = '#9a6d42', dark = '#6d4c30', wx = ci + i, wy = cj + j;
+                    r(x + 1, y + 1, 14, 14, wood);
+                    for (let k = 0; k < 4; k++)
+                        r(x + 1, y + 4 + k * 4, 14, 1, dark);
+                    if (!land(wx + 1, wy))
+                        r(x + 13, y + 6, 14, 5, wood);
+                    if (!land(wx - 1, wy))
+                        r(x - 11, y + 6, 14, 5, wood);
+                    if (!land(wx, wy + 1))
+                        r(x + 6, y + 13, 5, 12, wood);
+                    if (!land(wx, wy - 1))
+                        r(x + 6, y - 9, 5, 12, wood);
+                    r(x + 3, y + 3, 9, 7, '#e8dcc0');
+                    r(x + 2, y + 1, 11, 3, c);
+                    r(x + 6, y + 6, 3, 4, dark);
+                    r(x + 12, y + 10, 3, 3, '#b98a52');
+                }
+                if (kind === AIRFIELD) {
+                    const c = TRIBES[s.owner[at] - 1] || '#ddd';
+                    r(x - 6, y + 2, 28, 12, '#7d8590');
+                    r(x - 6, y + 2, 28, 1, '#a3abb5');
+                    for (let k = 0; k < 4; k++)
+                        r(x - 3 + k * 7, y + 8, 4, 1, '#f3f5f7');
+                    r(x + 18, y - 5, 1, 9, '#d7dce2');
+                    r(x + 13, y - 5, 5, 3, c);
                 }
                 if (kind === HOUSE) {
                     const c = TRIBES[s.owner[at] - 1] || '#ddd', up = lv * 4;
@@ -133,6 +160,82 @@ export function createSandboxArt(s) {
             r(-1, lift - 15, 2, 1, '#ff8fc4');
         }
     }
+    function boat(g, c, t, f) {
+        const at = between(c, f), x = Math.round(at.x), y = Math.round(at.y + Math.sin(t * 2 + c.id) * 0.8), ink = TRIBES[c.tribe - 1] || '#fff', way = c.dx < 0 ? -1 : 1, L = [8, 11, 14][c.stage] ?? 11;
+        const r = (dx, dy, w, h, color) => { g.fillStyle = color; g.fillRect(way > 0 ? x + dx : x - dx - w, y + dy, w, h); };
+        if (c.leg !== 'there') {
+            r(-L - 6, 4, 6, 1, 'rgba(200,238,255,.55)');
+            r(-L - 10, 6, 8, 1, 'rgba(200,238,255,.35)');
+        }
+        r(-L - 1, 5, L * 2 + 2, 1, 'rgba(169,228,255,.6)');
+        if (c.stage === 0) {
+            r(-L, 1, L * 2, 4, '#8a5f3a');
+            for (let k = 0; k < 4; k++)
+                r(-L + k * 4, 1, 1, 4, '#5d3e24');
+            r(0, -11, 1, 12, '#5d3e24');
+            r(1, -10, 6, 7, ink);
+        }
+        else if (c.stage === 1) {
+            r(-L, 0, L * 2, 3, '#7a5236');
+            r(-L + 2, 3, L * 2 - 4, 2, '#543621');
+            r(-L, 0, L * 2, 1, '#b98a52');
+            r(-4, -18, 1, 18, '#543621');
+            r(4, -15, 1, 15, '#543621');
+            r(-3, -17, 6, 6, '#f3ead2');
+            r(-3, -10, 7, 7, '#f3ead2');
+            r(5, -14, 5, 9, ink);
+            r(-4, -20, 5, 2, ink);
+        }
+        else {
+            r(-L, -2, L * 2, 5, c.war ? '#5c6673' : '#a8433c');
+            r(-L + 2, 3, L * 2 - 4, 2, '#2c323b');
+            r(-L, -2, L * 2, 1, '#e6ecf5');
+            r(-7, -7, 11, 5, '#e6ecf5');
+            r(-5, -6, 2, 2, '#6fb4dc');
+            r(-1, -6, 2, 2, '#6fb4dc');
+            r(-3, -13, 4, 6, ink);
+            r(-3, -13, 4, 1, '#2c323b');
+            for (let k = 0; k < 4; k++) {
+                const u = (t * 0.7 + k / 4) % 1;
+                g.globalAlpha = 0.5 * (1 - u);
+                r(-4 - u * 16, -16 - u * 12, 3 + u * 5, 3 + u * 4, '#dfe5ea');
+            }
+            g.globalAlpha = 1;
+        }
+        if (c.war) {
+            r(L - 5, -3, 7, 2, '#20252c');
+            if (c.stage < 2)
+                r(L - 5, -1, 3, 2, '#20252c');
+            r(-L, -8, 1, 9, '#543621');
+            r(-L + 1, -8, 5, 3, '#e2453c');
+        }
+        else if (c.load && c.stage < 2)
+            r(-L + 2, -3, 5, 3, c.load === 'food' ? '#f2c84b' : '#8a5a34');
+        else if (c.load)
+            r(6, -5, 5, 3, c.load === 'food' ? '#f2c84b' : '#8a5a34');
+    }
+    /** Seen from the side: its shadow says how high it is. */
+    function plane(g, c, t, f) {
+        const at = between(c, f), low = c.leg === 'there' ? 4 : 26, x = Math.round(at.x), ground = Math.round(at.y), y = ground - low, ink = TRIBES[c.tribe - 1] || '#fff', way = c.dx < 0 ? -1 : 1;
+        const r = (dx, dy, w, h, color) => { g.fillStyle = color; g.fillRect(way > 0 ? x + dx : x - dx - w, y + dy, w, h); };
+        g.fillStyle = 'rgba(8,16,30,.28)';
+        g.fillRect(x - 9, ground + 2, 18, 3);
+        g.fillRect(x - 3, ground, 6, 7);
+        r(-10, -2, 19, 5, ink);
+        r(-10, 2, 17, 1, 'rgba(0,0,0,.3)');
+        r(-12, -7, 4, 6, ink);
+        r(2, -5, 5, 3, '#9fd8f5');
+        r(-4, 0, 9, 3, '#f3f5f7');
+        r(-6, 3, 9, 3, '#d5dbe2');
+        r(-6, 6, 9, 1, '#9aa3ad');
+        const turn = Math.sin(t * 40 + c.id) > 0;
+        r(9, turn ? -5 : -2, 1, turn ? 11 : 5, '#e9edf2');
+        if (c.war) {
+            r(-9, -1, 3, 3, '#e2453c');
+            for (let k = 0; k < c.bombs; k++)
+                r(-4 + k * 4, 7, 2, 2, '#20252c');
+        }
+    }
     return {
         forget() { chunks.clear(); stands.clear(); },
         /** For the shader: how tall it is, and what gives light (`null`: not asked for). */
@@ -149,6 +252,8 @@ export function createSandboxArt(s) {
                 }
             if (lamps)
                 drawLamps(lamps, [...s.fire.keys()].map((i) => ({ ...s.mid(i), r: 62 + 8 * Math.sin(t * 9 + i), c: '#ff8a3c', a: 0.9 })));
+            if (lamps)
+                drawLamps(lamps, s.fleets.crafts.filter((c) => c.kind === 'boat').map((c) => ({ x: c.x, y: c.y - 5, r: 30, c: '#ffd28a', a: 0.7 })));
         },
         /** `g` stands at the corner of the grid; `see` = the part of it in the picture. */
         draw(g, see, t, far, still, f = 1) {
@@ -186,6 +291,17 @@ export function createSandboxArt(s) {
                     else
                         person(g, p, still ? 0 : t, f);
                 }
+            for (const c of s.fleets.crafts)
+                if (c.kind === 'boat' && inside(c.x, c.y, 40)) {
+                    if (far) {
+                        g.fillStyle = TRIBES[c.tribe - 1] || '#fff';
+                        g.fillRect(c.x - 7, c.y - 4, 14, 6);
+                        g.fillStyle = c.war ? '#e2453c' : '#f3ead2';
+                        g.fillRect(c.x - 3, c.y - 13, 7, 9);
+                    }
+                    else
+                        boat(g, c, still ? 0 : t, f);
+                }
             for (const e of s.effects) {
                 const age = e.age + f * STEP, u = Math.min(1, age / e.lasts);
                 if (e.kind === 'rain') {
@@ -219,6 +335,47 @@ export function createSandboxArt(s) {
                     g.fillStyle = '#5a4038';
                     g.fillRect(x - 7, y - 7, 14, 14);
                 }
+                if (e.kind === 'shot' && e.tx !== undefined && e.ty !== undefined) {
+                    const x = e.x + (e.tx - e.x) * u, y = e.y + (e.ty - e.y) * u - Math.sin(u * Math.PI) * 16;
+                    g.fillStyle = '#161a20';
+                    g.fillRect(x - 2, y - 2, 4, 4);
+                    if (u < 0.4) {
+                        g.fillStyle = `rgba(255,210,120,${1 - u * 2.5})`;
+                        g.fillRect(e.x - 5, e.y - 5, 10, 8);
+                        g.fillStyle = `rgba(230,235,240,${0.8 - u * 2})`;
+                        g.fillRect(e.x - 8, e.y - 11, 14, 7);
+                    }
+                }
+                if (e.kind === 'puff') {
+                    g.fillStyle = `rgba(255,${190 - u * 60 | 0},90,${0.9 * (1 - u)})`;
+                    g.fillRect(e.x - 5 - u * 5, e.y - 6 - u * 5, 10 + u * 10, 9 + u * 9);
+                    g.fillStyle = `rgba(235,240,245,${0.6 * (1 - u)})`;
+                    g.fillRect(e.x - 3, e.y - 12 - u * 12, 7, 7);
+                }
+                if (e.kind === 'sink') {
+                    g.fillStyle = `rgba(190,232,255,${0.7 * (1 - u)})`;
+                    g.fillRect(e.x - 10 - u * 14, e.y + 3, 20 + u * 28, 2);
+                    g.fillRect(e.x - 6 - u * 8, e.y + 7, 12 + u * 16, 1);
+                    g.fillStyle = '#6d4c30';
+                    const down = u * 12;
+                    g.fillRect(e.x - 3, e.y - 9 + down, 6, Math.max(0, 13 - down));
+                }
+                if (e.kind === 'deal') {
+                    for (let k = 0; k < 3; k++) {
+                        const y = e.y - 14 - u * 22 - k * 6;
+                        g.fillStyle = `rgba(255,205,70,${1 - u})`;
+                        g.fillRect(e.x - 7 + k * 5, y, 4, 4);
+                        g.fillStyle = `rgba(255,244,190,${1 - u})`;
+                        g.fillRect(e.x - 7 + k * 5, y, 2, 1);
+                    }
+                }
+                if (e.kind === 'learn') {
+                    g.fillStyle = `rgba(125,240,255,${1 - u})`;
+                    const y = e.y - 22 - u * 16;
+                    g.fillRect(e.x - 2, y - 8, 4, 14);
+                    g.fillRect(e.x - 6, y - 4, 12, 3);
+                    g.fillRect(e.x - 4, y - 7, 8, 3);
+                }
                 if (e.kind === 'boom') {
                     g.fillStyle = `rgba(255,190,90,${0.7 * (1 - u)})`;
                     g.beginPath();
@@ -235,6 +392,19 @@ export function createSandboxArt(s) {
                     g.fillRect(e.x - 7, y - 6, 14, 1);
                 }
             }
+        },
+        /** What flies, over all islands. */
+        sky(g, see, t, far, still, f = 1) {
+            for (const c of s.fleets.crafts)
+                if (c.kind === 'plane' && c.x > see.x - 40 && c.y > see.y - 40 && c.x < see.x + see.w + 40 && c.y < see.y + see.h + 60) {
+                    if (far) {
+                        g.fillStyle = TRIBES[c.tribe - 1] || '#fff';
+                        g.fillRect(c.x - 9, c.y - 28, 18, 5);
+                        g.fillRect(c.x - 2, c.y - 33, 6, 15);
+                    }
+                    else
+                        plane(g, c, still ? 0 : t, f);
+                }
         },
         /** All land, for the little map. */
         whole(g, scale, x, y) { for (const [n, cv] of chunks)

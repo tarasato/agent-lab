@@ -462,15 +462,25 @@ export function createWorld(env) {
         godBar.innerHTML = to ? `<b>${esc(T.map.playing)}</b>${tools.map((v) => `<button type="button" data-tool="${v}" aria-pressed="${v === to}" title="${esc(T.map.toolTips[v])}">${esc(T.map.tools[v])}</button>`).join('')}<button type="button" data-tool="">${esc(T.map.done)}</button><span>${esc(T.map.toolTips[to])}</span>` : '';
     }
     const personNear = (p, touch) => { const w = toWild(p); return w && wild ? wild.personAt(w.x, w.y, Math.max(9, ((touch ? 22 : 10) * dpr()) / (view.width / cam.w))) : undefined; };
-    /** A village, or one of its people, in words. */
+    const craftNear = (p, touch) => { const w = toWild(p); return w && wild ? wild.fleets.craftAt(w.x, w.y, Math.max(13, ((touch ? 22 : 12) * dpr()) / (view.width / cam.w))) : undefined; };
+    /** A village, one of its people, or a boat, in words. */
     function wildText(id) {
+        if (id.startsWith('c:')) {
+            const c = wild?.fleets.crafts.find((o) => o.id === +id.slice(2)), from = c && wild.tribeOf(c.tribe), to = c && wild.tribeOf(c.to), M0 = T.map;
+            if (!c || !from)
+                return '';
+            const what = c.leg === 'back' ? M0.cargo.back : c.war ? M0.cargo.war : c.load ? M0.cargo[c.load] : M0.cargo.out;
+            return `${from.name}, ${M0.crafts[c.stage]} — ${what.replace('{}', to?.name || '?')}`;
+        }
         const [kind, n] = id.split(':'), p = kind === 'p' ? wild?.people.find((o) => o.id === +n) : null, t = wild?.tribeOf(p ? p.tribe : +n);
         if (!wild || !t)
             return '';
         const c = wild.count(t.id);
         if (p)
             return `${t.name} — ${!wild.tile[wild.at(p.x, p.y)] ? T.map.jobs.sail : T.map.jobs[p.job || 'wander']}`;
-        return `${t.name} — ` + T.map.village.replace(/\{(\w+)\}/g, (_, k) => String({ people: c.people, houses: c.houses, fields: c.fields, food: Math.floor(t.food), wood: t.wood }[k]));
+        return `${t.name} — ` + T.map.village.replace(/\{(\w+)\}/g, (_, k) => String({ people: c.people, houses: c.houses, fields: c.fields, food: Math.floor(t.food), wood: Math.floor(t.wood), gold: Math.floor(t.gold), stage: T.map.stages[t.stage] }[k]))
+            + [[T.map.war, wild.fleets.enemies(t.id)], [T.map.friend, wild.fleets.ties.filter((k) => k.like >= 50 && !k.war && (k.a === t.id || k.b === t.id)).map((k) => (k.a === t.id ? k.b : k.a))]]
+                .filter(([, ids]) => ids.length).map(([text, ids]) => ' · ' + text.replace('{}', ids.map((i) => wild.tribeOf(i)?.name).filter(Boolean).join(', '))).join('');
     }
     /** Their names, over the villages. */
     function wildNames(c, k, D) {
@@ -489,7 +499,7 @@ export function createWorld(env) {
             const p = S(o.x + h.x, o.y + h.y - 30, k);
             if (p.x < 0 || p.y < 0 || p.x > view.width || p.y > view.height)
                 continue;
-            const text = `${t.name} · ${n.people}`;
+            const text = `${wild.fleets.enemies(t.id).length ? '⚔ ' : ''}${t.name} · ${n.people}`;
             c.strokeStyle = 'rgba(8,14,30,.85)';
             c.strokeText(text, p.x, p.y);
             c.fillStyle = TRIBES[t.id - 1];
@@ -1762,7 +1772,9 @@ export function createWorld(env) {
         const port = targets.find(r => r.kind === 'board' && r.id.startsWith('header:') && w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h);
         const e = port || C.hitTest(targets, w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
         if (!e) {
-            const who = personNear(p, touch), g = !who && toWild(p), i = g && wild ? wild.at(g.x, g.y) : -1;
+            const who = personNear(p, touch), craft = !who && craftNear(p, touch), g = !who && toWild(p), i = g && wild ? wild.at(g.x, g.y) : -1;
+            if (craft)
+                return { kind: 'wild', id: 'c:' + craft.id };
             return who ? { kind: 'wild', id: 'p:' + who.id } : wild && i >= 0 && wild.tile[i] ? { kind: 'wild', id: 't:' + wild.owner[i] } : null;
         }
         if (e.kind === 'run')
@@ -2768,6 +2780,11 @@ export function createWorld(env) {
                 CA.drawAirship(K.city.byId.skyport, t, K.fx, M.tripOf(age));
         }
         bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
+        if (wo && wildArt) {
+            bctx.setTransform(bs, 0, 0, bs, wo.x * bs - ix, wo.y * bs - iy);
+            wildArt.sky(bctx, { x: cam.x - wo.x, y: cam.y - wo.y, w: cam.w, h: ch }, t, k < 0.45 * dpr(), reduced.matches, wildPart);
+            bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
+        }
         // messengers (world px)
         for (const m of messengers) {
             if (electronic(m)) {
