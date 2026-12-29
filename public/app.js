@@ -1,3 +1,4 @@
+import { createJobDetails, POLL_MS as JOB_POLL_MS } from './job-detail.js';
 import { createState, applyEvent, sessionPriority, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
 import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
@@ -38,6 +39,8 @@ const namesFor = (sid) => displayNames(sid ? state.sessions[sid] : undefined, T.
 // Every session is a country of the world (public/city.js); the side panel shows the focused one.
 const view = document.getElementById('lab');
 const vctx = screenContext(view);
+const jobDetails = createJobDetails({ T, fetch: (url, o) => fetch(url, o) });
+setInterval(() => jobDetails.poll(), JOB_POLL_MS);
 const world = createWorld({
     islands: true, view, T, now, looks: (k) => looks(k),
     getState: () => state,
@@ -55,6 +58,7 @@ const world = createWorld({
     onTalk: (sid, strokes, delay) => sounds.morse(sid, strokes, delay),
     onAct: (act) => landmarkAct(act),
     openThoughts: (sid, aid) => openThoughts(sid, aid),
+    mountJob: (host, sid, job) => jobDetails.mount(host, 'card', sid, job),
     // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
     boardInfo: () => ({ subtitle: T.subtitle, mode: modes.map((m) => T.modes[m] || m).join(' + ') }),
     connState: () => (!connected ? 'bad' : pending ? 'warn' : 'ok'),
@@ -1082,6 +1086,9 @@ function renderPanel(force) {
     const t = Date.now();
     if (!force && t - lastPanel < PANEL_MS)
         return;
+    const marked = getSelection(), at = marked && !marked.isCollapsed ? marked.anchorNode?.parentElement : null;
+    if (at?.closest('#agents .job-more'))
+        return; // someone copies a command
     lastPanel = t;
     $('guide-btn').textContent = T.guide.button;
     const fsid = focusId();
@@ -1160,11 +1167,20 @@ function renderPanel(force) {
         const jobs = jobsFor(s, now());
         const jobRow = (j) => {
             const li = document.createElement('li'), who = j.aid === 'main' ? '' : names[j.aid] || s.agents[j.aid]?.label || T.researcher;
-            li.className = `agent job ${j.state}`;
+            const open = openJobs.has(`${sid}/${j.id}`);
+            li.className = `agent job ${j.state}${open ? ' open' : ''}`;
             li.dataset.job = j.id;
+            li.setAttribute('aria-expanded', String(open));
             const [state, bar] = jobHTML(j, now(), T);
-            li.innerHTML = `<div class="row"><i class="dot" style="background:${colors[j.state]}"></i><b>${esc(j.label || T.jobs.title)}</b><span class="time" data-start="${j.at}" data-end="${j.endedAt ?? ''}">${fmtDur((j.endedAt ?? now()) - j.at)}</span></div>
+            li.innerHTML = `<div class="row"><i class="dot" style="background:${colors[j.state]}"></i><b>${esc(j.label || T.jobs.title)}</b><i class="fold">${open ? '▾' : '▸'}</i><span class="time" data-start="${j.at}" data-end="${j.endedAt ?? ''}">${fmtDur((j.endedAt ?? now()) - j.at)}</span></div>
         <div class="row sub"><span class="st">${esc(state)}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${bar}`;
+            if (open) {
+                const more = document.createElement('div');
+                more.className = 'job-more';
+                more.innerHTML = `<div class="btns"><button type="button" data-map>${esc(T.jobs.onMap)}</button></div>`;
+                li.appendChild(more);
+                jobDetails.mount(more, 'panel', sid, j);
+            }
             return li;
         };
         if (jobs.length) {
@@ -1259,6 +1275,7 @@ function renderPanel(force) {
 }
 const closedGroups = new Set(); // collapsed phase groups (kept across re-renders)
 const expandedAgents = new Set(); // compact rows opened by a click
+const openJobs = new Set(); // background jobs that show how they were called
 const showAllDone = new Set(); // lists whose older done agents are shown
 // ------------------------------------------------------------ event log: hide / expand
 const expanded = new Set();
@@ -1410,7 +1427,16 @@ $('agents').addEventListener('click', (e) => {
         return;
     const { aid, job } = li.dataset;
     if (job) {
-        world.focusJob(job, focusId());
+        const key = `${focusId()}/${job}`, at = e.target;
+        if (at.closest('[data-map]'))
+            world.focusJob(job, focusId());
+        else if (!at.closest('.job-more')) {
+            if (openJobs.has(key))
+                openJobs.delete(key);
+            else
+                openJobs.add(key);
+            renderPanel(true);
+        }
         return;
     }
     world.focusAgent(aid, focusId());

@@ -1,9 +1,10 @@
 //! What Claude Code runs in the background (owner: files). Port of lib/bgtasks.mjs: where a job starts
 //! and ends, and how far it says it is, is documented there. Read-only; only an id, a masked
-//! description, times, a state, numbers and the last line of its output (masked, cut) leave this module.
+//! description, times, a state, numbers and the last line of its output (masked, cut) leave this module;
+//! `job_detail` (how it was called, its script, its output) only on demand, to who may see the thought logs.
 
 use crate::event::{JobNews, Progress};
-use crate::js::{date_parse, js_regex, js_round, mtime_ms, truthy, utf16_len, JsNum};
+use crate::js::{date_parse, js_regex, js_round, mtime_ms, truthy, utf16_len, utf16_prefix, JsNum};
 use crate::mapping::{command_head, push_refused, safe_key, station_for};
 use crate::redact::{redact_text, short_line, short_value, NAME_MAX};
 use crate::state::{job_rank, Job, Session, DONE_KEEP_MS, JOBS_MAX};
@@ -132,6 +133,119 @@ pub fn last_line(text: &str) -> String {
     short_line(&CONTROL.replace_all(&HOME.replace_all(line, "~"), " "))
 }
 
+// ------------------------------------------------------------ what a job is (on demand)
+
+const COMMAND_MAX: usize = 20_000;
+const TEXT_MAX: usize = 20_000;
+const SCRIPT_BYTES: u64 = 64 * 1024;
+const OUTPUT_BYTES: u64 = 32 * 1024;
+const OUTPUT_LINES: usize = 60;
+
+/// Text of several lines, masked; its colours and other control characters are dropped.
+fn clean(text: &str) -> String {
+    static CONTROLS: LazyLock<Regex> = LazyLock::new(|| js_regex(r"[\x00-\x08\x0b-\x1f\x7f]+", ""));
+    // a path that is one beyond doubt: to the masking a long one looks like a key, so each `/` in it gets a mark
+    static PATHS: LazyLock<Regex> = LazyLock::new(|| {
+        js_regex(
+            r#"(^|[^A-Za-z0-9+/_.~-])((?:~|\.\.?|\/(?:home|Users|root|tmp|mnt|media|srv|var|opt|usr|etc|run|data|private|Volumes|workspaces?|app))(?:\/[^\s\/"'`;&|<>()=:,]+)+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.(?:sh|bash|py|rb|js|mjs|cjs|ts|mts|tsx|rs|go|json|md|txt|log|html|css|png|jpg|toml|ya?ml)\b)"#,
+            "",
+        )
+    });
+    let text = ANSI.replace_all(text, "");
+    let text = CONTROLS.replace_all(&text, "");
+    let mark = |m: &regex::Captures| format!("{}{}", &m[1], m[2].replace('/', "/\u{1}"));
+    let text = redact_text(&PATHS.replace_all(&text, mark)).replace('\u{1}', "");
+    HOME.replace_all(&text, "~").into_owned()
+}
+
+fn cut(text: &str, max: usize, end: &str) -> String {
+    if utf16_len(text) > max {
+        format!("{}{end}", utf16_prefix(text, max))
+    } else {
+        text.into()
+    }
+}
+
+/// `scriptsIn(command, cwd, home)`: the script files that a command names, in its order: `cd` and variables
+/// that it sets itself are followed, nothing is run.
+pub fn scripts_in(command: &str, cwd: &str, home: &str) -> Vec<String> {
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+        js_regex(r"\.(?:sh|bash|zsh|fish|ps1|bat|cmd|py|rb|pl|php|lua|r|js|mjs|cjs|jsx|ts|mts|cts|tsx)$", "i")
+    });
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"(?:"[^"]*"|'[^']*'|[^\s;&|()<>"'`])+"#, ""));
+    static SETS: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$", ""));
+    static VAR: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", ""));
+    static ROOTED: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^(?:\/|[A-Za-z]:[\\/])", ""));
+    let mut vars = IndexMap::from([("HOME".to_string(), home.to_string()), ("PWD".to_string(), cwd.to_string())]);
+    let (mut dir, mut before, mut out) = (cwd.to_string(), String::new(), Vec::new());
+    for raw in TOKEN.find_iter(command.split("<<").next().unwrap_or("")) {
+        let mut known = true;
+        let bare = raw.as_str().replace(['"', '\''], "");
+        let token = VAR.replace_all(&bare, |m: &regex::Captures| {
+            known &= vars.contains_key(&m[1]);
+            vars.get(&m[1]).cloned().unwrap_or_default()
+        });
+        let token = token.into_owned();
+        let full = |p: &str| match p.strip_prefix('~').filter(|r| r.starts_with('/')) {
+            _ if ROOTED.is_match(p) => p.to_string(),
+            Some(rest) => format!("{home}{rest}"),
+            None => format!("{dir}/{}", p.trim_start_matches("./")),
+        };
+        if let Some(m) = SETS.captures(&token).filter(|_| known) {
+            vars.insert(m[1].into(), m[2].into());
+        } else if known && before == "cd" {
+            dir = full(&token);
+        } else if known && SCRIPT.is_match(&token) && !token.contains(['*', '?', '{', '}', '[', ']', '$', '\n']) {
+            let file = full(&token);
+            if !out.contains(&file) {
+                out.push(file);
+            }
+        }
+        before = token;
+    }
+    out.truncate(8);
+    out
+}
+
+/// `outputEnd(text)`: the end of an output as one reads it: what a line wrote over itself is gone, long lines are cut.
+pub fn output_end(text: &str) -> String {
+    let text = ANSI.replace_all(text, "");
+    let last = |l: &str| l.trim_end_matches('\r').rsplit('\r').next().unwrap_or("").to_string();
+    let text = clean(&text.split('\n').map(last).collect::<Vec<_>>().join("\n"));
+    let lines: Vec<&str> = text.split('\n').filter(|l| !CLOSING.is_match(l)).collect();
+    let text = lines.join("\n");
+    let lines: Vec<&str> = text.trim_end_matches([' ', '\t', '\n']).split('\n').collect();
+    let lines = &lines[lines.len().saturating_sub(OUTPUT_LINES)..];
+    lines.iter().map(|l| cut(l, LINE_MAX, "…")).collect::<Vec<_>>().join("\n")
+}
+
+/// What `job_detail` needs to know about a job.
+#[derive(Clone, Debug)]
+pub struct JobSource {
+    pub tool: String,
+    pub command: String,
+    pub cwd: String,
+    pub file: Option<PathBuf>,
+}
+
+/// `jobDetail(source, home)`: `{tool, command, cwd, script: {name, text} | null, output}`, masked.
+pub fn job_detail(job: &JobSource, home: &str) -> Value {
+    let is_file = |f: &Path| std::fs::metadata(f).is_ok_and(|m| m.is_file());
+    let script = scripts_in(&job.command, &job.cwd, home).into_iter().find_map(|f| {
+        let file = Path::new(&f);
+        let bytes = is_file(file).then(|| std::fs::metadata(file).ok())??.len().min(SCRIPT_BYTES);
+        let bytes = if bytes == 0 { Vec::new() } else { read_from(file, 0, bytes)? };
+        let text = String::from_utf8_lossy(&bytes);
+        let read = !text.contains('\0');
+        read.then(|| json!({ "name": clean(&f), "text": cut(&clean(&text), TEXT_MAX, "\n…") }))
+    });
+    let tail = job.file.as_deref().filter(|f| is_file(f)).and_then(|f| read_tail_text(f, OUTPUT_BYTES));
+    let (text, from, _) = tail.unwrap_or_default();
+    let text = if from > 0 { text.split_once('\n').map_or("", |(_, rest)| rest) } else { &text }; // not half a line
+    json!({ "tool": job.tool, "command": cut(&clean(&job.command), TEXT_MAX, "\n…"), "cwd": clean(&job.cwd),
+        "script": script, "output": output_end(text) })
+}
+
 // ------------------------------------------------------------ what the lab does not know yet
 
 /// A job as the files tell it.
@@ -142,6 +256,10 @@ pub struct Found {
     pub job: Job,
     #[serde(skip)]
     file: Option<PathBuf>,
+    #[serde(skip)]
+    command: String,
+    #[serde(skip)]
+    cwd: String,
     /// size and time of its output file when it was last read
     #[serde(skip)]
     seen: Option<(u64, f64)>,
@@ -219,6 +337,8 @@ struct Call {
     label: String,
     station: String,
     at: f64,
+    command: String,
+    cwd: String,
 }
 
 /// A transcript that is followed: how far it is read, a line that is not complete yet, the latest calls.
@@ -296,7 +416,10 @@ impl Jobs {
                     if label.is_empty() {
                         label = command_head(text(input, "command"));
                     }
-                    calls.insert(id.into(), Call { tool: tool.into(), label, station: station_for(tool, input), at });
+                    let station = station_for(tool, input);
+                    let command = utf16_prefix(text(input, "command"), COMMAND_MAX).to_string();
+                    let cwd = text(&j, "cwd").to_string();
+                    calls.insert(id.into(), Call { tool: tool.into(), label, station, at, command, cwd });
                     if calls.len() > CALLS_MAX {
                         calls.shift_remove_index(0);
                     }
@@ -331,18 +454,24 @@ impl Jobs {
                 };
                 let tool = call.map_or(if watch { "Monitor" } else { "Bash" }.into(), |c| c.tool.clone());
                 let file = file.map(|_| out.to_path_buf());
-                self.jobs.insert(id.into(), Found { tool, job, file, seen: None, refused: false });
+                let (command, cwd) = call.map(|c| (c.command.clone(), c.cwd.clone())).unwrap_or_default();
+                self.jobs.insert(id.into(), Found { tool, job, file, command, cwd, seen: None, refused: false });
             }
             _ => {}
         }
     }
 }
 
+/// Where the output of a job goes.
+fn output_of(dir: Option<&Path>, found: &Found) -> Option<PathBuf> {
+    let own = || dir.map(|d| d.join(format!("{}.output", found.job.id)));
+    (found.tool == "Monitor").then(own).flatten().or_else(|| found.file.clone())
+}
+
 /// When a job last wrote something, and how far it says it is, else what it wrote.
 fn look(dir: Option<&Path>, found: &mut Found) {
     let watch = found.tool == "Monitor";
-    let own = || dir.map(|d| d.join(format!("{}.output", found.job.id)));
-    let Some(file) = (if watch { own() } else { found.file.clone() }) else { return };
+    let Some(file) = output_of(dir, found) else { return };
     let Some(st) = std::fs::metadata(&file).ok().filter(|m| m.is_file() && m.len() > 0) else { return };
     let now = Some((st.len(), mtime_ms(&st)));
     if now == found.seen {
@@ -404,6 +533,14 @@ fn follow(log: &mut Log, jobs: &mut Jobs, left: &mut u64, aid: &str, file: &Path
 }
 
 impl JobReader {
+    /// `source(sid, id)`.
+    pub fn source(&self, sid: &str, id: &str) -> Option<JobSource> {
+        let (_, r) = self.sessions.get(sid)?;
+        let found = r.jobs.get(id)?;
+        let file = output_of(r.dir.as_deref(), found);
+        Some(JobSource { tool: found.tool.clone(), command: found.command.clone(), cwd: found.cwd.clone(), file })
+    }
+
     /// `update(list, now)`: `background` events. A session tells nothing before its files are read to the end.
     pub fn update(&mut self, list: &[Work<'_>], now: f64) -> Vec<Value> {
         let (mut left, mut out) = (self.budget, Vec::new());

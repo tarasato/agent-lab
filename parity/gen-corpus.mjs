@@ -16,6 +16,8 @@
 // - pushRefused:   [text]                  output = boolean
 // - progressOf:    [text]                  output = { n, of } | { pct } | null
 // - lastLine:      [text]                  output = string
+// - outputEnd:     [text]                  output = string
+// - scriptsIn:     [command, cwd, home]    output = paths
 // - jobEvents:     { ses, jobs, now }      output = events
 // - classifyProcs: [procs]                 output = [[pid, tag], ...] (Map entries)
 // - linkShells:    { shells, agents, sidRoot: [[sid, pid]], sticky: [[pid, {sid, aid, at}]], before, after }
@@ -44,7 +46,7 @@ import {
 } from '../lib/sysparse.mjs';
 import { parseJsonl } from '../lib/transcript.mjs';
 import { rateOf } from '../lib/tokrate.mjs';
-import { jobEvents, lastLine, progressOf } from '../lib/bgtasks.mjs';
+import { jobEvents, lastLine, outputEnd, progressOf, scriptsIn } from '../lib/bgtasks.mjs';
 import { assetVersions } from '../server.mjs';
 import { schedule, roundMs } from './demo-schedule.mjs';
 
@@ -761,6 +763,15 @@ for (const t of ['0', '-0', '1', '-1', '0.1', '0.2', '0.30000000000000004', '1e2
   for (let i = 0; i < 3000; i++) { const text = Array.from({ length: 1 + r.int(6) }, line).join(r.pick(['\n', '\n', '\r\n'])); add('pushRefused', [text], pushRefused(text)); }
 }
 
+{
+  const bits = ['cd ', 'cd', '/srv/app', 'tools', '~/bin', ' && ', '; ', '\n', ' ', ' | ', 'S=/tmp/x', 'export A="b c"', '$S/run.mjs', '"${S}/draw maps.py"', "'./go.sh'", './../x.TS', 'node ', 'bash ', '--loader=a.mjs', '$NO/y.sh', '*.sh', '{a,b}.js', 'C:\\x\\y.ps1', '$HOME/k.rb', "<<'E'\nz.py\nE", 'NODE_ENV=$S', '"open', 'แผนที่.sh', '$(ls a.sh)', 'x.sh'];
+  const lines = ['ready', ' 10%\r 20%', 'done\r', '\x1b[32mok\x1b[0m', '', '  indented\tline', '[killed]', '[exited with code 1]', 'token=hunter2hunter2', '/home/anna/x', 'x'.repeat(450), 'S=/tmp/maps-of-the-harbour/1234/drawn-at-night/x y', 'cd ../a-long-name-1/of-a-folder-2/that-is-a-path-3', 'at tools/of-the-harbour-1/draw-the-maps-2/all.mjs:3', 'key AbCdEfGh1234/AbCdEfGh1234/AbCdEfGh1234/AbCdEf', '-----BEGIN PRIVATE KEY-----', 'MIIEabc', 'a\x07b\x08c', '🗺'.repeat(230)];
+  const r = rng(80);
+  for (let i = 0; i < 400; i++) {
+    const cmd = Array.from({ length: 1 + r.int(12) }, () => r.pick(bits)).join(r.pick(['', ' '])), text = Array.from({ length: r.int(r.pick([4, 12, 90])) }, () => r.pick(lines)).join(r.pick(['\n', '\n', '\r\n']));
+    add('scriptsIn', [cmd, '/work', '/home/anna'], scriptsIn(cmd, '/work', '/home/anna')); add('outputEnd', [text], outputEnd(text));
+  }
+}
 // progressOf: random ends of output files. jobEvents + the reducer: lists that go on from round to round
 {
   const r = rng(78);

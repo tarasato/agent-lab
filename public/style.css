@@ -57,6 +57,16 @@ details.group > ul { margin: 6px 0 0; }
 .job-out span:empty { display: none; }
 .job-out code { flex: 1; min-width: 0; padding: 0 6px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: 600 11px/1.5 Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace; color: #c9ffe2; background: #030a14; border: 1px solid var(--signal); border-radius: 3px; }
 .city-card .job-out code { display: block; }
+.job .fold { color: var(--dim); font-style: normal; font-size: 11px; }
+.agent.job.open { border-color: var(--cyan); opacity: 1; }
+.job-more { cursor: auto; margin-top: 6px; border-top: 1px solid var(--line); }
+.job-more .btns { display: flex; justify-content: flex-end; margin-top: 6px; }
+.job-detail h5 { display: flex; white-space: nowrap; align-items: baseline; gap: 8px; margin: 8px 0 3px; font-size: 11px; font-weight: 700; color: var(--cyan); }
+.job-detail h5 code { min-width: 0; white-space: normal; font-weight: 400; color: var(--dim); overflow-wrap: anywhere; }
+.job-detail pre { scrollbar-width: thin; scrollbar-color: var(--line) transparent; margin: 0; padding: 5px 7px; max-height: 190px; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 500 11px/1.5 Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace; color: #dbe6ff; background: #030a14; border: 1px solid var(--line); border-radius: 4px; -webkit-user-select: text; user-select: text; }
+.job-detail pre.output { color: #c9ffe2; }
+.job-detail .job-note { margin: 6px 0 0; font-size: 12px; color: var(--dim); }
+.city-card:has(.job-more) { width: min(560px, calc(100% - 16px)); }
 .job-leds { display: flex; gap: 2px; height: 6px; margin-top: 5px; }
 .job-leds i { flex: 1; border-radius: 1px; animation: job-leds 4s step-end infinite; }
 @keyframes job-leds { 0% { background: #53edff; } 9% { background: #53edff26; } 18% { background: #ffd166; } 29% { background: #a98bff; } 37% { background: #53edff26; } 46% { background: #74ef9e; } 57% { background: #ff8fd8; } 66% { background: #53edff26; } 73% { background: #f4f7ff; } 81% { background: #ff9f5a; } 91% { background: #53edff26; } }
@@ -203,6 +213,7 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 @media (max-width: 600px) {
   /* phones: a slim card at the bottom; the chips stay in the side panel */
   .city-card { left: 4px; right: 4px; bottom: 4px; width: auto; max-height: 55%; font-size: 11px; line-height: 1.3; padding: 4px 8px; border-radius: 8px; }
+  .city-card:has(.job-more) { width: auto; max-height: 75%; }
   .city-card .chips, .city-card .tools { display: none; }
   .city-card .btns { position: absolute; top: 3px; right: 42px; margin: 0; } /* beside the ✕ */
   .city-card .row .type, .city-card .row .time { display: none; }

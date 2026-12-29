@@ -219,7 +219,7 @@ pub fn lan_lines(port: u16, addrs: &[String], output: bool, all: bool) -> Vec<St
     ];
     if all {
         lines.push(
-            "(other devices also see the thought logs and the last line that a background command wrote)".to_string(),
+            "(other devices also see the thought logs and the background jobs: command, script and output)".to_string(),
         );
     } else if output {
         lines.push("(other devices also see the last line that a background command wrote)".to_string());

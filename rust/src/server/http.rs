@@ -127,6 +127,12 @@ pub fn thoughts_path(pathname: &str) -> Option<(&str, &str)> {
     (!sid.is_empty() && !aid.is_empty() && !aid.contains('/')).then_some((sid, aid))
 }
 
+/// `/^\/api\/job\/([^/]+)\/([^/]+)$/` on the pathname → (sid, id).
+pub fn job_path(pathname: &str) -> Option<(&str, &str)> {
+    let (sid, id) = pathname.strip_prefix("/api/job/")?.split_once('/')?;
+    (!sid.is_empty() && !id.is_empty() && !id.contains('/')).then_some((sid, id))
+}
+
 /// `/^[\w-]{1,64}$/`.
 pub fn safe_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -287,28 +293,46 @@ struct ThoughtCtx {
     others: Vec<(String, String)>,
 }
 
-/// GET /api/agent/:sid/:aid/thoughts: the only route that serves message text. Loopback socket
-/// AND loopback Host (also with --lan; `all`: --lan-all, see by_address), ≤ 5 requests per second per connection, no CORS, no-store.
-async fn thoughts_route(
+/// `privateRoute`: who may read private text (a thought log, a job), and how often. Loopback socket AND loopback
+/// Host (also with --lan; `all`: --lan-all, see by_address), ≤ 5 requests per second per connection, no CORS, no-store.
+fn refuse(
     req: &Request<Incoming>,
     peer: SocketAddr,
     conn: &Conn,
-    lab: &LabHandle,
     all: bool,
     sid: &str,
-    aid: &str,
-) -> Response<Body> {
+    id: &str,
+) -> Option<Response<Body>> {
     use serde_json::json;
     if !all && !thoughts_local(peer.ip(), header_str(req, HOST).as_deref()) {
-        return thoughts_json(StatusCode::FORBIDDEN, &json!({ "local": false }));
+        return Some(thoughts_json(StatusCode::FORBIDDEN, &json!({ "local": false })));
     }
     if !conn.thought_hit(std::time::Instant::now()) {
-        return thoughts_json(StatusCode::TOO_MANY_REQUESTS, &json!({ "error": "slow down" }));
+        return Some(thoughts_json(StatusCode::TOO_MANY_REQUESTS, &json!({ "error": "slow down" })));
     }
-    let not_found = || thoughts_json(StatusCode::NOT_FOUND, &json!({ "error": "not found" }));
-    if !safe_id(sid) || !safe_id(aid) {
-        return not_found();
-    }
+    (!safe_id(sid) || !safe_id(id)).then(not_found)
+}
+
+fn not_found() -> Response<Body> {
+    thoughts_json(StatusCode::NOT_FOUND, &serde_json::json!({ "error": "not found" }))
+}
+
+/// GET /api/job/:sid/:id: how a background job was called, its script and the end of its output.
+async fn job_route(lab: &LabHandle, sid: &str, id: &str) -> Response<Body> {
+    let (sid, id) = (sid.to_string(), id.to_string());
+    let Some(source) = lab.with(move |l| l.jobs.source(&sid, &id)).await.flatten() else { return not_found() };
+    let Ok(permit) = THOUGHT_READS.acquire().await else { return not_found() };
+    let read = move || {
+        let _permit = permit;
+        let home = crate::agents::home_dir().unwrap_or_default();
+        crate::bgtasks::job_detail(&source, &home.to_string_lossy())
+    };
+    tokio::task::spawn_blocking(read).await.map_or_else(|_| not_found(), |v| thoughts_json(StatusCode::OK, &v))
+}
+
+/// GET /api/agent/:sid/:aid/thoughts.
+async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid: &str) -> Response<Body> {
+    use serde_json::json;
     let s = sid.to_string();
     let ctx = lab
         .with(move |l| ThoughtCtx {
@@ -568,7 +592,12 @@ pub async fn handle(
 
     let all = opts.lan_all && by_address(conn.local, header_str(&req, HOST).as_deref());
     if let Some((sid, aid)) = thoughts_path(&pathname) {
-        return Ok(thoughts_route(&req, peer, conn, &lab, all, sid, aid).await);
+        let no = refuse(&req, peer, conn, all, sid, aid);
+        return Ok(if let Some(no) = no { no } else { thoughts_route(&req, &lab, sid, aid).await });
+    }
+    if let Some((sid, id)) = job_path(&pathname) {
+        let no = refuse(&req, peer, conn, all, sid, id);
+        return Ok(if let Some(no) = no { no } else { job_route(&lab, sid, id).await });
     }
 
     // What background jobs wrote last goes to this machine only, unless --lan-output or --lan-all says otherwise.

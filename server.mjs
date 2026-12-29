@@ -14,7 +14,7 @@ import { JournalCache, sessionAgents, startEvent, agentFinished, lastWrite, rece
 import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { RateCache } from './lib/tokrate.mjs';
-import { JobReader } from './lib/bgtasks.mjs';
+import { JobReader, jobDetail } from './lib/bgtasks.mjs';
 import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
 import { SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
@@ -269,6 +269,7 @@ export function createLabServer(opts) {
   // Thought log: the only route that serves message text. Loopback socket AND a loopback Host
   // header (also in --lan mode, where hostAllowed() lets every host in; --lan-all: see seesAll), no CORS, no-store,
   // 5 requests per second per socket. Text is read on demand and never stored or broadcast.
+  const JOB_RE = /^\/api\/job\/([^/]+)\/([^/]+)$/;
   const THOUGHTS_RE = /^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/;
   const SAFE_ID = /^[\w-]{1,64}$/;
   const thoughtHits = new WeakMap(); // socket → recent request times
@@ -328,18 +329,31 @@ export function createLabServer(opts) {
       try { saveSound(soundsDir, at, data); return send(204); } catch { return send(500); }
     });
   }
-  function thoughtsRoute(req, res, m, url) {
+  /** Private text (a thought log, a job): who may read it, and how often. Null: the answer is sent. */
+  function privateRoute(req, res, [, sid, id]) {
     const send = (code, body) => {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       res.end(JSON.stringify(body));
+      return null;
     };
     if (!localOnly(req) && !seesAll(req)) return send(403, { local: false });
     const sock = req.socket, now = Date.now();
     const hits = (thoughtHits.get(sock) || []).filter((t) => now - t < 1000);
     if (hits.length >= 5) { thoughtHits.set(sock, hits); return send(429, { error: 'slow down' }); }
     hits.push(now); thoughtHits.set(sock, hits);
-    const [sid, aid] = [m[1], m[2]];
-    if (!SAFE_ID.test(sid) || !SAFE_ID.test(aid)) return send(404, { error: 'not found' });
+    if (!SAFE_ID.test(sid) || !SAFE_ID.test(id)) return send(404, { error: 'not found' });
+    return send;
+  }
+  /** How a background job was called, its script and the end of its output. */
+  function jobRoute(req, res, m) {
+    const send = privateRoute(req, res, m);
+    if (!send) return;
+    const source = jobs.source(m[1], m[2]);
+    send(source ? 200 : 404, source ? jobDetail(source) : { error: 'not found' });
+  }
+  function thoughtsRoute(req, res, m, url) {
+    const send = privateRoute(req, res, m), [, sid, aid] = m;
+    if (!send) return;
     const main = countryFile(sid); // tail mode: the tailed project's sessions are not in `transcripts`
     const file = main && agentTranscript(path.dirname(main), sid, aid, { root: opts.projectsRoot, main });
     if (!file) return send(404, { error: 'not found' });
@@ -403,6 +417,8 @@ export function createLabServer(opts) {
 
     const tm = url.pathname.match(THOUGHTS_RE);
     if (tm) return thoughtsRoute(req, res, tm, url);
+    const jm = url.pathname.match(JOB_RE);
+    if (jm) return jobRoute(req, res, jm);
 
     if (url.pathname === '/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -694,7 +710,7 @@ async function main() {
   if (opts.lan) {
     console.log('LAN mode: viewable from other devices at ' + lanAddresses().map((a) => `http://${a}:${opts.port}`).join(' , '));
     console.log('(hook posts are still accepted from this machine only)');
-    if (opts.lanAll) console.log('(other devices also see the thought logs and the last line that a background command wrote)');
+    if (opts.lanAll) console.log('(other devices also see the thought logs and the background jobs: command, script and output)');
     else if (opts.lanOutput) console.log('(other devices also see the last line that a background command wrote)');
   }
   const bye = async () => {

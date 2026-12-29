@@ -13,7 +13,7 @@
 import { statusLines, agentCounts, crewStatus, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, jobHTML, jobLine, jobNote, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
+import { colors, elapsed, jobHTML, jobLine, jobNote, jobState, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import { jobsFor, share, shipments } from '/lib/runs.mjs';
 import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend, buildLegend } from '/lib/legend.mjs';
@@ -72,6 +72,8 @@ export interface CityEnv {
   hideTip?: () => void;
   onAct?: (act: string, sid: string | null) => void;
   openThoughts?: (sid: string, aid: string) => void;
+  /** Put how a background job was called, its script and its output into its card. */
+  mountJob?: (host: Element, sid: string, job: BackgroundJob) => void;
   boardInfo?: () => { subtitle?: string; mode?: string } | null;
   connState?: () => 'ok' | 'warn' | 'bad';
   controlState?: () => Record<string, boolean>;
@@ -198,13 +200,15 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'run' | 'job' | 'island' | 'block' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
+type HitKind = 'run' | 'job' | 'size' | 'island' | 'block' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
-interface Banner extends Rect { sid: string; fold: Rect; open: boolean }
+interface Banner extends Rect { sid: string; fold: Rect; grip: Rect | null; open: boolean }
 interface BannerLayout { K: LiveCountry; box: Rect; full: string; name: string; max: number; fw: number; bfs: number; txt?: string; status: Seg[]; sfs: number; rowH: number; lines: Seg[][] | null; lf: number; lh: number; moved: boolean }
-interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean; long: boolean; zoom: boolean; timer: ReturnType<typeof setTimeout> | null; board?: { K: LiveCountry; x: number; y: number } | null }
+interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean; long: boolean; zoom: boolean; timer: ReturnType<typeof setTimeout> | null; board?: { K: LiveCountry; x: number; y: number } | null;
+  /** the size of a board: its upper left corner on the map (it stays), and in px what it was when the finger came down */
+  size?: { K: LiveCountry; x: number; y: number; left: number; top: number; from: number; by: number } | null }
 interface Pinch { a0: Point; b0: Point; cam0: Cam }
 type Seg = [string, string];
 
@@ -236,6 +240,8 @@ export const COMPASS_ACTS = ['btop', 'guide', 'panel'];
 /** Display CSS px per board unit from which the in-world mainboard is "close up" (or when it spans 80 % of the view): its parts answer taps (farther: a tap flies to it). */
 export const BOARD_DETAIL = 0.42;
 export const DOUBLE_TAP_MS = 350;
+/** How small and how big a hand can make a herald board. */
+const BOARD_MIN = 0.7, BOARD_MAX = 3;
 export const TOUCH_PX = 22;       // half a fingertip (CSS px): touch hit slop = max(0, TOUCH_PX / scale − half the box)
 // holo-compass glyphs (9 × 9 pixel sprites, no emoji): btop monitor, open book, side panel
 const GLYPHS: Record<string, string[]> = {
@@ -316,9 +322,14 @@ export function createWorld(env: CityEnv) {
   // double-click / double-tap on its title resets it
   const boardPos: Record<string, [number, number]> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardAt') || '{}') || {}; } catch { return {}; } })();
   const saveBoardPos = () => { try { localStorage.setItem('agentlab.boardAt', JSON.stringify(boardPos)); } catch { /* private mode */ } };
-  function resetBoardPos(sid: string | null | undefined) {
-    const K = sid ? countries.get(sid) : null; if (!K || !boardPos[foldKey(K)]) return false;
-    delete boardPos[foldKey(K)]; saveBoardPos(); return true;
+  // its lower right corner makes it bigger or smaller: a factor per country key. A board that got a size by hand stays where it is
+  const boardSize: Record<string, number> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardSize') || '{}') || {}; } catch { return {}; } })();
+  const saveBoardSize = () => { try { localStorage.setItem('agentlab.boardSize', JSON.stringify(boardSize)); } catch { /* private mode */ } };
+  const sizeOf = (K: Country) => { const z = Number(boardSize[foldKey(K)]); return z ? Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) : 1; };
+  /** Back over its island, in its own size. */
+  function resetBoard(sid: string | null | undefined) {
+    const K = sid ? countries.get(sid) : null; if (!K) return;
+    delete boardPos[foldKey(K)]; delete boardSize[foldKey(K)]; saveBoardPos(); saveBoardSize();
   }
   function toggleFold(sid: string | null | undefined) {
     const K = sid ? countries.get(sid) : null; if (!K) return;
@@ -929,7 +940,7 @@ export function createWorld(env: CityEnv) {
       const c = city.byId.citadel;
       pts.push({ x: ox + c.x + c.w / 2, y: oy + c.y }, { x: ox + c.x + c.w / 2, y: oy + c.y + c.h });
       // its full herald board stands on the corner of the land: that belongs in the picture too
-      if (!isFolded(K) && !boardPos[foldKey(K)]) pts.push({ x: ox + L.x + 56, y: oy + L.y + 56 });
+      if (!isFolded(K) && (!boardPos[foldKey(K)] || boardSize[foldKey(K)])) pts.push({ x: ox + L.x + 56, y: oy + L.y + 56 });
     }
     const bb = C.boundsOf(pts, crowd > 8 ? 24 : 56)!; // pts always has the citadel or the core
     const fit = C.camFit(bb, { aspect: aspect(), pad: 0, minW: Math.min(crowd > 8 ? 380 : 440, maxW()), maxW: maxW(), top: topFrac });
@@ -1086,6 +1097,10 @@ export function createWorld(env: CityEnv) {
       if (inR({ x: procsX.x - sl, y: procsX.y - sl, w: procsX.w + 2 * sl, h: procsX.h + 2 * sl })) return { kind: 'procs', id: 'close' };
       if (inR(procsBox)) return { kind: 'procs', id: 'panel' };
     }
+    for (const { sid, grip } of banners) {
+      const sl = grip && touch ? Math.max(0, (TOUCH_PX * dpr() * 2 - grip.w) / 2) : 0;
+      if (grip && inR({ x: grip.x - sl, y: grip.y - sl, w: grip.w + 2 * sl, h: grip.h + 2 * sl })) return { kind: 'size', id: sid, sid, ui: true };
+    }
     const target = runHits.findLast(inR);
     if (target?.ui) return target;
     for (const bn of banners) {
@@ -1136,6 +1151,8 @@ export function createWorld(env: CityEnv) {
       return;
     }
     if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
+    if (hit && hit.kind === 'size') return; // it is dragged
+    if (hit?.kind === 'job' && selected?.kind === 'job' && selected.id === hit.id && selected.sid === hit.sid) { hideTip(); selected = null; renderCard(); return; } // open: the same again closes it
     if (hit && hit.kind === 'procs') { if (hit.id === 'close') { procsOpen = false; boardHot = null; } return; }
     if (hit && hit.kind === 'control' && hit.act === 'board') { flyToBoard(); return; }
     if (hit && hit.kind === 'control') { onAct(hit.act!, hit.sid || null); return; }
@@ -1144,7 +1161,7 @@ export function createWorld(env: CityEnv) {
     if (hit && hit.kind === 'flag') {
       const nowP = performance.now(), bn = banners.find((b) => b.sid === hit.sid);
       const onHead = bn && bn.open && p.y <= bn.fold.y + bn.fold.h;
-      if (onHead && lastHeadTap && lastHeadTap.sid === hit.sid && nowP - lastHeadTap.at < DOUBLE_TAP_MS) { lastHeadTap = null; resetBoardPos(hit.sid); return; }
+      if (onHead && lastHeadTap && lastHeadTap.sid === hit.sid && nowP - lastHeadTap.at < DOUBLE_TAP_MS) { lastHeadTap = null; resetBoard(hit.sid); return; }
       lastHeadTap = onHead ? { sid: hit.sid!, at: nowP } : null;
     }
     select(hit);
@@ -1206,7 +1223,11 @@ export function createWorld(env: CityEnv) {
       // pressed on an expanded herald board (not its chevron): a drag moves the board, not the camera
       const bn = !compassAt(p) && !(procsOpen && within(p, procsBox)) ? boardAt(p) : null;
       const BK = bn && bn.open && !within(p, bn.fold) ? countries.get(bn.sid) : null;
-      if (bn && BK && !zoom) drag.board = { K: BK as LiveCountry, x: p.x - bn.x, y: p.y - bn.y - bn.h };
+      const at = zoom || compassAt(p) || (procsOpen && within(p, procsBox)) ? null : pick(p, drag.touch), sized = at?.kind === 'size' ? banners.find((b) => b.sid === at.sid) : null;
+      if (sized) {
+        const K = countries.get(sized.sid) as LiveCountry, w = C.screenToWorld(cam!, sized.x, sized.y, view.width);
+        drag.size = { K, ...w, left: sized.x, top: sized.y, from: sizeOf(K), by: sized.w + sized.h };
+      } else if (bn && BK && !zoom) drag.board = { K: BK as LiveCountry, x: p.x - bn.x, y: p.y - bn.y - bn.h };
       // touch has no hover: holding still on an agent / building shows its tooltip (and no tap follows)
       if (drag.touch && !zoom) {
         const d = drag, cx = e.clientX, cy = e.clientY;
@@ -1243,6 +1264,14 @@ export function createWorld(env: CityEnv) {
       cam = clamp(mode === 'follow' ? { ...cam!, w: next.w } : next);
       return;
     }
+    if (drag && pointers.size === 1 && drag.size) {
+      if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; hideTip(); }
+      if (drag.moved) {
+        const { K, from, by } = drag.size, z = from * (1 + (p.x - drag.start.x + p.y - drag.start.y) / by);
+        boardSize[foldKey(K)] = Math.round(Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) * 100) / 100;
+      }
+      return;
+    }
     if (drag && pointers.size === 1 && drag.board) {
       const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
       if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; view.style.cursor = 'grabbing'; hideTip(); }
@@ -1261,7 +1290,7 @@ export function createWorld(env: CityEnv) {
     if (e.pointerType === 'mouse') {
       const h = miniHit(p) ? null : pick(p, false);
       hovered = h;
-      view.style.cursor = miniHit(p) ? 'crosshair' : h ? 'pointer' : 'grab';
+      view.style.cursor = miniHit(p) ? 'crosshair' : h?.kind === 'size' ? 'nwse-resize' : h ? 'pointer' : 'grab';
       hoverTip(h, e);
     }
   });
@@ -1271,7 +1300,7 @@ export function createWorld(env: CityEnv) {
     const wasPinch = !!pinch;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
-    if (drag && drag.board && drag.moved) saveBoardPos(); // a herald board was dragged: remember where
+    if (drag && (drag.board || drag.size) && drag.moved) saveDrag(drag); // a herald board was dragged: remember where, or how big
     else if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
     else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
       const m = miniHit(p), hit = m ? null : pick(p, drag.touch);
@@ -1282,11 +1311,12 @@ export function createWorld(env: CityEnv) {
     }
     if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
   };
-  function endDrag() { if (drag) { clearTimeout(drag.timer!); if (drag.board && drag.moved) saveBoardPos(); } drag = null; }
+  function saveDrag(d: Drag) { if (d.board || d.size) saveBoardPos(); if (d.size) saveBoardSize(); }
+  function endDrag() { if (drag) { clearTimeout(drag.timer!); if (drag.moved) saveDrag(drag); } drag = null; }
   // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
   let hoverTipKey = '';
   function hoverTip(h: Hit | null, e?: PointerEvent) {
-    const key = h && (['control', 'board', 'run', 'job', 'overflow', 'block', 'building'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+    const key = h && (['control', 'board', 'run', 'job', 'size', 'overflow', 'block', 'building'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
     if (key === hoverTipKey) return;
     hoverTipKey = key;
     if (!key) { hideTip(); return; }
@@ -1308,6 +1338,7 @@ export function createWorld(env: CityEnv) {
       const p = hit.act !== undefined ? run.phases[Number(hit.act)] : null;
       return [p ? p.name || T.runs.other : runTitle(run, T.runs), elapsed(p || run, now()), progress(p || run, T.runs)].join(' · ');
     }
+    if (hit.kind === 'size') return T.city.resize;
     if (hit.kind === 'job') {
       const j = jobOf(hit), t = now();
       return j ? `${j.label || T.jobs.title} — ${lasted(j, t)} · ${jobLine(j, t, T)} · ${T.jobs.by} ${jobBy(getSession(hit.sid), j.aid)}` : '';
@@ -1365,7 +1396,7 @@ export function createWorld(env: CityEnv) {
     const p = local(e);
     // on an expanded herald board: its title row puts it back over its island; the board itself never zooms the map
     const bn = boardAt(p);
-    if (bn) { if (bn.open && p.y <= bn.fold.y + bn.fold.h) resetBoardPos(bn.sid); return; }
+    if (bn) { if (bn.open && p.y <= bn.fold.y + bn.fold.h) resetBoard(bn.sid); return; }
     if (procsOpen && within(p, procsBox)) return;
     zoomBy(1.8, p.x / view.width, p.y / view.height);
   });
@@ -2115,18 +2146,22 @@ export function createWorld(env: CityEnv) {
   function layoutBanners(c: CanvasRenderingContext2D, k: number, D: number, nowMs: number): BannerLayout[] {
     const list = [...countries.values()].filter((K): K is LiveCountry => !!(K.city && K.wc));
     if (!list.length) return [];
-    const { bfs, sfs, rowH, narrow, low, wide, tall, text } = boardSizes(D), fw = rowH, gap = 3 * D;
+    const own = boardSizes(D), { low, tall, text } = own, gap = 3 * D;
     settleBoards(list, D);
     const compact = (b: BannerLayout) => { b.lines = null; b.box.h = low; size(b); };
     function size(b: BannerLayout) {
+      // a banner has the size of the others, an open board the one that a hand gave it
+      const z = b.lines ? sizeOf(b.K) : 1, narrow = own.narrow, px = z === 1 ? Math.round : (v: number) => Math.round(v * 10) / 10;
+      const bfs = px(own.bfs * z), rowH = own.rowH * z, fw = rowH, wide = own.wide * z, sfs = own.sfs;
+      Object.assign(b, { bfs, rowH, fw });
       c.font = font(bfs, 800);
-      b.txt = clip(c, b.full, b.max);
+      b.txt = clip(c, b.full, b.max * z);
       const titleW = fw + c.measureText(b.txt).width + bfs * 1.4 + rowH; // + the chevron
       if (b.lines) {
-        let lf = Math.round((narrow ? 9.5 : 10) * D);
+        let lf = px((narrow ? 9.5 : 10) * D * z);
         c.font = mono(lf);
         const natural = Math.max(...b.lines.map((segs) => c.measureText(segsText(segs)).width));
-        if (natural + lf > wide) { lf = Math.max(Math.round(7 * D), Math.floor((lf * (wide - lf)) / natural)); c.font = mono(lf); }
+        if (natural + lf > wide) { lf = Math.max(px(7 * D * z), Math.floor((lf * (wide - lf)) / natural)); c.font = mono(lf); }
         b.lf = lf; b.lh = lf * 1.35;
         const w = Math.max(...b.lines.map((segs) => c.measureText(segsText(segs)).width)) + lf * 1.5;
         b.box.w = Math.min(wide, Math.max(titleW, w));
@@ -2139,7 +2174,10 @@ export function createWorld(env: CityEnv) {
     }
     /** In px of the whole map at this scale: the camera plays no part before the very end. */
     function place(b: BannerLayout) {
-      const { K, box } = b, L = K.city.land, at = pins[K.sid], off = boardPos[foldKey(K)];
+      const { K, box } = b, L = K.city.land, at = pins[K.sid], held = drag?.moved && drag.size?.K === K && b.lines ? drag.size : null;
+      // its size is being changed: the upper left corner stays, the lower one is what is remembered
+      if (held) boardPos[foldKey(K)] = [held.x - K.wc.x - L.x, held.y + box.h / k - K.wc.y - L.y + 8].map((v) => Math.round(v * 10) / 10) as [number, number];
+      const off = boardPos[foldKey(K)];
       b.moved = !!off;
       box.x = off ? (K.wc.x + L.x + off[0]) * k : (K.wc.x + L.x + at * L.w) * k - at * box.w;
       box.y = (K.wc.y + L.y - 8 + (off ? off[1] : 0)) * k - box.h;
@@ -2153,10 +2191,10 @@ export function createWorld(env: CityEnv) {
     const byHand = (K: Country) => boardFold[foldKey(K)] === 'open';
     const out = list.map((K): BannerLayout => {
       const s = getSession(K.sid);
-      const b: BannerLayout = { K, box: { x: 0, y: 0, w: 0, h: low }, full: K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : ''), name: K.wc.name, max: text(K.city.land.w * k), fw, bfs, status: statusSegs(K, nowMs), sfs, rowH,
+      const b: BannerLayout = { K, box: { x: 0, y: 0, w: 0, h: low }, full: K.wc.name + (K.sleeping ? ` · ${T.city.asleep}` : ''), name: K.wc.name, max: text(K.city.land.w * k), fw: 0, bfs: 0, status: statusSegs(K, nowMs), sfs: own.sfs, rowH: 0,
         lines: s && (byHand(K) || (!tooFar(k) && !isFolded(K))) ? boardLines(s, nowMs) : null, lf: 0, lh: 0, moved: false };
       size(b); place(b);
-      if (b.lines) K.tall = b.box.h;
+      if (b.lines) K.tall = b.box.h / sizeOf(K); // the camera does not make room for a bigger one
       if (b.lines && !b.moved && !byHand(K) && K.sid !== solo && covers(b.box)) { compact(b); place(b); }
       return b;
     });
@@ -2171,7 +2209,7 @@ export function createWorld(env: CityEnv) {
       }
       if (!changed) break;
     }
-    const banners0 = out.filter((b) => !b.lines);
+    const banners0 = out.filter((b) => !b.lines), { bfs, rowH } = own, fw = rowH;
     const textW = (txt: string) => fw + c.measureText(txt).width + bfs * 1.4 + rowH;
     // left to right: a banner that would run into a later one on its row gets the room up to it
     const byX = banners0.slice().sort((a, b) => a.box.x - b.box.x);
@@ -2253,7 +2291,16 @@ export function createWorld(env: CityEnv) {
       }
       c.globalAlpha = 1;
       c.restore();
-      banners.push({ sid: K.sid, ...box, fold, open: !!lines });
+      // the corner that makes it bigger or smaller: three short strokes
+      const g = Math.min(rowH, 20 * D), grip = lines ? { x: box.x + w - g, y: box.y + h - g, w: g, h: g } : null;
+      if (grip) {
+        const held = drag?.size?.K === K || (hovered?.kind === 'size' && hovered.sid === K.sid);
+        c.strokeStyle = held ? '#ffffff' : A.hexA(K.wc.color, 0.95); c.lineWidth = 1.5 * D;
+        c.beginPath();
+        for (const d of [0.25, 0.45, 0.65]) { c.moveTo(box.x + w - g * d - 2 * D, box.y + h - 3 * D); c.lineTo(box.x + w - 3 * D, box.y + h - g * d - 2 * D); }
+        c.stroke();
+      }
+      banners.push({ sid: K.sid, ...box, fold, grip, open: !!lines });
     }
     c.textAlign = 'center';
   }
@@ -2575,11 +2622,13 @@ export function createWorld(env: CityEnv) {
       const j = jobOf(selected);
       if (!j) { selected = null; card.hidden = true; return; }
       time = lasted(j, now());
-      const [state, bar] = jobHTML(j, now(), T);
+      // with its output below there is no need for its last line here (nor for a text that changes every second)
+      const [line, box] = jobHTML(j, now(), T), more = !!env.mountJob, plain = more && !(j.of || j.pct !== undefined);
+      const state = plain ? jobState(j, T) : line, bar = plain ? '' : box;
       html = `<div class="row"><b>${esc(j.label || T.jobs.title)}</b><span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)} · ${esc(T.jobs.title)}</div>
         <div class="sub st">${esc(state)}</div>${bar}
-        <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${new Date(j.at).toTimeString().slice(0, 5)}</div>`;
+        <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${new Date(j.at).toTimeString().slice(0, 5)}</div>${more ? '<div class="job-more"></div>' : ''}`;
     } else if (selected.kind === 'overflow' && K.node) {
       const board = K.node;
       html = `<div class="row"><b>${esc(T.island.more)} (${board.more.length})</b>${closeX()}</div>` +
@@ -2629,6 +2678,8 @@ export function createWorld(env: CityEnv) {
       }
     } else { selected = null; card.hidden = true; return; }
     if (html !== cardSig) { card.innerHTML = html; cardSig = html; }
+    const more = selected.kind === 'job' && env.mountJob ? card.querySelector('.job-more') : null, job = more && jobOf(selected);
+    if (more && job) env.mountJob!(more, sid!, job);
     if (time !== null) { const el = card.querySelector('.time'); if (el && el.textContent !== time) el.textContent = time; }
     card.hidden = false;
   }
@@ -2725,7 +2776,7 @@ export function createWorld(env: CityEnv) {
       for (const K of countries.values()) for (const [k, a] of K.actors) actors.set(k, a);
       const first = countries.get(hudSid() as string);
       return {
-        world, links, countries, actors, messengers, cam, mode, selected, followKey, flySid, focusSid, boardRoom, banners,
+        world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
         board: dcB, dcFly, procsOpen, panelKind, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
         buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,

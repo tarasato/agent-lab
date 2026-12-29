@@ -1,6 +1,6 @@
 //! Background jobs from transcript and output files (twin of test/bgtasks.test.mjs; how far a job is
 //! and what a list still needs are covered by the progressOf / jobEvents parity corpus).
-use agent_lab::bgtasks::{JobReader, Work};
+use agent_lab::bgtasks::{job_detail, JobReader, Work};
 use agent_lab::{mapping, state};
 use serde_json::{json, Value};
 use std::fs;
@@ -164,6 +164,29 @@ fn without_numbers_the_last_line_is_told_masked_and_kept_at_the_end() {
     l.end(8, "b1", "failed");
     assert_eq!(l.round(9), ["b1 failed"]);
     assert_eq!(l.jobs()[0].last.as_deref(), Some("cannot find map.ts"));
+}
+
+#[test]
+fn how_it_was_called_its_script_and_its_output_masked() {
+    let mut l = Lab::new("detail");
+    let script = l.root.join("draw.sh");
+    fs::write(&script, "#!/bin/sh\nexport API_KEY=hunter2hunter2\n\tdraw /home/anna/x\n").unwrap();
+    let input = json!({ "command": "TOKEN=hunter2hunter2 sh ./draw.sh" });
+    let call = json!([{ "type": "tool_use", "id": "use-b1", "name": "Bash", "input": input }]);
+    l.say("main", json!({ "type": "assistant", "timestamp": iso(1), "cwd": l.root, "message": { "content": call } }));
+    l.result("main", 1, "b1", json!({ "backgroundTaskId": "b1", "backgroundOutputPath": l.output("b1") }));
+    fs::write(l.output("b1"), "map 1\n  map 2\npassword=hunter2hunter2\n").unwrap();
+    l.round(2);
+    let source = l.reader.source(SID, "b1").unwrap();
+    let want = json!({ "tool": "Bash", "command": "TOKEN=*** sh ./draw.sh", "cwd": l.root,
+        "script": { "name": script, "text": "#!/bin/sh\nexport API_KEY=***\n\tdraw ~/x\n" },
+        "output": "map 1\n  map 2\npassword=***" });
+    assert_eq!(job_detail(&source, "/home/anna"), want);
+    fs::write(&script, "a\0b").unwrap();
+    fs::remove_file(l.output("b1")).unwrap();
+    let gone = job_detail(&source, "/home/anna");
+    assert_eq!((&gone["script"], &gone["output"]), (&Value::Null, &json!("")));
+    assert!(l.reader.source(SID, "b2").is_none() && l.reader.source("x", "b1").is_none());
 }
 
 #[test]

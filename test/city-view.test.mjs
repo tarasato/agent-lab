@@ -65,7 +65,7 @@ const { buildCity, pathClear } = await import('../lib/city.mjs');
 const M = await import('../public/magic.js');
 const N = await import('../public/node.js');
 
-function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
+function harness({ w = 1280, h = 720, board = null, islands = false, mountJob } = {}) {
   let clock = 1_000_000;
   const state = { sessions: {}, links: [] };
   const view = fakeEl('canvas'); view.width = w; view.height = h;
@@ -84,7 +84,7 @@ function harness({ w = 1280, h = 720, board = null, islands = false } = {}) {
     getState: () => state, getSession: (sid) => state.sessions[sid] || null, getNames: () => ({}), effectiveStation: (ag) => ag.station || 'console',
     showTip: (text, x, y) => tips.push({ text, x, y }), onAct: (act) => acts.push(act),
     openThoughts: (sid, aid) => thoughts.push([sid, aid]), hideTip: () => { hides++; },
-    onSent: (...a) => sent.push(a),
+    onSent: (...a) => sent.push(a), mountJob,
     ...(board ? { board } : {}),
   });
   globalThis.setInterval = realSetInterval;
@@ -641,6 +641,51 @@ test('background jobs: a row each on the herald board and a card each on a node;
     h.session.background = []; h.interval();
     assert.ok(h.card.hidden, 'a job that nobody remembers has no card');
   }
+});
+
+test('background jobs: the card has room for what the page reads about one; the same tap again closes it', () => {
+  const mounted = [], h = harness({ islands: true, w: 1500, h: 940, mountJob: (host, sid, j) => mounted.push([sid, j.id]) }), sid = 'world-brimstone';
+  h.session = mkSession(sid, [], { background: [job('b1', { last: 'ready', said: 990_000 }), job('b2', { n: 6, of: 24 })] });
+  h.tick(80, 20); h.city.onKey({ key: '0' }); h.tick(16, 40);
+  const tap = (word) => { written(h); const t = texts.find((x) => x.s === word); h.tap(t.x + 4, t.y - 1); return h.card; };
+  assert.match(tap('⚙ Job b1 ').innerHTML, /Job b1[\s\S]*"sub st">running<[\s\S]*job-more/);
+  assert.doesNotMatch(h.card.innerHTML, /job-out/, 'its output is shown below');
+  assert.match(tap('⚙ Job b2 ').innerHTML, /6\/24[\s\S]*job-bar/);
+  tap('⚙ Job b2 ');
+  assert.ok(h.card.hidden && h.city.debug.selected === null);
+});
+
+test('a herald board gets bigger or smaller at its lower right corner, by mouse and finger; remembered, and its title puts it back', () => {
+  const saved = {}, ls = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; } };
+  try {
+    const session = mkSession('s1', [agent('a1', 1)], { startedAt: 1, country: { name: 'Aurora', key: 'k1' } });
+    const start = () => { const h = harness({ w: 1500, h: 940 }); h.session = session; h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 600); return h; };
+    const h = start(), b = () => h.board('s1'), cam = () => Object.values(h.city.debug.cam).map(Math.round).join();
+    const drag = (dx, dy, pointerType = 'mouse') => {
+      const g = b().grip, ev = (type, x, y) => h.view.fire(type, { type, pointerId: 1, pointerType, clientX: g.x + g.w / 2 + x, clientY: g.y + g.h / 2 + y });
+      ev('pointerdown', 0, 0); ev('pointermove', dx / 2, dy / 2); h.tick(); ev('pointermove', dx, dy); h.tick(); ev('pointerup', dx, dy); h.tick();
+    };
+    const was = b(), view = cam();
+    drag(200, 150);
+    const big = b();
+    assert.ok(big.w > was.w && big.h > was.h * 1.2, `${was.w} x ${was.h} → ${big.w} x ${big.h}`);
+    assert.ok(Math.abs(big.x - was.x) <= 2 && Math.abs(big.y - was.y) <= 2, 'its upper left corner stays');
+    assert.equal(cam(), view, 'the map holds still');
+    assert.equal(h.city.debug.flySid, null);
+    const size = JSON.parse(saved['agentlab.boardSize']).k1;
+    assert.ok(size > 1.2 && JSON.parse(saved['agentlab.boardAt']).k1);
+    const again = start().board('s1');
+    assert.ok(Math.abs(again.w - big.w) < 2 && Math.abs(again.h - big.h) < 2, 'the same after a reload');
+    drag(-2000, -2000, 'touch');
+    assert.equal(JSON.parse(saved['agentlab.boardSize']).k1, 0.7, 'not smaller than one can read');
+    assert.ok(b().w < was.w);
+    drag(9000, 9000);
+    assert.equal(JSON.parse(saved['agentlab.boardSize']).k1, 3);
+    const t = b();
+    h.view.fire('dblclick', { clientX: t.x + 40, clientY: t.y + 6 }); h.tick();
+    assert.deepEqual([saved['agentlab.boardSize'], saved['agentlab.boardAt'], Math.round(b().w)], ['{}', '{}', Math.round(was.w)]);
+  } finally { globalThis.localStorage = ls; }
 });
 
 test('village: the river is drawn without kinks and still runs under every bridge', () => {

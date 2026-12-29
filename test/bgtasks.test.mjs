@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { JobReader, jobEvents, lastLine, progressOf } from '../lib/bgtasks.mjs';
+import { JobReader, jobDetail, jobEvents, lastLine, outputEnd, progressOf, scriptsIn } from '../lib/bgtasks.mjs';
 import { createState, applyEvent, snapshot, DONE_KEEP_MS, JOBS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
 import { createLabServer, parseArgs } from '../server.mjs';
@@ -214,6 +214,42 @@ test('a job without numbers tells what it wrote last, also after its end; one wi
   assert.doesNotMatch(JSON.stringify([snapshot(h.state), h.sent]), /hunter2|anna/);
   const ev = (bg) => sanitizeEvent({ ts: T0, sid: SID, type: 'background', runState: 'running', bg: { id: 'b', ...bg } }).bg;
   assert.deepEqual([ev({ last: 5 }), ev({ last: ' ' }), ev({ last: 'password=hunter2hunter2\nx' })], [{ id: 'b' }, { id: 'b' }, { id: 'b', last: 'password=*** x' }], 'masked once more on its way in');
+});
+
+test('the scripts that a command names: cd and its own variables are followed, what is not known is left out', () => {
+  for (const [command, want] of [
+    ['bash tools/draw.sh --all', ['/work/tools/draw.sh']], ['cd /srv && ./go.sh; cd sub; node x.mjs', ['/srv/go.sh', '/srv/sub/x.mjs']],
+    ['S=/tmp/maps; node "$S/run all.mjs" ${S}/b.py', ['/tmp/maps/run all.mjs', '/tmp/maps/b.py']], ['~/bin/a.sh > a.log 2>&1 | tail', ['/home/anna/bin/a.sh']],
+    ['node $WHO/x.mjs *.sh --loader=a.txt', []], ["python3 - <<'E'\nopen('x.py')\nE", []], ['npm start', []], ['', []],
+  ]) assert.deepEqual(scriptsIn(command, '/work', '/home/anna'), want, command);
+});
+
+test('the end of an output as one reads it', () => {
+  assert.equal(outputEnd('\x1b[32mone\x1b[0m\r\n  two\n 10%\r 20%\n\n[exited with code 0]\n'), 'one\n  two\n 20%');
+  for (const p of ['cd /srv/maps-of-the-harbour/1234/drawn-at-night-by-hand', 'S=/tmp/maps-of-the-harbour/1234/drawn-at-night-by-hand', 'at tools/of-the-harbour-1/draw-the-maps-2/all.mjs:3']) assert.equal(outputEnd(p), p, 'a long path is no key');
+  assert.equal(outputEnd('x AbCdEfGh1234/AbCdEfGh1234/AbCdEfGh1234/AbCdEf'), 'x ***');
+  assert.equal(outputEnd('TOKEN=/tmp/abc/hunter2'), 'TOKEN=***');
+  assert.equal(outputEnd('x\n'.repeat(99)).split('\n').length, 60);
+  assert.equal(outputEnd('y '.repeat(999)), 'y '.repeat(200) + '…');
+});
+
+test('what a job is: how it was called, its script and its output, masked; nothing of it is streamed', (t) => {
+  const h = lab(t), dir = path.join(h.root, 'maps'), script = path.join(dir, 'draw.sh');
+  fs.mkdirSync(dir); fs.writeFileSync(script, '#!/bin/sh\n# draws\nexport API_KEY=hunter2hunter2\n\tdraw /home/anna/x\n');
+  h.say({ type: 'assistant', timestamp: iso(1), cwd: h.root, message: { content: [{ type: 'tool_use', id: 'use-b1', name: 'Bash', input: { command: 'cd maps && \\\n  TOKEN=hunter2hunter2 sh draw.sh', description: 'Draw the maps' } }] } });
+  h.result(1, 'use-b1', { backgroundTaskId: 'b1', backgroundOutputPath: path.join(h.tasks, 'b1.output') });
+  h.write('b1', 'map 1\n  map 2\npassword=hunter2hunter2\n', 2);
+  h.round(3);
+  const d = jobDetail(h.reader.source(SID, 'b1'));
+  assert.match(d.command, /^cd maps && \\\n  TOKEN=\*\*\* sh draw\.sh$/);
+  assert.deepEqual([d.tool, d.cwd, d.output], ['Bash', h.root, 'map 1\n  map 2\npassword=***']);
+  assert.deepEqual(d.script, { name: script, text: '#!/bin/sh\n# draws\nexport API_KEY=***\n\tdraw ~/x\n' });
+  assert.doesNotMatch(JSON.stringify([d, snapshot(h.state), h.sent]), /hunter2|anna/);
+  assert.doesNotMatch(JSON.stringify([snapshot(h.state), h.sent]), /draw\.sh|map 1/);
+  fs.writeFileSync(script, 'a\0b'); fs.rmSync(path.join(h.tasks, 'b1.output'));
+  const gone = jobDetail(h.reader.source(SID, 'b1'));
+  assert.deepEqual([gone.script, gone.output], [null, '']);
+  assert.deepEqual([h.reader.source(SID, 'b2'), h.reader.source('x', 'b1')], [null, null]);
 });
 
 test('a push in the background that git refused has failed, whatever its exit code says', (t) => {

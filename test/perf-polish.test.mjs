@@ -88,7 +88,7 @@ test('touch slop: at the overview of 12 countries an agent stays tappable within
 /** Every static `T.a.b.c` path the page reads (public/*.js). */
 function usedKeys() {
   const out = new Set();
-  for (const f of ['app.js', 'city.js', 'thoughts.js', 'btop.js', 'city-art.js', 'art.js', 'sounds.js']) {
+  for (const f of ['app.js', 'city.js', 'thoughts.js', 'job-detail.js', 'btop.js', 'city-art.js', 'art.js', 'sounds.js']) {
     let src = '';
     try { src = readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8'); } catch { continue; }
     for (const m of src.matchAll(/\bT\.([a-zA-Z_]+(?:\.[a-zA-Z_]+)*)/g)) out.add(m[1]);

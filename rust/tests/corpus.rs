@@ -318,6 +318,8 @@ fn dispatch(f: &str, input: &Value) -> Option<Result<Value, String>> {
         }
         "progressOf" => bgtasks::progress_of(&s_of(a0)).map_or(Value::Null, |p| to_value(&p)),
         "lastLine" => Value::from(bgtasks::last_line(&s_of(a0))),
+        "outputEnd" => Value::from(bgtasks::output_end(&s_of(a0))),
+        "scriptsIn" => Value::from(bgtasks::scripts_in(&s_of(a0), &s_of(a1), &s_of(&input[2]))),
         "jobEvents" => {
             let ses: state::Session = serde_json::from_value(input["ses"].clone()).expect("session");
             let jobs: Vec<bgtasks::Found> = serde_json::from_value(input["jobs"].clone()).expect("jobs");
