@@ -214,7 +214,7 @@ Needs Node.js 18+. Nothing starts by itself: the page runs when you ask for it, 
 At the prompt of Claude Code it is `/plugin install agent-lab --marketplace tarasato/agent-lab`. Then open <http://localhost:6767>. Sessions that were open before the installation have no hooks yet: start them again.
 
 - `start` takes the options of the server (`start --port 6800`, `start --lan`); `status`, `stop`. In Hermes the command takes no options, because others may type it in a chat.
-- **`build`** (needs [Rust](https://rustup.rs), a few minutes, once per version) makes the Rust server and `start` takes it from then on. It uses less memory and also shows Codex, Hermes and the other agents; without it only Claude Code is seen, so Codex and Hermes need it.
+- **`build`** (once per version) gets the Rust server, and `start` takes it from then on. It downloads the ready-made file for Linux (x64, ARM), macOS (Apple, Intel) or Windows (x64) from the [releases](https://github.com/tarasato/agent-lab/releases) and takes it only when its checksum is the one in this repository (`rust/prebuilt.json`). Where there is none (Alpine, Windows on ARM), or with `build --source`, it is built on your computer, which needs [Rust](https://rustup.rs) and a few minutes. This is the only thing in Agent Lab that goes to the internet. It uses less memory and also shows Codex, Hermes and the other agents; without it only Claude Code is seen, so Codex and Hermes need it.
 - **With a password** start it in a terminal of your own, so that the password does not go through a chat: `AGENT_LAB_PWD='…' node <folder of the plugin>/scripts/lab.mjs start --lan`.
 - The built server, your own sounds and the log lie outside of the plugin, in `~/.local/share/agent-lab` (Windows: `%LOCALAPPDATA%\agent-lab`), so an update keeps them. After an update: `stop`, `start`.
 - The status line (model, limits, context on the herald boards) is not part of the plugin, because a plugin cannot wrap the one you have: see *Status line*.
@@ -438,6 +438,7 @@ public/                     web page (compiled from web/src): pixel art drawn in
                             layer.js = what ambient.js and calls.js share,
                             i18n.js = all UI strings
 scripts/install-hooks.mjs   install / remove the hooks
+scripts/release.mjs         the Rust server for five systems, built on one Linux machine, for a GitHub release
 scripts/lab.mjs             start / stop / build in the background, for the plugin (skills/lab, __init__.py for Hermes)
 scripts/statusline-tee.mjs  (optional) forward the status line JSON to the herald board
 test/                       unit tests

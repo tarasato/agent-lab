@@ -1,7 +1,7 @@
 {
   "name": "agent-lab",
   "displayName": "Agent Lab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A live pixel-art world in the browser: every session, sub-agent and background job of your coding agents",
   "author": {
     "name": "tarasato",

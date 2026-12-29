@@ -13,3 +13,4 @@ Thumbs.db
 /rust/target/
 /parity/corpus/
 /sounds/
+/dist/

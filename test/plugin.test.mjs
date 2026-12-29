@@ -8,7 +8,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { OTHER_EVENTS, TOOL_EVENTS } from '../scripts/install-hooks.mjs';
-import { builtServer, dataDir, plan, portOf } from '../scripts/lab.mjs';
+import zlib from 'node:zlib';
+import { builtServer, dataDir, download, plan, portOf, sha256, sourcesHash } from '../scripts/lab.mjs';
 import { twice } from '../hooks/agent-lab-hook.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8'), json = (f) => JSON.parse(read(f));
@@ -39,7 +40,8 @@ test('the hook of the plugin is silent when the settings have the hook as well',
 
 test('what start runs: the built server of these sources, else Node; the password only in the environment', (t) => {
   const data = tmp(t), root = tmp(t);
-  fs.mkdirSync(path.join(root, 'rust/src'), { recursive: true });
+  for (const d of ['rust/src', 'lib']) fs.mkdirSync(path.join(root, d), { recursive: true });
+  fs.writeFileSync(path.join(root, 'lib/winsys.ps1'), '');
   for (const f of ['Cargo.toml', 'Cargo.lock', 'src/main.rs']) fs.writeFileSync(path.join(root, 'rust', f), f);
   const opts = { root, data, env: { A: '1' }, state: () => 'missing' }, sounds = ['--sounds', path.join(data, 'sounds')];
   const p = plan(['--lan', '--pwd', 'a b'], opts);
@@ -53,6 +55,25 @@ test('what start runs: the built server of these sources, else Node; the passwor
   assert.equal(plan([], opts).rust, false, 'an update asks for a new build');
   assert.deepEqual([portOf([], {}), portOf([], { AGENT_LAB_PORT: '6800' }), portOf(['--port', '6801'], {})], [6767, 6800, 6801]);
   if (process.platform !== 'win32') assert.deepEqual([dataDir({}, '/h'), dataDir({ XDG_DATA_HOME: '/d' }, '/h')], ['/h/.local/share/agent-lab', '/d/agent-lab']);
+});
+
+test('the ready-made server: only for these sources and this system, and only with the checksum of the repository', async () => {
+  const bin = Buffer.from('a server'), asked = [], body = (b) => ({ ok: true, status: 200, arrayBuffer: async () => zlib.gzipSync(b) });
+  const list = { tag: 'v9.9.9', sources: 'abc', sha256: { 'linux-x64': sha256(bin) } }, one = (o) => download({ list, sources: 'abc', platform: 'linux-x64', get: async (u) => { asked.push(u); return body(bin); }, ...o });
+  assert.deepEqual(await one({}), bin);
+  assert.deepEqual(asked, ['https://github.com/tarasato/agent-lab/releases/download/v9.9.9/agent-lab-abc-linux-x64.gz']);
+  assert.deepEqual([await one({ sources: 'new' }), await one({ platform: 'sunos-x64' }), asked.length], [null, null, 1], 'not even asked for');
+  await assert.rejects(one({ get: async () => body(Buffer.from('another')) }), /checksum/);
+  await assert.rejects(one({ get: async () => ({ ok: false, status: 404 }) }), /404/);
+  const real = json('rust/prebuilt.json');
+  assert.match(real.tag, /^v\d+\.\d+\.\d+$/);
+  for (const [k, v] of Object.entries(real.sha256)) assert.match(`${k} ${v}`, /^(linux|darwin|win32)-(x64|arm64) [0-9a-f]{64}$/);
+});
+
+test('line ends do not change the hash of the sources', (t) => {
+  const [a, b] = [tmp(t), tmp(t)];
+  for (const [root, end] of [[a, '\n'], [b, '\r\n']]) { for (const d of ['rust/src', 'lib']) fs.mkdirSync(path.join(root, d), { recursive: true }); for (const f of ['rust/Cargo.toml', 'rust/Cargo.lock', 'rust/src/main.rs', 'lib/winsys.ps1']) fs.writeFileSync(path.join(root, f), f + end); }
+  assert.equal(sourcesHash(a), sourcesHash(b));
 });
 
 test('start, status, stop', async (t) => {

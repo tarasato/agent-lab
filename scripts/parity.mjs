@@ -42,7 +42,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RUST_BIN = path.join(ROOT, 'rust', 'target', 'release', process.platform === 'win32' ? 'agent-lab.exe' : 'agent-lab');
+const RUST_BIN = process.env.AGENT_LAB_RUST_BIN || path.join(ROOT, 'rust', 'target', 'release', process.platform === 'win32' ? 'agent-lab.exe' : 'agent-lab');
 const HOOK = path.join(ROOT, 'hooks', 'agent-lab-hook.mjs');
 const PORTS = [6860, 6899];
 const SETTLE_MS = Number(process.env.PARITY_SETTLE_MS) || 80; // real time for SSE frames to arrive
