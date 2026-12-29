@@ -422,3 +422,15 @@ test('pinBoards: a board stands on the west end of its coast, else as near to it
   assert.ok(Math.abs(west(small) - 850) < 1e-9);
   assert.equal(west(site({ x: 300, w: 80 })), 300);
 });
+
+test('a closed session leaves the map when another one works in its folder; open ones all stay', () => {
+  const one = (id, key, lastAt, more) => [id, { id, label: 'app', startedAt: T0 + lastAt, lastAt: T0 + lastAt, ended: false, hasActivity: true, agents: {}, country: { name: 'app', key }, ...more }];
+  const map = (...list) => countries({ sessions: Object.fromEntries(list) }, T0 + 50).map((c) => c.sid);
+  const [a, b, other] = [one('a', 'k', 1, { ended: true }), one('b', 'k', 2, { ended: true }), one('x', 'z', 0, { ended: true })];
+  assert.deepEqual(map(other, a, b), ['x', 'b'], 'all closed: the last one sleeps');
+  assert.deepEqual(map(other, a, b, one('new', 'k', 3)), ['x', 'new']);
+  assert.deepEqual(map(one('open', 'k', 0), b), ['open'], 'an open one that was quiet for longer goes first');
+  assert.deepEqual(map(one('c', 'k', 1), one('d', 'k', 2)), ['c', 'd'], 'two open ones');
+  assert.deepEqual(map(b, one('empty', 'k', 3, { hasActivity: false })), ['b'], 'one that did nothing yet takes no place');
+  assert.equal(stickyFocus({ sessions: Object.fromEntries([b, one('new', 'k', 1)]) }, 'b', T0 + 50), 'new', 'the panel shows no session that is not on the map');
+});

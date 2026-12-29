@@ -85,6 +85,18 @@ export function isSleeping(s: Pick<Session, 'agents' | 'ended' | 'lastAt'> | nul
   return !!s.ended || now - (s.lastAt || 0) > SLEEP_MS;
 }
 
+/**
+ * The sessions that have a country: those that did some work. Of one folder that is every open one; a closed one
+ * stays (asleep) only until another session works there, or its country would lie beside the new one under the same name.
+ */
+export function onMap(state: Pick<LabState, 'sessions'> | null | undefined): Session[] {
+  const all = Object.values<Session>(state?.sessions || {}).filter((s) => s.hasActivity), keep = new Map<string, Session>();
+  const keyOf = (s: Session) => s.country?.key || s.id;
+  const before = (a: Session, b: Session) => Number(!a.ended) - Number(!b.ended) || (a.lastAt || 0) - (b.lastAt || 0) || (a.id < b.id ? -1 : 1);
+  for (const s of all) { const k = keyOf(s), was = keep.get(k); if (!was || before(was, s) < 0) keep.set(k, s); }
+  return all.filter((s) => !s.ended || keep.get(keyOf(s)) === s);
+}
+
 /** Flag from the country key: 3-band pattern, band colours, rune glyph. */
 export function flagFor(key: string, color: string): Flag {
   const h = hash('flag:' + key);
@@ -102,10 +114,9 @@ export function flagFor(key: string, color: string): Flag {
  * countries before it (neighbours on the map stay distinct).
  */
 export function countries(state: Pick<LabState, 'sessions'> | null | undefined, now = Date.now()): Country[] {
-  const list = Object.values<Session>((state && state.sessions) || {}).sort((a, b) => (a.startedAt - b.startedAt) || (a.id < b.id ? -1 : 1));
+  const list = onMap(state).sort((a, b) => (a.startedAt - b.startedAt) || (a.id < b.id ? -1 : 1));
   const out: Country[] = [];
   for (const s of list) {
-    if (!s.hasActivity) continue;
     const key = (s.country && s.country.key) || s.id;
     const name = (s.country && s.country.name) || shortName(s.label) || s.id.slice(0, 8);
     const near = out.slice(-2).map((c) => c.color);
@@ -475,11 +486,10 @@ export const FOCUS_QUIET_MS = 30 * 1000; // the auto-picked country is kept whil
  * board, the panel and the camera's top margin: the world jumped up and down).
  */
 export function stickyFocus(state: Pick<LabState, 'sessions'> | null | undefined, prev: string | null | undefined, now = Date.now(), quietMs = FOCUS_QUIET_MS): string | null {
-  const ss: Record<string, Session> = (state && state.sessions) || {};
-  const p = prev && ss[prev]?.hasActivity && ss[prev];
+  const ss = onMap(state), p = ss.find((s) => s.id === prev);
   if (p && !p.ended && now - (p.lastAt || 0) <= quietMs) return prev!;
   let best: Session | null = null;
-  for (const s of Object.values(ss)) if (s.hasActivity && (!best || (s.lastAt || 0) > (best.lastAt || 0))) best = s;
+  for (const s of ss) if (!best || (s.lastAt || 0) > (best.lastAt || 0)) best = s;
   if (p && best && best.id !== prev && (best.lastAt || 0) <= (p.lastAt || 0)) return prev!;
   return best ? best.id : null;
 }

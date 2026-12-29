@@ -24,7 +24,7 @@ import type { Station } from './node.js';
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
-import { atWork, flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
+import { atWork, flagFor, onMap, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
 import { countryStatus, rateInfo, agentPerm, permLabel, permColor } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 
@@ -321,7 +321,7 @@ function restoreUi() {
 let restoreFocus: string | null = null; // a dev reload remembers the focused country until it is back
 function focusId(): string | null {
   const f = world.focusSid || restoreFocus;
-  if (f && state.sessions[f]?.hasActivity) return f;
+  if (f && onMap(state).some((s) => s.id === f)) return f;
   return autoFocus();
 }
 // Nobody picked a country: the newest session, kept while it stays busy (lib/world.mjs stickyFocus).

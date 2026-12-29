@@ -18,7 +18,7 @@ import { drawCircle, drawGathering, drawPadCharge, drawRiseLight, padOf } from '
 import { createWorld, COMPASS_ACTS } from './city.js';
 import { createThoughtLog, createThoughtView, nearBottom, drawGlyph } from './thoughts.js';
 import { buildCity } from '/lib/city.mjs';
-import { atWork, flagFor, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
+import { atWork, flagFor, onMap, stickyFocus, countries as worldCountries } from '/lib/world.mjs';
 import { countryStatus, rateInfo, agentPerm, permLabel, permColor } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 const { PAL } = A;
@@ -419,7 +419,7 @@ function restoreUi() {
 let restoreFocus = null; // a dev reload remembers the focused country until it is back
 function focusId() {
     const f = world.focusSid || restoreFocus;
-    if (f && state.sessions[f]?.hasActivity)
+    if (f && onMap(state).some((s) => s.id === f))
         return f;
     return autoFocus();
 }
