@@ -246,7 +246,7 @@ const stream = keepOpen(() => {
     const ids = Object.values(target.sessions).sort(sessionPriority).slice(12).map((s) => s.id);
     for (const id of ids) delete target.sessions[id];
     if (pending && sessionCount(pending)) { adopt(pending); return; }
-    if (document.hidden) listen(true); else earsAt = -1e9;
+    if (unseen()) listen(true); else earsAt = -1e9;
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
   es.addEventListener('assets', (e) => onAssets(JSON.parse(e.data) as AssetVersions));
@@ -267,7 +267,7 @@ view.addEventListener('contextlost', () => lost(performance.now()));
 view.addEventListener('contextrestored', () => { if (!$('guide').hidden) renderGuide(); });
 document.addEventListener('visibilitychange', look);
 for (const ev of ['pageshow', 'online']) window.addEventListener(ev, look);
-setInterval(() => { if (document.hidden) listen(true); else stream.check(); }, 1000);
+setInterval(() => { if (unseen()) listen(true); if (!document.hidden) stream.check(); }, 1000);
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS) adopt(pending); }, 1000);
 
 // ------------------------------------------------------------ dev mode: live reload (npm run dev)
@@ -351,7 +351,11 @@ function refreshGroups() {
   const s = fid ? state.sessions[fid] : undefined;
   frameGroups = s ? groupAgents(s, { other: T.runs.other }).filter((g) => g.label) : [];
 }
+/** Nothing is drawn: a tab in the background, or a screen that is off or locked (there the page still counts as visible, but gets no frames). */
+const unseen = () => document.hidden || performance.now() - drawnAt > 1000;
+let drawnAt = performance.now();
 function frame(ts: number) {
+  drawnAt = performance.now();
   const dt = Math.min(0.05, (ts - last) / 1000);
   last = ts;
   if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) { world.flyTo(restoreFocus); restoreFocus = null; }
@@ -370,7 +374,7 @@ function picture(ts: number, dt: number) {
   if (btopOn) { world.step(dt); refreshGroups(); drawBtopView(); } else { if (ts - groupsAt > 250) { refreshGroups(); groupsAt = ts; } world.frame(dt); }
   if (ts - earsAt > 250) { earsAt = ts; listen(); }
 }
-/** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
+/** What is heard where the camera is. No frames are drawn in a tab in the background or on a screen that is off: there the events and a timer ask (`step`). */
 function listen(step = false) {
   if (step) world.step(0);
   const busy = sysFresh() ? sysHist.last!.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };

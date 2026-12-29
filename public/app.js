@@ -309,7 +309,7 @@ const stream = keepOpen(() => {
             adopt(pending);
             return;
         }
-        if (document.hidden)
+        if (unseen())
             listen(true);
         else
             earsAt = -1e9;
@@ -339,9 +339,8 @@ view.addEventListener('contextrestored', () => { if (!$('guide').hidden)
 document.addEventListener('visibilitychange', look);
 for (const ev of ['pageshow', 'online'])
     window.addEventListener(ev, look);
-setInterval(() => { if (document.hidden)
-    listen(true);
-else
+setInterval(() => { if (unseen())
+    listen(true); if (!document.hidden)
     stream.check(); }, 1000);
 setInterval(() => { if (pending && Date.now() - staleSince > STALE_MAX_MS)
     adopt(pending); }, 1000);
@@ -451,7 +450,11 @@ function refreshGroups() {
     const s = fid ? state.sessions[fid] : undefined;
     frameGroups = s ? groupAgents(s, { other: T.runs.other }).filter((g) => g.label) : [];
 }
+/** Nothing is drawn: a tab in the background, or a screen that is off or locked (there the page still counts as visible, but gets no frames). */
+const unseen = () => document.hidden || performance.now() - drawnAt > 1000;
+let drawnAt = performance.now();
 function frame(ts) {
+    drawnAt = performance.now();
     const dt = Math.min(0.05, (ts - last) / 1000);
     last = ts;
     if (restoreFocus && state.sessions[restoreFocus]?.hasActivity) {
@@ -496,7 +499,7 @@ function picture(ts, dt) {
         listen();
     }
 }
-/** What is heard where the camera is. No frames are drawn in a tab in the background: there the events and a timer ask (`step`). */
+/** What is heard where the camera is. No frames are drawn in a tab in the background or on a screen that is off: there the events and a timer ask (`step`). */
 function listen(step = false) {
     if (step)
         world.step(0);
