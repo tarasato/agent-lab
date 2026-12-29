@@ -42,7 +42,7 @@ function puffOf(rgb) {
 /** Lightning: one flash every 11 s at most, and never a flicker. 0…1 = how bright, `n` = which one. */
 export function flash(t) {
     const n = Math.floor(t / 11), age = t - n * 11 - noise(n, 3) * 8;
-    return { light: age < 0 || age > 0.7 ? 0 : (1 - age / 0.7) ** 2, n };
+    return { light: age < 0 || age > 0.7 ? 0 : (1 - age / 0.7) ** 2, n, age };
 }
 export function drawWeather(g, mix, sky, t, still) {
     const { w, h, x, y, scale, dot } = sky, time = still ? 0 : t;

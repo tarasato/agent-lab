@@ -3,6 +3,7 @@
 import { countryKey } from '/lib/world.mjs';
 import { skins } from './skins.js';
 import { modes } from './weather.js';
+import { lights } from './shader.js';
 const STORE = 'agentlab.map', MANY = 200;
 /** `on` = false: nothing is read or written, and nothing is chosen. */
 export function createChoices(on) {
@@ -21,6 +22,8 @@ export function createChoices(on) {
     const own = new Map(rows(saved.skins).filter((r) => isSkin(r[1])));
     let all = isSkin(saved.skin) ? saved.skin : '';
     let weather = !on ? 'clear' : modes.includes(saved.weather) ? saved.weather : 'random';
+    let light = lights.includes(saved.light) ? saved.light : 'off';
+    let wild = on && saved.wild !== false;
     const asleep = new Map();
     function save() {
         if (!on)
@@ -33,7 +36,7 @@ export function createChoices(on) {
                 m.delete(k);
             }
         try {
-            localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather }));
+            localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather, light, wild }));
         }
         catch { /* private mode */ }
     }
@@ -83,22 +86,35 @@ export function createChoices(on) {
         } },
         get placed() { return places.size > 0; },
         unplace() { places.clear(); save(); },
-        skinOf: (key) => own.get(key) || all,
-        ownSkin: (key) => own.get(key) || '',
-        /** The skin of one country, or of all of them (`key` = null: those with their own keep it). '' = each its own colour, as it comes. */
-        setSkin(key, skin) {
+        /** An island has its own skin; the next session in its folder gets the same. */
+        skinOf: (sid, key) => own.get(sid) || own.get(key) || all,
+        ownSkin: (sid, key) => own.get(sid) || own.get(key) || '',
+        /** The skin of all islands without their own. '' = each the colour that it comes with. */
+        setAll(skin) { all = isSkin(skin) ? skin : ''; save(); },
+        /** The skin of one island. `twins`: the other islands of its folder, which stay as they are. */
+        setSkin(sid, key, skin, twins = []) {
             const v = isSkin(skin) ? skin : '';
-            if (key === null)
-                all = v;
-            else {
-                own.delete(key);
-                if (v)
-                    own.set(key, v);
+            for (const t of twins) {
+                const was = own.get(t) || own.get(key);
+                if (was)
+                    own.set(t, was);
             }
+            for (const k of [key, sid]) {
+                own.delete(k);
+                if (v)
+                    own.set(k, v);
+            }
+            if (twins.length)
+                own.delete(key);
             save();
         },
         get skin() { return all; },
         get weather() { return weather; },
         set weather(v) { weather = v; save(); },
+        /** Are there wild islanders in the sea? */
+        get wild() { return wild; },
+        set wild(v) { wild = v; save(); },
+        get light() { return light; },
+        set light(v) { light = v; save(); },
     };
 }

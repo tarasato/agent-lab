@@ -1697,3 +1697,22 @@ test('map: an island is hidden and brought back, moved by hand while islands are
   press(menu, { do: 'arrange' });
   assert.deepEqual(['a', 'b', 'c'].map(place), before);
 });
+
+test('map: the wild islanders live beside the islands, are disturbed only with a tool in the hand, and can be sent away', () => {
+  const h = harness({ islands: true, w: 1400, h: 960 });
+  h.sessions = ['a', 'b'].map((id, i) => mkSession(id, [], { startedAt: i, country: { name: id, key: 'k' + id } }));
+  h.city.choices.weather = 'clear'; h.city.choices.wild = true; h.city.choices.hide('b', true); h.tick(300, 4);
+  const at = (n) => h.view.parentElement.children.find((el) => el.id === n || el.className === n), menu = at('map-menu'), god = at('move-bar god-bar');
+  const wild = h.city.debug.wild; assert.ok(wild && wild.people.length >= 8);
+  const apart = () => { const w = h.city.debug.world, o = { x: w.dc.core.x - 2560, y: w.dc.core.y - 1664 };
+    for (let i = 0; i < wild.tile.length; i++) if (wild.tile[i]) { const p = wild.mid(i); for (const c of w.countries) { const L = c.city.land; assert.ok(!(o.x + p.x > c.x + L.x && o.x + p.x < c.x + L.x + L.w && o.y + p.y > c.y + L.y && o.y + p.y < c.y + L.y + L.h)); } } };
+  apart(); h.city.choices.hide('b', false); h.tick(300, 5); assert.equal(h.city.debug.countries.size, 2); apart();
+  const tap = () => { const w = h.city.debug.world, cam = h.city.debug.cam, k = h.view.width / cam.w, p = wild.mid(wild.tribes[0].home), x = (w.dc.core.x - 2560 + p.x - cam.x) * k, y = (w.dc.core.y - 1664 + p.y - cam.y) * k;
+    for (const type of ['pointerdown', 'pointerup']) h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y }); };
+  const press = (el, dataset) => el.fire('click', { target: { closest: () => ({ dataset }) } });
+  tap(); assert.equal(wild.effects.length, 0);
+  press(menu, { do: 'play' }); assert.equal(god.hidden, false);
+  press(god, { tool: 'rain' }); tap(); assert.equal(wild.effects.at(-1)?.kind, 'rain');
+  press(god, { tool: '' }); assert.equal(god.hidden, true);
+  menu.fire('change', { target: { dataset: { pick: 'wild' }, value: 'off' } }); assert.equal(h.city.debug.wild, null);
+});

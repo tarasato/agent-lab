@@ -5,6 +5,7 @@ import type { Point } from '/lib/city.mjs';
 import type { LabState, Session } from '/lib/types.mjs';
 import { skins, type Skin } from './skins.js';
 import { modes, type WeatherMode } from './weather.js';
+import { lights, type Light } from './shader.js';
 
 const STORE = 'agentlab.map', MANY = 200;
 type Kept = { sid: string; name: string };
@@ -12,7 +13,7 @@ type State = Pick<LabState, 'sessions' | 'links'>;
 
 /** `on` = false: nothing is read or written, and nothing is chosen. */
 export function createChoices(on: boolean) {
-  let saved: { hidden?: string[]; kept?: [string, Kept][]; places?: [string, [number, number]][]; skin?: string; skins?: [string, string][]; weather?: string } = {};
+  let saved: { hidden?: string[]; kept?: [string, Kept][]; places?: [string, [number, number]][]; skin?: string; skins?: [string, string][]; weather?: string; light?: string; wild?: boolean } = {};
   if (on) try { saved = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch { /* private mode */ }
   const rows = <V>(list: unknown): [string, V][] => (Array.isArray(list) ? list.filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[1]) : []);
   const isSkin = (v: unknown): v is Skin => typeof v === 'string' && Object.hasOwn(skins, v);
@@ -23,13 +24,15 @@ export function createChoices(on: boolean) {
   const own = new Map(rows<string>(saved.skins).filter((r): r is [string, Skin] => isSkin(r[1])));
   let all: Skin | '' = isSkin(saved.skin) ? saved.skin : '';
   let weather: WeatherMode = !on ? 'clear' : modes.includes(saved.weather as WeatherMode) ? saved.weather as WeatherMode : 'random';
+  let light: Light = lights.includes(saved.light as Light) ? saved.light as Light : 'off';
+  let wild = on && saved.wild !== false;
   const asleep = new Map<string, Session>();
 
   function save() {
     if (!on) return;
     // the oldest go first: a session that is gone never comes back under its id
     for (const m of [hidden, places, own]) for (const k of m.keys()) { if (m.size <= MANY) break; m.delete(k); }
-    try { localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather })); } catch { /* private mode */ }
+    try { localStorage.setItem(STORE, JSON.stringify({ hidden: [...hidden], kept: [...kept], places: [...places], skin: all, skins: [...own], weather, light, wild })); } catch { /* private mode */ }
   }
   /** A favourite that the server no longer knows (it was started again, or had too many sessions): asleep, under its name. */
   function sleeper(key: string, { sid, name }: Kept): Session {
@@ -67,17 +70,27 @@ export function createChoices(on: boolean) {
     put(sid: string, key: string, at: Point) { for (const k of [key, sid]) { places.delete(k); places.set(k, [Math.round(at.x), Math.round(at.y)]); } },
     get placed() { return places.size > 0; },
     unplace() { places.clear(); save(); },
-    skinOf: (key: string): Skin | '' => own.get(key) || all,
-    ownSkin: (key: string): Skin | '' => own.get(key) || '',
-    /** The skin of one country, or of all of them (`key` = null: those with their own keep it). '' = each its own colour, as it comes. */
-    setSkin(key: string | null, skin: string) {
+    /** An island has its own skin; the next session in its folder gets the same. */
+    skinOf: (sid: string, key: string): Skin | '' => own.get(sid) || own.get(key) || all,
+    ownSkin: (sid: string, key: string): Skin | '' => own.get(sid) || own.get(key) || '',
+    /** The skin of all islands without their own. '' = each the colour that it comes with. */
+    setAll(skin: string) { all = isSkin(skin) ? skin : ''; save(); },
+    /** The skin of one island. `twins`: the other islands of its folder, which stay as they are. */
+    setSkin(sid: string, key: string, skin: string, twins: string[] = []) {
       const v = isSkin(skin) ? skin : '';
-      if (key === null) all = v; else { own.delete(key); if (v) own.set(key, v); }
+      for (const t of twins) { const was = own.get(t) || own.get(key); if (was) own.set(t, was); }
+      for (const k of [key, sid]) { own.delete(k); if (v) own.set(k, v); }
+      if (twins.length) own.delete(key);
       save();
     },
     get skin() { return all; },
     get weather() { return weather; },
     set weather(v: WeatherMode) { weather = v; save(); },
+    /** Are there wild islanders in the sea? */
+    get wild() { return wild; },
+    set wild(v: boolean) { wild = v; save(); },
+    get light() { return light; },
+    set light(v: Light) { light = v; save(); },
   };
 }
 export type Choices = ReturnType<typeof createChoices>;

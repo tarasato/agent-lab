@@ -195,11 +195,12 @@ export function shelfPack(sizes: { w: number; h: number }[], { sea = SEA, aspect
  * seed: country key}): every country keeps its own city plan),
  * packed around the Datacenter (which sits at the exact centre of the map) toward 16:9 with SEA between coasts. Each country keeps its own local city
  * (walk grid, A*) plus an offset {x, y} and a harbour (world coords, middle of its south coast).
+ * `margin`: more open sea around all of it.
  * Returns {w, h, countries: [...{city, x, y, w, h, harbour}], bySid, signature}.
  */
 export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'> = Country, K extends CityShape = City>(
   list: C[] | null | undefined,
-  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid, yard: (c as { yard?: boolean }).yard })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT, place }: { build?: (c: C) => K; sea?: number; aspect?: number; place?: (c: C) => Point | undefined } = {},
+  { build = ((c: C) => buildCity(c.quarters, { repos: c.repos, seed: (c as { key?: string }).key || c.sid, yard: (c as { yard?: boolean }).yard })) as unknown as (c: C) => K, sea = SEA, aspect = WORLD_ASPECT, place, margin = 0 }: { margin?: number; build?: (c: C) => K; sea?: number; aspect?: number; place?: (c: C) => Point | undefined } = {},
 ): World<C, K> {
   const cs = (list || []).map((c) => ({ ...c, city: build(c) }) as WorldCountry<C, K>);
   const sizes = cs.map((c) => ({ w: c.city.w, h: c.city.h }));
@@ -209,9 +210,9 @@ export function buildWorld<C extends Pick<Country, 'sid' | 'quarters' | 'repos'>
   else {
     // the Datacenter sits at the exact centre of the world; the countries are packed around it
     const rp = radialPack({ w: DC_W, h: DC_H }, sizes, { sea, aspect, at: cs.map((c) => place?.(c)) });
-    const p = rp.hub;
+    const p = { x: rp.hub.x + margin, y: rp.hub.y + margin };
     dc = { x: p.x, y: p.y, w: DC_W, h: DC_H, land: { x: p.x + DC_INSET, y: p.y + DC_INSET, w: DC_W - 2 * DC_INSET, h: DC_H - 2 * DC_INSET }, core: { x: p.x + DC_W / 2, y: p.y + DC_H / 2 } };
-    packed = rp;
+    packed = { w: rp.w + 2 * margin, h: rp.h + 2 * margin, pos: rp.pos.map((q) => ({ x: q.x + margin, y: q.y + margin })) };
   }
   const bySid: Record<string, WorldCountry<C, K>> = {};
   cs.forEach((c, i) => {

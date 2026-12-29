@@ -277,6 +277,12 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #map-menu .row > b, #map-menu .row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #map-menu .head { border-top: 1px solid #303959; margin-top: 10px; }
 #map-menu label { justify-content: space-between; }
+.god-bar { flex-wrap: wrap; justify-content: center; gap: 6px; padding: 8px 10px; width: min(560px, calc(100% - 16px)); }
+.god-bar > span { flex-basis: 100%; text-align: center; font-size: 12px; color: #aab3d6; }
+.god-bar button[aria-pressed=true] { background: #7dffb233; color: #fff; }
+.agent.job .when { font-size: 12px; color: #aab3d6; white-space: nowrap; }
+#map-menu label > span { min-width: 0; overflow-wrap: anywhere; }
+#map-menu label select { flex: none; }
 #map-menu select { width: 160px; min-height: 36px; border-color: #4b5079; font-size: 13px; cursor: pointer; }
 #map-menu .sub { font-size: 12px; color: #aab3d6; text-align: right; }
 #map-menu .head + .sub { text-align: left; }
@@ -296,6 +302,9 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
   .island-options .swatch { width: 34px; height: 34px; min-width: 34px; }
 }
 @media (max-width: 600px) {
+  .god-bar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; overscroll-behavior: contain; } /* one row: the islanders have to be seen */
+  .god-bar > b, .god-bar > span { display: none; }
+  .god-bar [data-tool=""] { order: -1; }
   .city-bar [data-act=in], .city-bar [data-act=out] { display: none; } /* two fingers do that, and the bar has to fit beside the compass */
   #map-menu { position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px); }
 }

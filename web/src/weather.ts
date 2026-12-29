@@ -46,9 +46,9 @@ function puffOf(rgb: string) {
 export interface Sky { w: number; h: number; x: number; y: number; scale: number; dot: number }
 
 /** Lightning: one flash every 11 s at most, and never a flicker. 0…1 = how bright, `n` = which one. */
-export function flash(t: number): { light: number; n: number } {
+export function flash(t: number): { light: number; n: number; age: number } {
   const n = Math.floor(t / 11), age = t - n * 11 - noise(n, 3) * 8;
-  return { light: age < 0 || age > 0.7 ? 0 : (1 - age / 0.7) ** 2, n };
+  return { light: age < 0 || age > 0.7 ? 0 : (1 - age / 0.7) ** 2, n, age };
 }
 
 export function drawWeather(g: Ctx2D, mix: Mix, sky: Sky, t: number, still: boolean) {

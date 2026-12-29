@@ -1,6 +1,6 @@
 import type { LabEvent, Session, StatusLine } from '/lib/types.mjs';
 import type { Strings } from './i18n.js';
-import { ambientParts, beds, createAmbience, hear, type Mix, type Place, type View } from './ambient.js';
+import { ambientParts, beds, createAmbience, hear, type Bed, type Mix, type Place, type Sky, type View } from './ambient.js';
 import { callParts, createCalls, type Calls } from './calls.js';
 import { message as morseMessage, type Stroke } from './morse.js';
 import type { Layer } from './layer.js';
@@ -318,7 +318,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     if (k === 'ambient') {
       const layer = trial = createAmbience(ctx, ctx.destination, 0);
       layer.parts(only); layer.volume(volume);
-      mix.gain[part as typeof ambientParts[number]] = 1; layer.set(mix, 0.3);
+      if (part === 'weather') { mix.gain.rain = 1; mix.gain.gale = 0.7; mix.busy.rain = mix.busy.gale = 0.7; mix.flash = 0; } else mix.gain[part as Bed] = 1;
+      layer.set(mix, 0.3);
     } else {
       const layer = createCalls(ctx, ctx.destination, 0), at = (kind: 'city' | 'node', station?: string) => { mix.at = { try: { gain: 1, pan: 0, kind, work: station ? [{ station, pan: 0, calls: 1 }] : [] } }; layer.set(mix); };
       trial = layer; layer.parts(only); layer.volume(volume);
@@ -635,8 +636,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     close,
     reset(serverNow: number, sessions?: Record<string, Session>) { events.reset(serverNow, sessions); queue.clear(); stop(); },
     /** Where the camera is, for the sounds of the map. */
-    place(view: View, places: Place[]) {
-      heard = hear(view, places);
+    place(view: View, places: Place[], sky?: Sky) {
+      heard = hear(view, places, sky);
       for (const layer of [ambience, calls]) layer?.set(heard);
     },
     /** A trace of a computer node blinks: a beep for every flash. */

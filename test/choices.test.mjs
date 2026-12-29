@@ -14,9 +14,9 @@ const { weatherAt, kinds, modes, newMix, blend, flash, drawWeather, CYCLE_MS, RA
 
 test('choices are there again after a reload, and wrong ones are dropped', () => {
   const a = createChoices(true);
-  a.hide('s1', true); a.keep('k', { sid: 's2', name: 'app' }); a.put('s2', 'k', { x: 10.4, y: -5 }); a.setSkin(null, 'red'); a.setSkin('k', 'camo'); a.weather = 'snow'; a.save();
+  a.hide('s1', true); a.keep('k', { sid: 's2', name: 'app' }); a.put('s2', 'k', { x: 10.4, y: -5 }); a.setAll('red'); a.setSkin('s2', 'k', 'camo'); a.weather = 'snow'; a.save();
   const b = createChoices(true);
-  assert.deepEqual([[...b.hidden], b.kept.get('k').name, b.skin, b.skinOf('k'), b.skinOf('x'), b.weather, b.placed], [['s1'], 'app', 'red', 'camo', 'red', 'snow', true]);
+  assert.deepEqual([[...b.hidden], b.kept.get('k').name, b.skin, b.skinOf('next', 'k'), b.skinOf('x', 'x'), b.weather, b.placed], [['s1'], 'app', 'red', 'camo', 'red', 'snow', true]);
   assert.deepEqual(b.placer(['s2'])('s2', 'k'), { x: 10, y: -5 });
   b.unplace(); assert.equal(createChoices(true).placed, false);
   store['agentlab.map'] = JSON.stringify({ hidden: 3, kept: [['k', {}]], places: [['a', ['x', 1]]], skin: 'toString', weather: 'hail' });
@@ -31,6 +31,15 @@ test('a place belongs to a folder, but two sessions of one folder do not share i
   a.put('old', 'k', { x: 1, y: 2 });
   const find = a.placer(['new', 'other']);
   assert.deepEqual([find('new', 'k'), find('other', 'k')], [{ x: 1, y: 2 }, undefined]);
+});
+
+test('a skin belongs to one island: another one of the same folder keeps its own', () => {
+  const a = createChoices(true); a.setAll('');
+  a.setSkin('a', 'f', 'red'); assert.equal(a.skinOf('b', 'f'), 'red', 'the next session there');
+  a.setSkin('b', 'f', 'blue', ['a']);
+  assert.deepEqual([a.skinOf('a', 'f'), a.skinOf('b', 'f'), a.ownSkin('c', 'f')], ['red', 'blue', '']);
+  a.setSkin('b', 'f', '', ['a']);
+  assert.deepEqual([a.skinOf('a', 'f'), a.skinOf('b', 'f')], ['red', '']);
 });
 
 test('a favourite that the server forgot sleeps on the map until its folder is open again', () => {

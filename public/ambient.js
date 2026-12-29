@@ -3,12 +3,12 @@
 // are no audio files. The slow movement of each bed runs on the audio thread, so it goes on in a tab in the
 // background.
 import { layer } from './layer.js';
-export const beds = ['sea', 'wind', 'town', 'night', 'rack'];
+export const beds = ['sea', 'wind', 'town', 'night', 'rack', 'rain', 'gale'];
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 /** A place is heard in full when it takes this part of the screen. */
 const FULL = 0.4;
 /** What is heard at a view of the map: each place by its share of the screen, the sea around them. */
-export function hear(view, places) {
+export function hear(view, places, sky) {
     const zero = () => Object.fromEntries(beds.map(b => [b, 0]));
     const mix = { gain: zero(), pan: zero(), busy: zero(), at: {} };
     let land = 0, sea = 1, node = 0;
@@ -49,10 +49,23 @@ export function hear(view, places) {
     mix.gain.sea = sea * clamp(1 - land) * clamp(1 - node / FULL);
     // High up there is more wind.
     mix.gain.wind = mix.gain.sea * 0.2 * clamp(view.w / 3000 - 0.6);
+    if (sky) {
+        const { rain, storm, snow, fog, clouds } = sky.mix;
+        mix.gain.rain = clamp(rain * 0.7 + storm);
+        mix.busy.rain = storm;
+        mix.gain.gale = clamp(storm * 0.8 + snow * 0.5 + rain * 0.15 + clouds * 0.25 + fog * 0.15);
+        mix.busy.gale = clamp(storm + snow * 0.3);
+        // it drowns the birds and the crickets
+        for (const bed of ['town', 'night'])
+            mix.gain[bed] *= 1 - 0.7 * clamp(rain + storm + snow * 0.6);
+        if (sky.flash !== undefined)
+            mix.flash = sky.flash;
+    }
     return mix;
 }
-/** The sounds of the map that can be switched and set one by one; the wind belongs to the sea. */
-export const ambientParts = ['sea', 'town', 'night', 'rack'];
+/** The sounds of the map that can be switched and set one by one; the wind belongs to the sea, and rain, gusts and thunder are the weather. */
+export const ambientParts = ['sea', 'town', 'night', 'rack', 'weather'];
+export const partOf = (bed) => (bed === 'wind' ? 'sea' : bed === 'rain' || bed === 'gale' ? 'weather' : bed);
 export function createAmbience(ctx, out, level = 1, random = Math.random) {
     const { amp, filter, chain, glide, texture, master, volume, duck, end } = layer(ctx, out, level, 3);
     const rate = ctx.sampleRate, sources = [];
@@ -203,6 +216,34 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
             chain(loop(field), amp(0.13), to);
             chain(loop(hiss, 0.7), filter('bandpass', 260, 0.8), amp(0.03), to);
         },
+        /** Rain: its rush, the splash of single drops, and in a storm the roar below. */
+        rain(to) {
+            const drops = texture(7.3, 24000, add => {
+                for (let i = 0; i < 900; i++) {
+                    const hz = between(900, 5200), side = between(-1, 1), loud = 0.5 * random() ** 3, decay = between(120, 420);
+                    add(7.3 * random(), 5 / decay, side, t => loud * Math.sin(2 * Math.PI * hz * t * (1 + 6 * t)) * Math.exp(-decay * t));
+                }
+            });
+            const roar = amp(0), rush = amp(0.1);
+            wander(rush.gain, 0.11, 0.03, 0.11);
+            chain(loop(drops), amp(0.3), to);
+            chain(loop(hiss, 1.3), filter('highpass', 900, 0.4), filter('lowpass', 7500, 0.4), rush, to);
+            chain(loop(hiss, 0.8), filter('lowpass', 700, 0.4), roar, to);
+            return (busy, seconds) => glide(roar.gain, 0.04 + 0.13 * busy, seconds);
+        },
+        /** Gusts that howl a little; harder and brighter in a storm. */
+        gale(to) {
+            for (const [hz, side, speed] of [[340, -0.5, 0.071], [560, 0.5, 0.053]]) {
+                const band = filter('bandpass', hz, 1.6), gust = amp(0), pan = ctx.createStereoPanner();
+                wander(band.frequency, hz, hz * 0.4, speed);
+                wander(gust.gain, 0.45, 0.4, speed * 1.3);
+                pan.pan.value = side;
+                chain(loop(hiss, 0.8 + side / 5), band, gust, amp(0.75), pan, to);
+            }
+            const low = amp(0);
+            chain(loop(hiss, 0.5), filter('lowpass', 240, 0.5), low, to);
+            return (busy, seconds) => glide(low.gain, 0.05 + 0.2 * busy, seconds);
+        },
         /** A room full of fans that spin up with the CPU. */
         rack(to) {
             const push = amp(0), fans = [];
@@ -227,12 +268,45 @@ export function createAmbience(ctx, out, level = 1, random = Math.random) {
         gain.connect(pan);
         strip[bed] = { gain, pan, until: 0 };
     }
+    /** Thunder: a crack when it is near, then a roll that comes back from afar a few times. */
+    function thunder(loud) {
+        const far = random(), at = ctx.currentTime + 0.25 + 1.9 * far, long = 3.5 + 2 * far, s = ctx.createBufferSource(), low = filter('lowpass', 900 - 600 * far, 0.5), roll = amp(0), pan = ctx.createStereoPanner(), all = amp(loud * (1 - 0.45 * far));
+        s.buffer = hiss;
+        s.loop = true;
+        s.playbackRate.value = 0.55;
+        pan.pan.value = between(-0.6, 0.6);
+        chain(s, low, roll, all, pan, master);
+        roll.gain.setValueAtTime(0, at);
+        roll.gain.linearRampToValueAtTime(1.1, at + 0.03 + 0.25 * far);
+        let t = at + 0.3 + 0.25 * far;
+        for (let i = 0; i < 5; i++) {
+            roll.gain.linearRampToValueAtTime(between(0.12, 0.3) * (1 - i / 6), t);
+            t += between(0.15, 0.4);
+            roll.gain.linearRampToValueAtTime(between(0.45, 0.85) * (1 - i / 6), t);
+            t += between(0.2, 0.5);
+        }
+        roll.gain.setTargetAtTime(0, t, 0.8);
+        low.frequency.setTargetAtTime(170, at + 0.15, 0.7);
+        s.start(at, random() * hiss.duration);
+        s.stop(t + long);
+        s.onended = () => pan.disconnect();
+        sources.push(s);
+        if (sources.length > 200)
+            sources.splice(sources.indexOf(s) - 1, 1);
+    }
+    let struck;
     let now, levels = {};
     const self = {
         set(mix, seconds = 2) {
             now = mix;
+            if (mix.flash !== undefined && mix.flash !== struck) {
+                struck = mix.flash;
+                const loud = levels.weather ?? 1;
+                if (loud > 0.004)
+                    thunder(0.8 * loud);
+            }
             for (const bed of beds) {
-                const s = strip[bed], loud = mix.gain[bed] * (levels[bed === 'wind' ? 'sea' : bed] ?? 1);
+                const s = strip[bed], loud = mix.gain[bed] * (levels[partOf(bed)] ?? 1);
                 if (loud > 0.004) {
                     s.until = Infinity;
                     if (s.on === undefined)

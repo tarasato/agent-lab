@@ -7,7 +7,7 @@ import type { I18N, Strings } from './i18n.js';
 import { along } from '/lib/board.mjs';
 import { staticSize } from '/lib/city.mjs';
 import { share } from '/lib/runs.mjs';
-import { agentCount, colors, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
+import { agentCount, clock, colors, overNote, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { newPicture } from './canvas.js';
 import type { Picture } from './canvas.js';
@@ -393,7 +393,9 @@ export function drawBay(g: Ctx2D, bay: Bay, t: Pick<Strings, 'runs' | 'jobs'>, w
     g.textAlign = 'right';
     const time = lasted(job, now), out = lastOutput(job, now, t), helper = r.w > 500 && job.aid !== 'main' ? who(job.aid) + '  ·  ' : '';
     text(g, time, end, r.y + 21, 130, 24, live ? white : '#c4d6ea');
-    const left = end - sizeOf(time) - 14, note = out ? out.after : helper + jobNote(job, now, t), size = out ? 16 : 19;
+    let left = end - sizeOf(time) - 14;
+    if (live) { const when = clock(job); text(g, when, left, r.y + 22, r.w * 0.3, 17, color); left -= sizeOf(when) + 10; } // since when, by the clock
+    const note = !live ? overNote(job) : out ? out.after : helper + jobNote(job, now, t), size = out ? 16 : 19;
     text(g, note, end, low, r.w * 0.6, size, live ? '#c4d6ea' : color);
     const right = note ? end - Math.min(r.w * 0.6, sizeOf(note)) - 12 : end;
     g.textAlign = 'left';

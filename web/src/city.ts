@@ -13,7 +13,7 @@
 import { statusLines, agentCounts, crewStatus, countryStatus, permColor, permLabel, rateInfo, agentPerm } from '/lib/statusline.mjs';
 import { foreignAgent, headName } from '/lib/agents.mjs';
 import { labelPolicy, placeLabel, plaqueText } from '/lib/layout.mjs';
-import { colors, elapsed, jobHTML, jobLine, jobNote, jobState, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
+import { clock, colors, elapsed, jobHTML, jobLine, jobNote, jobState, lasted, lastOutput, led, progress, runPanel, runPlaque, runTitle } from './runs.js';
 import { jobsFor, share, shipments } from '/lib/runs.mjs';
 import type { Run } from '/lib/runs.mjs';
 import { buildCityLegend, buildLegend } from '/lib/legend.mjs';
@@ -30,12 +30,15 @@ import { screenContext } from './canvas.js';
 import * as G from './golems.js';
 import { createChoices } from './choices.js';
 import { skins, type Skin } from './skins.js';
-import { blend, drawWeather, modes, newMix, weatherAt, type WeatherMode } from './weather.js';
+import { createSandbox, COLS, ROWS, TILE, TRIBES, tools, type Person, type Tool } from './sandbox.js';
+import { createSandboxArt } from './sandbox-art.js';
+import { createShader, lights, type Light } from './shader.js';
+import { flash, blend, drawWeather, modes, newMix, weatherAt, type WeatherMode } from './weather.js';
 import type { Stroke } from './morse.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import type { SysHistory, BtopInfo, BoardCountry } from './btop.js';
-import type { Place, View } from './ambient.js';
+import type { Place, Sky, View } from './ambient.js';
 import type { BoardPlace } from '/lib/board.mjs';
 import type { Agent, BackgroundJob, Session, LabState, Link, LinkEnd, Talk, PromptSource } from '/lib/types.mjs';
 import { I18N } from './i18n.js';
@@ -203,7 +206,7 @@ interface Messenger {
   cum: number[];
   len: number;
 }
-type HitKind = 'run' | 'job' | 'size' | 'island' | 'block' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs';
+type HitKind = 'run' | 'job' | 'size' | 'island' | 'block' | 'overflow' | 'fold' | 'agent' | 'house' | 'building' | 'amenity' | 'repo' | 'control' | 'landmark' | 'quarter' | 'flag' | 'board' | 'procs' | 'wild';
 /** A picked / hovered / selected thing. Agents: id = `${sid}/${aid}` (no sid field). */
 interface Hit { kind: HitKind; id: string; sid?: string; act?: string; ui?: boolean; repo?: string }
 interface Entity extends Rect { kind: HitKind; id: string; sid?: string; act?: string; repo?: string }
@@ -213,6 +216,8 @@ interface Drag { start: Point; cam0: Cam | null; moved: boolean; touch: boolean;
   /** an island on its way: where the finger holds it, and where it would be put (world px) */
   island?: { K: LiveCountry; x: number; y: number; at?: Point; spot?: Point } | null;
   /** the size of a board: its upper left corner on the map (it stays), and in px what it was when the finger came down */
+  /** an islander in the hand, or ground that is drawn with the finger */
+  wild?: { p?: Person; tool: Tool } | null;
   size?: { K: LiveCountry; x: number; y: number; left: number; top: number; from: number; by: number } | null }
 interface Pinch { a0: Point; b0: Point; cam0: Cam }
 type Seg = [string, string];
@@ -318,7 +323,7 @@ export function createWorld(env: CityEnv) {
   /** The graphics card lost the pictures that are painted only once (a phone that slept, a driver that crashed): paint them again. */
   function repaint() {
     for (const K of countries.values()) { K.staticLayer = null; if (K.node) NA.repaint(K.node); }
-    terrainLayer = null; mini = null; boardCache.cv = null; CA.repaint();
+    terrainLayer = null; mini = null; boardCache.cv = null; wildArt?.forget(); CA.repaint();
   }
   for (const cv of [view, buf]) cv.addEventListener('contextrestored', repaint);
   // every country has its own herald board; folded / unfolded per country (by country key), remembered
@@ -354,7 +359,9 @@ export function createWorld(env: CityEnv) {
     for (const [sid, style] of Object.entries(prefs.overrides || {})) if (style === 'node' || style === 'city') overrides.set(sid, style);
   } catch { /* private mode */ }
   /** A colour for the board of the selected country. */
-  function changeSkin(sid: string, skin: string) { const K = countries.get(sid); if (K) { choices.setSkin(foldKey(K), skin); changed(true); } }
+  function changeSkin(sid: string, skin: string) { const K = countries.get(sid); if (!K) return;
+    choices.setSkin(sid, foldKey(K), skin, [...countries.values()].filter((o) => o !== K && foldKey(o) === foldKey(K)).map((o) => o.sid)); changed(true);
+  }
   function changeStyle(sid: string | null, style: string) {
     if (sid) {
       if (style === 'node' || style === 'city') overrides.set(sid, style); else overrides.delete(sid);
@@ -381,6 +388,70 @@ export function createWorld(env: CityEnv) {
     picker.value = policy; picker.addEventListener('change', () => changeStyle(null, picker.value));
     bar.append(picker);
   }
+  // ---------------------------------------------------------- the wild islanders
+  const WILD_KEY = 'agentlab.sandbox', WILD_SEA = 420; // more sea around the map, for them
+  let wild: ReturnType<typeof createSandbox> | null = null, wildArt: ReturnType<typeof createSandboxArt> | null = null, wildAt = 0, wildSaved = 0, tool: Tool | null = null;
+  /** The corner of their grid: it lies fast to the Datacenter, wherever the map begins. */
+  const wildO = (): Point | null => (wild && world.dc ? { x: world.dc.core.x - (COLS * TILE) / 2, y: world.dc.core.y - (ROWS * TILE) / 2 } : null);
+  const toWild = (p: Point): Point | null => { const o = wildO(); if (!o || !cam) return null; const w = C.screenToWorld(cam, p.x, p.y, view.width); return { x: w.x - o.x, y: w.y - o.y }; };
+  function wildCover() {
+    if (!env.islands || !choices.wild || !world.dc) return;
+    if (!wild) {
+      wild = createSandbox(); wildArt = createSandboxArt(wild); wildAt = wildSaved = now();
+      let text: string | null = null; try { text = localStorage.getItem(WILD_KEY); } catch { /* private mode */ }
+      wildAt -= Math.min(600, wild.load(text, now())) * 1000; // they went on while nobody looked
+    }
+    const o = wildO()!;
+    // taken: an island with its beach, and what is beyond the edge of the map
+    wild.cover((x, y) => {
+      const wx = o.x + x, wy = o.y + y; if (wx < 24 || wy < 24 || wx > world.w - 24 || wy > world.h - 24) return true;
+      for (const dx of [-28, 0, 28]) for (const dy of [-28, 0, 28]) { const own = W.terrainAt(terrain, wx + dx, wy + dy); if (own >= 0 || own === W.DC_CELL) return true; }
+      return false;
+    });
+  }
+  function wildStep(nowMs: number) {
+    if (!wild) return;
+    wild.step(Math.max(0, nowMs - wildAt) / 1000, sky0); wildAt = nowMs;
+    if (nowMs - wildSaved > 15000) wildSave(nowMs);
+  }
+  function wildSave(nowMs: number) { if (!wild) return; wildSaved = nowMs; try { localStorage.setItem(WILD_KEY, wild.save(nowMs)); } catch { /* private mode, or full */ } }
+  function setWild(on: boolean) {
+    if (!on) { wildSave(now()); setTool(null); wild = null; wildArt = null; }
+    choices.wild = on; changed();
+  }
+  const godBar = document.createElement('div');
+  function setTool(to: Tool | null) {
+    if (to && moving) setMoving(false);
+    tool = to; godBar.hidden = !to;
+    godBar.innerHTML = to ? `<b>${esc(T.map.playing)}</b>${tools.map((v) => `<button type="button" data-tool="${v}" aria-pressed="${v === to}" title="${esc(T.map.toolTips[v])}">${esc(T.map.tools[v])}</button>`).join('')}<button type="button" data-tool="">${esc(T.map.done)}</button><span>${esc(T.map.toolTips[to])}</span>` : '';
+  }
+  const personNear = (p: Point, touch: boolean) => { const w = toWild(p); return w && wild ? wild.personAt(w.x, w.y, Math.max(9, ((touch ? 22 : 10) * dpr()) / (view.width / cam!.w))) : undefined; };
+  /** A village, or one of its people, in words. */
+  function wildText(id: string): string {
+    const [kind, n] = id.split(':'), p = kind === 'p' ? wild?.people.find((o) => o.id === +n) : null, t = wild?.tribeOf(p ? p.tribe : +n); if (!wild || !t) return '';
+    const c = wild.count(t.id);
+    if (p) return `${t.name} — ${!wild.tile[wild.at(p.x, p.y)] ? T.map.jobs.sail : T.map.jobs[p.job || 'wander']}`;
+    return `${t.name} — ` + T.map.village.replace(/\{(\w+)\}/g, (_, k: string) => String({ people: c.people, houses: c.houses, fields: c.fields, food: Math.floor(t.food), wood: t.wood }[k]));
+  }
+  /** Their names, over the villages. */
+  function wildNames(c: CanvasRenderingContext2D, k: number, D: number) {
+    const o = wildO(); if (!wild || !o) return;
+    const fs = Math.round(Math.max(9 * D, Math.min(13 * D, 16 * k)));
+    c.font = font(fs, 700); c.textAlign = 'center'; c.lineJoin = 'round'; c.lineWidth = fs * 0.28;
+    for (const t of wild.tribes) {
+      const n = wild.count(t.id), h = wild.mid(t.home); if (!n.land || !n.people) continue;
+      const p = S(o.x + h.x, o.y + h.y - 30, k); if (p.x < 0 || p.y < 0 || p.x > view.width || p.y > view.height) continue;
+      const text = `${t.name} · ${n.people}`; c.strokeStyle = 'rgba(8,14,30,.85)'; c.strokeText(text, p.x, p.y); c.fillStyle = TRIBES[t.id - 1]; c.fillText(text, p.x, p.y);
+    }
+  }
+  // ---------------------------------------------------------- weather and light
+  const sky0 = newMix(); // how much there is of each kind of weather
+  let skyAt = 0;
+  function weatherStep(nowMs: number) {
+    if (!env.islands) return;
+    blend(sky0, weatherAt(choices.weather, nowMs), Math.max(0, nowMs - skyAt) / 1000, !skyAt); skyAt = nowMs;
+  }
+  let shader: ReturnType<typeof createShader> | null = null; // made when somebody wants it
   // ---------------------------------------------------------- the map menu: weather, colours, places, hidden islands
   let moving = false;
   const menu = document.createElement('div'), menuButton = document.createElement('button'), moveBar = document.createElement('div');
@@ -394,10 +465,17 @@ export function createWorld(env: CityEnv) {
     menuButton.dataset.n = gone.length ? String(gone.length) : '';
     if (menu.hidden) { menuSig = ''; return; }
     const sky = weatherAt(choices.weather, now()), auto = choices.weather === 'random' || choices.weather === 'cycle';
+    const boards = [...countries.values()].filter((K): K is LiveCountry => !!(K.node && K.wc)), colours = (now: string) => Object.keys(skins).map((v) => option(v, M0.skins[v as Skin], now)).join('');
     const html = `<div class="row"><b>${esc(M0.title)}</b><button type="button" class="x-close" data-do="close" aria-label="${esc(M0.close)}">✕</button></div>
       <label>${esc(M0.weather)}<select data-pick="weather">${modes.map((v) => option(v, M0.kinds[v], choices.weather)).join('')}</select></label>
       ${auto ? `<div class="sub">${esc(M0.now)}: ${esc(M0.kinds[sky])}</div>` : ''}
-      <label>${esc(M0.skinAll)}<select data-pick="skin">${option('', M0.skinAuto, choices.skin)}${Object.keys(skins).map((v) => option(v, M0.skins[v as Skin], choices.skin)).join('')}</select></label>
+      <label>${esc(M0.shader)}<select data-pick="light"${shader && !shader.works ? ' disabled' : ''}>${lights.map((v) => option(v, M0.lights[v], choices.light)).join('')}</select></label>
+      ${shader && !shader.works ? `<div class="sub">${esc(M0.noShader)}</div>` : ''}
+      <label>${esc(M0.wild)}<select data-pick="wild">${option('on', M0.wildOn, choices.wild ? 'on' : 'off')}${option('off', M0.wildOff, choices.wild ? 'on' : 'off')}</select></label>
+      ${choices.wild ? `<div class="btns"><button type="button" data-do="play">${esc(M0.play)}</button></div>` : ''}
+      <div class="row head"><b>${esc(M0.skin)}</b></div>
+      <label>${esc(M0.skinAll)}<select data-pick="skin">${option('', M0.skinAuto, choices.skin)}${colours(choices.skin)}</select></label>
+      ${boards.map((K) => { const own = choices.ownSkin(K.sid, foldKey(K)); return `<label><span>${esc(K.wc.name)}</span><select data-skin-of="${esc(K.sid)}">${option('', M0.skinOwn, own)}${colours(own)}</select></label>`; }).join('')}
       <div class="btns"><button type="button" data-do="move">${esc(M0.move)}</button><button type="button" data-do="arrange"${choices.placed ? '' : ' disabled'}>${esc(M0.arrange)}</button></div>
       <div class="row head"><b>${esc(M0.hidden)}${gone.length ? ` (${gone.length})` : ''}</b>${gone.length > 1 ? `<button type="button" data-do="all">${esc(M0.showAll)}</button>` : ''}</div>
       ${gone.map((s) => `<div class="row"><span>${esc(s.country?.name || s.label || s.id.slice(0, 8))}</span><button type="button" data-show="${esc(s.id)}">${esc(M0.show)}</button></div>`).join('') || `<div class="sub">${esc(M0.none)}</div>`}`;
@@ -417,7 +495,7 @@ export function createWorld(env: CityEnv) {
   }
   function setMoving(on: boolean) {
     if (on === moving) return;
-    moving = on; moveBar.hidden = !on;
+    moving = on; moveBar.hidden = !on; if (on) setTool(null);
     if (on) { select(null); openMenu(false); overview(); mode = 'manual'; } else { endDrag(); mode = 'auto'; }
   }
   if (env.islands) {
@@ -430,11 +508,17 @@ export function createWorld(env: CityEnv) {
     moveBar.className = 'move-bar'; moveBar.hidden = true;
     moveBar.innerHTML = `<span>${esc(T.map.moving)}</span><button type="button">${esc(T.map.done)}</button>`;
     moveBar.addEventListener('click', (e) => { if ((e.target as Element).closest('button')) setMoving(false); });
-    wrap.append(menu, moveBar);
+    godBar.className = 'move-bar god-bar'; godBar.hidden = true;
+    godBar.addEventListener('click', (e) => { const b = (e.target as Element).closest('button'); if (b) setTool((b.dataset.tool || null) as Tool | null); });
+    window.addEventListener('pagehide', () => wildSave(now()));
+    wrap.append(menu, moveBar, godBar);
     menu.addEventListener('change', (e) => {
       const el = e.target as HTMLSelectElement;
       if (el.dataset.pick === 'weather') { choices.weather = el.value as WeatherMode; renderMenu(); }
-      if (el.dataset.pick === 'skin') { choices.setSkin(null, el.value); changed(true); }
+      if (el.dataset.pick === 'wild') setWild(el.value === 'on');
+      if (el.dataset.pick === 'light') choices.light = el.value as Light;
+      if (el.dataset.pick === 'skin') { choices.setAll(el.value); changed(true); }
+      if (el.dataset.skinOf) changeSkin(el.dataset.skinOf, el.value);
     });
     menu.addEventListener('click', (e) => {
       const b = (e.target as Element).closest('button'); if (!b) return;
@@ -442,6 +526,7 @@ export function createWorld(env: CityEnv) {
       if (b.dataset.do === 'close') openMenu(false);
       if (b.dataset.do === 'all') { for (const s of hiddenNow()) choices.hide(s.id, false); changed(); }
       if (b.dataset.do === 'move') setMoving(true);
+      if (b.dataset.do === 'play') { openMenu(false); select(null); setTool('hand'); }
       if (b.dataset.do === 'arrange') { choices.unplace(); changed(); overview(); }
     });
   }
@@ -537,14 +622,17 @@ export function createWorld(env: CityEnv) {
     }).join('||');
     if (sig !== worldSig) {
       const was = world.dc?.core, placeOf = choices.placer(list.map((c) => c.sid));
-      world = W.buildWorld(list, { place: c => placeOf(c.sid, c.key), build: c => {
+      const margin = env.islands && choices.wild ? WILD_SEA : 0;
+      world = W.buildWorld(list, { margin, place: c => placeOf(c.sid, c.key), build: c => {
         const board = countries.get(c.sid)!.node;
         return board ? N.parcel(board, c.sid) : C.buildCity(c.quarters, { repos: c.repos, seed: c.key || c.sid, yard: c.yard });
       } });
       worldSig = sig; mini = null;
       // the map is measured from its corner, and that moves when the map grows: what is in the picture stays there
       if (was && world.dc) shift(world.dc.core.x - was.x, world.dc.core.y - was.y);
-      terrain = W.buildTerrain(world); terrainLayer = null;
+      // the open sea around it does not make the coasts coarser
+      terrain = W.buildTerrain(world, { maxCells: W.TERRAIN_CELLS_MAX * (world.w * world.h) / Math.max(1, (world.w - 2 * margin) * (world.h - 2 * margin)) }); terrainLayer = null;
+      wildCover();
       for (const c of world.countries) {
         const K = countries.get(c.sid)!;
         const g = K.node ? 'node:' + K.node.width + '/' + K.node.height : geoOf(c);
@@ -1207,7 +1295,10 @@ export function createWorld(env: CityEnv) {
     const targets = entities(touch);
     const port = targets.find(r => r.kind === 'board' && r.id.startsWith('header:') && w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h);
     const e = port || C.hitTest(targets, w.x, w.y, touch ? { touchPx: (TOUCH_PX * dpr()) / k } : { slop: 2 });
-    if (!e) return null;
+    if (!e) {
+      const who = personNear(p, touch), g = !who && toWild(p), i = g && wild ? wild.at(g.x, g.y) : -1;
+      return who ? { kind: 'wild', id: 'p:' + who.id } : wild && i >= 0 && wild.tile[i] ? { kind: 'wild', id: 't:' + wild.owner[i] } : null;
+    }
     if (e.kind === 'run') return { kind: 'run', id: e.id, sid: e.sid, act: e.act };
     if (e.kind === 'island') return { kind: 'flag', id: e.id, sid: e.sid };
     if (e.kind === 'house') { // a house stands for its resident
@@ -1241,6 +1332,11 @@ export function createWorld(env: CityEnv) {
       hideTip(); setFocus(hit.sid!);
       panel.open(hit.sid, hit.kind === 'run' ? hit.id : hit.id.slice(3), hit.act === undefined ? undefined : Number(hit.act));
       return;
+    }
+    if (hit?.kind === 'wild') {
+      const [kind, n] = hit.id.split(':'), who = kind === 'p' && wild?.people.find((o) => o.id === +n), r = view.getBoundingClientRect(), kx = r.width ? r.width / view.width : 1;
+      if (who) wild!.poke(who);
+      select(null); showTip(wildText(hit.id), r.left + p.x * kx, r.top + p.y * kx); return;
     }
     if (hit && hit.kind === 'fold') { toggleFold(hit.sid); return; }
     if (hit && hit.kind === 'size') return; // it is dragged
@@ -1336,7 +1432,9 @@ export function createWorld(env: CityEnv) {
       const bn = !compassAt(p) && !(procsOpen && within(p, procsBox)) ? boardAt(p) : null;
       const BK = bn && bn.open && !within(p, bn.fold) ? countries.get(bn.sid) : null;
       const at = zoom || compassAt(p) || (procsOpen && within(p, procsBox)) ? null : pick(p, drag.touch), sized = at?.kind === 'size' ? banners.find((b) => b.sid === at.sid) : null;
-      if (moving && !zoom) drag.island = at?.ui ? null : grabbed(p);
+      const free = tool && !zoom && !at?.ui && !miniHit(p), who = free && tool === 'hand' ? personNear(p, drag.touch) : undefined;
+      if (free && (who || tool === 'land' || tool === 'sea')) { drag.wild = { p: who, tool: tool! }; if (!who) { const g = toWild(p); if (g) wild?.use(tool as 'land', g.x, g.y); } }
+      else if (moving && !zoom) drag.island = at?.ui ? null : grabbed(p);
       else if (sized) {
         const K = countries.get(sized.sid) as LiveCountry, w = C.screenToWorld(cam!, sized.x, sized.y, view.width);
         drag.size = { K, ...w, left: sized.x, top: sized.y, from: sizeOf(K), by: sized.w + sized.h };
@@ -1385,6 +1483,12 @@ export function createWorld(env: CityEnv) {
       }
       return;
     }
+    if (drag && pointers.size === 1 && drag.wild) {
+      const { p: who, tool: with0 } = drag.wild, g = toWild(p);
+      if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; hideTip(); if (who) wild?.hold(who); }
+      if (drag.moved && g) { if (who) { who.x = g.x; who.y = g.y; } else wild?.use(with0 as 'land', g.x, g.y); }
+      return;
+    }
     if (drag && pointers.size === 1 && drag.island) {
       if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; view.style.cursor = 'grabbing'; hideTip(); }
       if (drag.moved) carry(drag.island, p);
@@ -1419,11 +1523,17 @@ export function createWorld(env: CityEnv) {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
     if (drag?.island && drag.moved) { if (e.type === 'pointerup') putDown(drag.island); }
+    else if (drag?.wild && drag.moved) { /* endDrag() lets go */ }
     else if (drag && (drag.board || drag.size) && drag.moved) saveDrag(drag); // a herald board was dragged: remember where, or how big
     else if (drag && drag.long && pointers.size === 0) hovered = null; // the long-press was not a tap
     else if (drag && !drag.moved && !wasPinch && e.type === 'pointerup') {
       const m = miniHit(p), hit = m ? null : pick(p, drag.touch);
-      if (moving && !drag.zoom && !m && !hit?.ui) { /* only a drag counts */ }
+      if (tool && !drag.zoom && !m && !hit?.ui) {
+        const g = toWild(p);
+        if (tool === 'hand') { if (hit?.kind === 'wild') tapAt(p, hit); }
+        else if (g && !drag.wild) wild?.use(tool, g.x, g.y);
+      }
+      else if (moving && !drag.zoom && !m && !hit?.ui) { /* only a drag counts */ }
       else if (drag.zoom) zoomBy(1.8, p.x / view.width, p.y / view.height);
       else if (m) { mode = 'manual'; followKey = null; cam = clamp(C.camCenter(m, cam!.w, aspect())); renderCard(); }
       else if (drag.touch && !atOnce(hit, p)) tapped = { p, hit, until: now() + SECOND_TAP_MS };
@@ -1432,11 +1542,11 @@ export function createWorld(env: CityEnv) {
     if (pointers.size === 0) { endDrag(); view.style.cursor = 'grab'; }
   };
   function saveDrag(d: Drag) { if (d.board || d.size) saveBoardPos(); if (d.size) saveBoardSize(); }
-  function endDrag() { if (drag) { clearTimeout(drag.timer!); if (drag.moved) saveDrag(drag); } drag = null; }
+  function endDrag() { if (drag) { clearTimeout(drag.timer!); if (drag.wild?.p?.held) wild?.release(drag.wild.p); if (drag.moved) saveDrag(drag); } drag = null; }
   // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
   let hoverTipKey = '';
   function hoverTip(h: Hit | null, e?: PointerEvent) {
-    const key = h && (['control', 'board', 'run', 'job', 'size', 'overflow', 'block', 'building'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+    const key = h && (['control', 'board', 'run', 'job', 'size', 'overflow', 'block', 'building', 'wild'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h)!)?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
     if (key === hoverTipKey) return;
     hoverTipKey = key;
     if (!key) { hideTip(); return; }
@@ -1452,6 +1562,7 @@ export function createWorld(env: CityEnv) {
   /** Tooltip text for a picked entity: the same facts the hover highlight / info card show. */
   function tipFor(hit: Hit | null): string | undefined {
     if (!hit) return '';
+    if (hit.kind === 'wild') return wildText(hit.id);
     if (hit.kind === 'run') {
       const run = countries.get(hit.sid!)?.wc?.runs?.visible.find(r => r.id === hit.id);
       if (!run) return '';
@@ -1461,7 +1572,7 @@ export function createWorld(env: CityEnv) {
     if (hit.kind === 'size') return T.city.resize;
     if (hit.kind === 'job') {
       const j = jobOf(hit), t = now();
-      return j ? `${j.label || T.jobs.title} — ${lasted(j, t)} · ${jobLine(j, t, T)} · ${T.jobs.by} ${jobBy(getSession(hit.sid), j.aid)}` : '';
+      return j ? `${j.label || T.jobs.title} — ${clock(j)} · ${lasted(j, t)} · ${jobLine(j, t, T)} · ${T.jobs.by} ${jobBy(getSession(hit.sid), j.aid)}` : '';
     }
     if (hit.kind === 'agent' || hit.kind === 'house') {
       const sid = hit.kind === 'agent' ? sidOf(hit) : hit.sid;
@@ -1566,7 +1677,7 @@ export function createWorld(env: CityEnv) {
    * dimmed copy of the same size. Always drawn stretched to city.w × city.h.
    */
   function layerOf(K: Country) {
-    if (!K.staticLayer) { K.staticLayer = K.node ? NA.buildNodeStatic(K.city!, K.node, choices.skinOf(foldKey(K)) || undefined) : CA.buildCityStatic(K.city!, C.STATIC_MAX); K.sleepLayer = null; K.layerBuilds = (K.layerBuilds || 0) + 1; }
+    if (!K.staticLayer) { K.staticLayer = K.node ? NA.buildNodeStatic(K.city!, K.node, choices.skinOf(K.sid, foldKey(K)) || undefined) : CA.buildCityStatic(K.city!, C.STATIC_MAX); K.sleepLayer = null; K.layerBuilds = (K.layerBuilds || 0) + 1; }
     if (K.sleeping) { if (!K.sleepLayer) K.sleepLayer = CA.dimLayer(K.staticLayer); return K.sleepLayer; }
     return K.staticLayer;
   }
@@ -1721,7 +1832,6 @@ export function createWorld(env: CityEnv) {
     return list;
   }
 
-  const sky0 = newMix(); let skyOn = false; // how much there is of each kind of weather
   let restBs = 0; // the buffer scale of the last frame
   function draw(nowMs: number, nowP: number) {
     const t = tSec;
@@ -1739,8 +1849,15 @@ export function createWorld(env: CityEnv) {
     bctx.imageSmoothingEnabled = false;
     CA.setCtx(bctx); A.setCtx(bctx);
     // the sea under everything, then the map of countries (land, beaches, borders) over it
+    if (choices.light !== 'off') shader ||= createShader();
+    const lit = choices.light !== 'off' && !!shader?.works;
     CA.drawSea(bctx, cam!, ch, bs, ix, iy, BW, BH, t);
     bctx.drawImage(terrainOf(), -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
+    const wo = wildO();
+    if (wo && wildArt) {
+      bctx.setTransform(bs, 0, 0, bs, wo.x * bs - ix, wo.y * bs - iy);
+      wildArt.draw(bctx, { x: cam!.x - wo.x, y: cam!.y - wo.y, w: cam!.w, h: ch }, t, k < 0.45 * dpr(), reduced.matches);
+    }
     const dc = world.dc;
     if (dc && dcB && C.inView(cam!, dc, 40, aspect())) {
       bctx.setTransform(bs, 0, 0, bs, -ix, -iy);
@@ -1795,16 +1912,21 @@ export function createWorld(env: CityEnv) {
       bctx.globalAlpha = 1;
     }
     bctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (env.islands) {
-      blend(sky0, weatherAt(choices.weather, nowMs), lastDt, !skyOn); skyOn = true;
-      if (sky0.clear < 1) drawWeather(bctx, sky0, { w: bw, h: bh, x: ix, y: iy, scale: bs, dot: Math.max(1, Math.round((1.4 * dpr() * bs) / k)) }, t, reduced.matches);
-    }
+    const falls = env.islands && sky0.clear < 1, dot = Math.max(1, Math.round((1.4 * dpr() * bs) / k));
+    if (falls && !lit) drawWeather(bctx, sky0, { w: bw, h: bh, x: ix, y: iy, scale: bs, dot }, nowMs / 1000, reduced.matches);
 
     vctx.setTransform(1, 0, 0, 1, 0, 0);
     vctx.imageSmoothingEnabled = false;
     vctx.fillStyle = CA.CPAL.void; vctx.fillRect(0, 0, W0, H0);
     const up = k / bs;
     // whole display px: a sub-pixel offset resamples the pixel art (a shimmer whenever it changes)
+    if (lit) {
+      const done = shader!.draw(vctx, W0, H0, { from: buf, x: cam!.x * bs - ix, y: cam!.y * bs - iy, w: cam!.w * bs, h: ch * bs, cam: { x: cam!.x, y: cam!.y, w: cam!.w, h: ch },
+        time: reduced.matches ? 0 : t, light: choices.light as Exclude<Light, 'off'>, clock: nowMs / 1000, weather: sky0 });
+      if (falls && done) { vctx.save(); drawWeather(vctx, sky0, { w: W0, h: H0, x: cam!.x * k, y: cam!.y * k, scale: k, dot: Math.max(1, Math.round((dot * k) / bs)) }, nowMs / 1000, reduced.matches); vctx.restore(); }
+      vctx.imageSmoothingEnabled = false;
+      if (done) { overlay(t, nowMs, k); return; }
+    }
     vctx.drawImage(buf, 0, 0, bw, bh, -Math.round((cam!.x * bs - ix) * up), -Math.round((cam!.y * bs - iy) * up), bw * up, bh * up);
     overlay(t, nowMs, k);
   }
@@ -1879,6 +2001,7 @@ export function createWorld(env: CityEnv) {
       NA.fibre(c, l.path, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
     }
     c.restore();
+    wildNames(c, k, D);
     // the plug, or the crystal of a ley-line, covers the end of the line
     drawWorldBoard(c, k, D);
     const fs = Math.max(Math.round(10 * D), Math.round(k * 3.7));
@@ -2071,17 +2194,18 @@ export function createWorld(env: CityEnv) {
     for (const { job: j, box } of all) {
       if (!j || !C.inView(cam!, { x: K.wc.x + box.x, y: K.wc.y + box.y, w: box.w, h: box.h + 30 }, 0, aspect())) continue;
       const w = Math.round(box.w * k - 2 * D), named = w > 7 * fs, out = w > 9 * fs ? lastOutput(j, t, T) : null, pad = fs * 0.5, bar = Math.max(3, Math.round(fs * 0.32));
-      const h = Math.round(fs * (out ? 3.5 : named ? 2.5 : 1.8)), p = S(K.wc.x + box.x + box.w / 2, K.wc.y + G.footOf(box).y + 7, k), x = Math.round(p.x - w / 2), y = Math.round(p.y), left = x + pad, right = x + w - pad;
+      const h0 = Math.round(fs * (out ? 3.5 : named ? 2.5 : 1.8)), h = h0 + (named ? Math.round(fs * 1.05) : 0), p = S(K.wc.x + box.x + box.w / 2, K.wc.y + G.footOf(box).y + 7, k), x = Math.round(p.x - w / 2), y = Math.round(p.y), left = x + pad, right = x + w - pad;
       plaques.push({ x, y, w, h }); runHits.push({ x, y, w, h, kind: 'job', sid: K.sid, id: j.id });
       for (const px of [x + w * 0.2, x + w * 0.8]) { c.fillStyle = edge; c.fillRect(Math.round(px), y - 4 * D, 2 * D, 4 * D); } // it hangs on two pegs
       rr(c, x, y, w, h, fs * 0.25, wood, isHot('job', K.sid, j.id) ? '#ffffff' : edge, Math.max(1, Math.round(1.25 * D)));
       c.fillStyle = tint(j); c.fillRect(x + D, y + fs * 0.25, Math.max(2, 2 * D), h - fs * 0.5);
-      const time = lasted(j, t), line = y + fs * (named ? 0.85 : 0.75), low = y + h - fs * 0.75, far = share(j);
+      const time = lasted(j, t), line = y + fs * (named ? 0.85 : 0.75), low = y + h0 - fs * 0.75, far = share(j);
       c.font = font(fs * 0.88, 700); c.fillStyle = text;
       if (named) {
         c.textAlign = 'right'; c.fillText(time, right, line); c.textAlign = 'left';
         c.font = font(fs * 0.92, 800); c.fillText(clip(c, j.label || T.jobs.title, right - left - widthOf(c, time) - pad), left + D, line);
       } else c.fillText(time, x + w / 2, line);
+      if (named) { c.font = font(fs * 0.76, 700); c.textAlign = 'left'; c.fillStyle = soft; c.fillText(clip(c, clock(j), right - left), left + D, y + h - fs * 0.72); } // from when to when
       const groove = (from: number, to: number, mid: number) => {
         const top = Math.round(mid - bar / 2), wide = to - from; if (wide < 2 * bar) return;
         if (far !== null) { rr(c, from, top, wide, bar, bar / 2, dark ? '#1d1728' : '#c4a273'); if (far > 0) rr(c, from, top, Math.max(bar, wide * far), bar, bar / 2, tint(j)); return; }
@@ -2692,6 +2816,8 @@ export function createWorld(env: CityEnv) {
       mini = { cv, w: cv.width, h: cv.height, sig: worldSig + sleepSig };
     }
     c.globalAlpha = 0.9; c.drawImage(mini.cv, m.x, m.y, m.w, m.h); c.globalAlpha = 1;
+    const wo = wildO();
+    if (wo) { c.save(); c.beginPath(); c.rect(m.x, m.y, m.w, m.h); c.clip(); wildArt!.whole(c, sx, m.x + wo.x * sx, m.y + wo.y * sx); c.restore(); }
     c.strokeStyle = 'rgba(155,123,255,0.8)'; c.lineWidth = D; c.strokeRect(m.x, m.y, m.w, m.h);
     for (const K of countries.values()) {
       if (!K.wc) continue;
@@ -2729,6 +2855,13 @@ export function createWorld(env: CityEnv) {
     if (row) return { ...row, sid: s.id, kind: 'researcher', status: 'done', station: 'console', summary: '', tool: '',
       tools: {}, agentType: '', since: row.startedAt, lastAt: row.endedAt ?? row.startedAt, toolTotal: 0,
       tokens: { ctx: 0, out: 0 }, result: null, repo: '', waiting: false };
+  }
+  /** The colours for the board of a computer node: in the card of the island and in those of its blocks. */
+  function skinRow(K: LiveCountry): string {
+    if (!env.islands || !K.node) return '';
+    const own = choices.ownSkin(K.sid, foldKey(K));
+    return `<div class="island-options">${esc(T.map.skin)} <button type="button" data-skin="" aria-pressed="${!own}">${esc(T.map.skinOwn)}</button> ` + Object.entries(skins).map(([v, p]) =>
+      `<button type="button" class="swatch" data-skin="${v}" aria-pressed="${own === v}" aria-label="${esc(T.map.skins[v as Skin])}" title="${esc(T.map.skins[v as Skin])}" style="background:${p.base};border-color:${p.edge}"></button>`).join('') + '</div>';
   }
   function renderCard() {
     bar.querySelector('[data-act="overview"]')!.textContent = T.city.overview;
@@ -2774,7 +2907,7 @@ export function createWorld(env: CityEnv) {
       html = `<div class="row"><b>${esc(j.label || T.jobs.title)}</b><span class="time"></span>${closeX()}</div>
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)} · ${esc(T.jobs.title)}</div>
         <div class="sub st">${esc(state)}</div>${bar}
-        <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${new Date(j.at).toTimeString().slice(0, 5)}</div>${more ? '<div class="job-more"></div>' : ''}`;
+        <div class="sub">${esc(T.jobs.by)} ${esc(jobBy(s, j.aid))} · ${clock(j)}</div>${more ? '<div class="job-more"></div>' : ''}`;
     } else if (selected.kind === 'overflow' && K.node) {
       const board = K.node;
       html = `<div class="row"><b>${esc(T.island.more)} (${board.more.length})</b>${closeX()}</div>` +
@@ -2791,7 +2924,7 @@ export function createWorld(env: CityEnv) {
       const calls = leg ? leg.triggers.length ? leg.triggers : leg.tools : []; // a test is a shell command too: which ones says more
       const tools = calls.length ? `<div class="tools">${esc(leg!.triggers.length ? T.guide.triggers : T.guide.tools)}: ${calls.slice(0, 8).map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>` : '';
       html = `<div class="row"><b>${esc(name)}</b>${closeX()}</div><div class="sub">${esc(meaning)}</div>
-        <div class="sub">${here.length ? `${esc(T.city.here)} (${here.length}): ${who}${here.length > 8 ? ` +${here.length - 8}` : ''}` : esc(T.city.nobody)}</div>${tools}`;
+        <div class="sub">${here.length ? `${esc(T.city.here)} (${here.length}): ${who}${here.length > 8 ? ` +${here.length - 8}` : ''}` : esc(T.city.nobody)}</div>${tools}${kind === 'block' ? skinRow(K) : ''}`;
     } else if (selected.kind === 'amenity') {
       const am = K.city.amenities.find((a) => a.id === selected!.id);
       if (!am) { selected = null; card.hidden = true; return; }
@@ -2818,17 +2951,13 @@ export function createWorld(env: CityEnv) {
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button></div>`;
       if (env.islands) {
+        html += skinRow(K);
         const star = choices.kept.has(foldKey(K));
         html += `<div class="island-options"><button type="button" data-act="keep" aria-pressed="${star}" title="${esc(T.map.keepTip)}">${star ? '★' : '☆'} ${esc(T.map.keep)}</button>
           <button type="button" data-act="hide" title="${esc(T.map.hideTip)}">${esc(T.map.hide)}</button></div>`;
         const value = overrides.get(K.sid) || 'random';
         html += `<div class="island-options">${esc(T.island.style)} ` +
           (['city', 'node', 'random'] as const).map(v => `<button type="button" data-style="${v}" aria-pressed="${value === v}"${policy !== 'mixed' ? ' disabled' : ''}>${esc(T.island[v])}</button>`).join(' ') + '</div>';
-        if (K.node) {
-          const own = choices.ownSkin(foldKey(K));
-          html += `<div class="island-options">${esc(T.map.skin)} <button type="button" data-skin="" aria-pressed="${!own}">${esc(T.map.skinOwn)}</button> ` + Object.entries(skins).map(([v, p]) =>
-            `<button type="button" class="swatch" data-skin="${v}" aria-pressed="${own === v}" aria-label="${esc(T.map.skins[v as Skin])}" title="${esc(T.map.skins[v as Skin])}" style="background:${p.base};border-color:${p.edge}"></button>`).join('') + '</div>';
-        }
       }
     } else { selected = null; card.hidden = true; return; }
     if (html !== cardSig) { card.innerHTML = html; cardSig = html; }
@@ -2844,7 +2973,7 @@ export function createWorld(env: CityEnv) {
   function simulate(dt: number, drawing: boolean) {
     lastDt = dt; tSec += dt;
     const nowMs = now(), nowP = performance.now();
-    refreshWorld(nowMs);
+    refreshWorld(nowMs); weatherStep(nowMs); wildStep(nowMs);
     for (const K of countries.values()) {
       // on screen: every frame. Off screen (or under the btop view): sync + step at 4 Hz with the
       // time gathered since (sleeping countries do no pathing at all, see syncSleeping).
@@ -2883,7 +3012,7 @@ export function createWorld(env: CityEnv) {
     flyTo,
     flyToBoard,
     /** The view and what stands on the map, for the ambient sound (ambient.ts). `cpu` = its load, 0…1. */
-    ears(cpu: number): [View | null, Place[]] {
+    ears(cpu: number): [View | null, Place[], Sky] {
       const lead = (sid: string) => mode === 'follow' ? followKey?.startsWith(sid + '/') : mode === 'auto' && dcFly ? !sid : mode === 'auto' && flySid ? flySid === sid : undefined;
       const places: Place[] = world.dc ? [{ sid: '', kind: 'rack', ...world.dc.land, busy: cpu, lead: lead('') }] : [];
       for (const K of countries.values()) if (K.wc && K.city) {
@@ -2892,7 +3021,8 @@ export function createWorld(env: CityEnv) {
         places.push({ sid: K.sid, kind: K.node ? 'node' : 'city', x: left + x, y: K.wc.y + y, w, h, lead: lead(K.sid), night: K.sleeping ? 1 : K.amb?.sky.night,
           work: open ? N.blocks.filter(b => open.has(b.id)).map(b => ({ station: b.id, x: left + N.centre(b).x, calls: open.get(b.id)! })) : undefined });
       }
-      return [cam && { x: cam.x, y: cam.y, w: cam.w, h: cam.w / aspect() }, places];
+      const { n, age } = flash(now() / 1000);
+      return [cam && { x: cam.x, y: cam.y, w: cam.w, h: cam.w / aspect() }, places, { mix: sky0, flash: !reduced.matches && sky0.storm > 0.3 && age >= 0 && age < 2 ? n : undefined }];
     },
     /** The camera is on the mainboard (close enough that its parts answer taps). */
     boardFocused() { return boardDetail(); },
@@ -2932,7 +3062,7 @@ export function createWorld(env: CityEnv) {
       for (const K of countries.values()) for (const [k, a] of K.actors) actors.set(k, a);
       const first = countries.get(hudSid() as string);
       return {
-        world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
+        wild, world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
         board: dcB, dcFly, procsOpen, panelKind, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
         buffer: { w: buf.width, h: buf.height },
         city: first ? first.city : null,

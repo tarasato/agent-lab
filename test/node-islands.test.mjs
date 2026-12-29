@@ -564,7 +564,8 @@ test('the feed of the background board blinks when a job starts or ends, not for
   job(50, 'b', 'failed', { n: 9, of: 12 });
   assert.deepEqual(look(50_010), ['failed', 'feed']);
   assert.deepEqual(look(50_020, true), [null, ''], 'reduced motion');
-  assert.ok(['Background   ·   nothing running · 1 done · 1 failed', 'failed · 9/12'].every(s => words(52_000).includes(s)));
+  assert.ok(words(52_000).includes('Background   ·   nothing running · 1 done · 1 failed'));
+  assert.ok(words(52_000).some(s => /^\d\d:\d\d(:\d\d)? → \d\d:\d\d(:\d\d)? · 9\/12$/.test(s)), 'from when to when, and how far it came');
   assert.deepEqual(paint(52_100), paint(52_500), 'nothing runs, nothing moves');
   job(55, 'old', 'running');
   assert.deepEqual(look(120_000), [null, ''], 'the lab learned late of a job that started a minute ago');

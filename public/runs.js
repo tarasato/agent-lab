@@ -40,6 +40,13 @@ export function led(i, now) {
 }
 /** A job in the background: how long it runs or ran. */
 export const lasted = (j, now) => elapsed({ start: j.at, end: j.endedAt }, now);
+/** By the clock: when it started, and when it was over ("15:04 → 15:19", with seconds when that was within a minute). */
+export function clock(j) {
+    const at = (ms) => new Date(ms).toTimeString().slice(0, 8), a = at(j.at), b = j.endedAt === null ? '' : at(j.endedAt), n = b && a.slice(0, 5) === b.slice(0, 5) ? 8 : 5;
+    return a.slice(0, n) + ' → ' + b.slice(0, n);
+}
+/** What a card on the map says of a job that is over: its times, and how far it came. Its colour and its mark say how it ended. */
+export const overNote = (j) => clock(j) + (count(j) && j.state !== 'done' ? ' · ' + count(j) : '');
 const count = (j) => (j.of ? j.n + '/' + j.of : j.pct === undefined ? '' : Math.floor(j.pct) + '%');
 /** Its state in a word. */
 export const jobState = (j, t) => (j.state === 'running' && j.kind === 'watch' ? t.jobs.watching : t.runs[j.state]);

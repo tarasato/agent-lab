@@ -7,7 +7,7 @@ import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W
 import { mountSounds } from './sounds.js';
 import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
-import { colors, jobCounts, jobHTML, jobLine, lastOutput } from './runs.js';
+import { clock, colors, jobCounts, jobHTML, jobLine, lastOutput } from './runs.js';
 import { jobsFor } from '/lib/runs.mjs';
 import * as A from './art.js';
 import * as CA from './city-art.js';
@@ -504,9 +504,9 @@ function listen(step = false) {
     if (step)
         world.step(0);
     const busy = sysFresh() ? sysHist.last.cpu.total / 100 : 0, all = { x: 0, y: 0, w: 1, h: 1 };
-    const [at, places] = btopOn ? [all, [{ sid: '', kind: 'rack', ...all, busy }]] : world.ears(busy);
+    const [at, places, sky] = btopOn ? [all, [{ sid: '', kind: 'rack', ...all, busy }]] : world.ears(busy);
     if (at)
-        sounds.place(at, places);
+        sounds.place(at, places, sky);
 }
 // The mainboard animates (pulses on the traces, LEDs, fans): redrawn about 30 times a second.
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -1184,7 +1184,7 @@ function renderPanel(force) {
             li.setAttribute('aria-expanded', String(open));
             const [state, bar] = jobHTML(j, now(), T);
             li.innerHTML = `<div class="row"><i class="dot" style="background:${colors[j.state]}"></i><b>${esc(j.label || T.jobs.title)}</b><i class="fold">${open ? '▾' : '▸'}</i><span class="time" data-start="${j.at}" data-end="${j.endedAt ?? ''}">${fmtDur((j.endedAt ?? now()) - j.at)}</span></div>
-        <div class="row sub"><span class="st">${esc(state)}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${bar}`;
+        <div class="row sub"><span class="st">${esc(state)}</span><span class="when">${clock(j)}</span>${who ? `<span class="act">${esc(who)}</span>` : ''}</div>${bar}`;
             if (open) {
                 const more = document.createElement('div');
                 more.className = 'job-more';

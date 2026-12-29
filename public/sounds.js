@@ -375,7 +375,14 @@ export function mountSounds(bar, labels) {
             const layer = trial = createAmbience(ctx, ctx.destination, 0);
             layer.parts(only);
             layer.volume(volume);
-            mix.gain[part] = 1;
+            if (part === 'weather') {
+                mix.gain.rain = 1;
+                mix.gain.gale = 0.7;
+                mix.busy.rain = mix.busy.gale = 0.7;
+                mix.flash = 0;
+            }
+            else
+                mix.gain[part] = 1;
             layer.set(mix, 0.3);
         }
         else {
@@ -761,8 +768,8 @@ export function mountSounds(bar, labels) {
         close,
         reset(serverNow, sessions) { events.reset(serverNow, sessions); queue.clear(); stop(); },
         /** Where the camera is, for the sounds of the map. */
-        place(view, places) {
-            heard = hear(view, places);
+        place(view, places, sky) {
+            heard = hear(view, places, sky);
             for (const layer of [ambience, calls])
                 layer?.set(heard);
         },

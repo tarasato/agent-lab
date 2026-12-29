@@ -305,3 +305,13 @@ test('both step back for an alert, and off means off', (t) => {
     assert.equal(playing().length, 0);
   }
 });
+
+test('hear: rain, gusts and thunder come with the weather, and drown the birds', () => {
+  const town = [{ sid: 'a', kind: 'city', x: -200, y: -200, w: 2000, h: 1300, night: 0 }];
+  const none = { clear: 0, clouds: 0, rain: 0, storm: 0, snow: 0, fog: 0 };
+  const dry = hear(view, town, { mix: { ...none, clear: 1 } }), wet = hear(view, town, { mix: { ...none, storm: 1 }, flash: 7 });
+  assert.deepEqual(heard(dry), ['town']);
+  assert.equal(dry.flash, undefined);
+  assert.ok(wet.gain.rain === 1 && wet.gain.gale > 0.5 && wet.gain.town < 0.5);
+  assert.equal(wet.flash, 7);
+});
