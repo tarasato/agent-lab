@@ -458,3 +458,15 @@ test('an island put somewhere by hand lies there; one without room lies next to 
   assert.ok(Math.hypot(rel(two)[1][0] - 2000, rel(two)[1][1] + 1500) <= 400 + SEA);
   apart(buildWorld(list(3), { build, place: () => ({ x: 0, y: 0 }) })); // on the Datacenter
 });
+
+test('the line to an island that an agent opened: from coast to coast, around the others, on the map', async () => {
+  const { tether } = await import('../lib/world.mjs');
+  const map = { w: 3000, h: 2000 }, from = { x: 100, y: 800, w: 500, h: 300 }, to = { x: 2300, y: 800, w: 500, h: 300 }, dc = { x: 1200, y: 750, w: 500, h: 400 };
+  const inside = (r, p) => p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
+  const line = tether(from, to, [dc], map);
+  assert.ok(inside(from, line[0]) && inside(to, line.at(-1)) && !line.slice(1, -1).some((p) => inside(from, p) || inside(to, p)), 'coast to coast');
+  assert.ok(!line.some((p) => inside(dc, p)), 'not over the Datacenter');
+  assert.ok(tether(from, to, [dc, { x: 700, y: 0, w: 1500, h: 700 }], map).every((p) => p.y > 700 && p.y < 2000), 'the other way round when that is free');
+  assert.ok(tether(from, { ...to, x: 620 }, [], map).length >= 2, 'neighbours');
+  assert.ok(tether(from, from, [], map).length >= 2);
+});

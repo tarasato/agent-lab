@@ -314,6 +314,27 @@ function leyLine(from: Point, to: Point, normal: Point): Point[] {
 const mix = (a: Point, b: Point, u: number) => ({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
+/**
+ * The line from an island to one that its agent opened: an arc from coast to coast. Of a few bends it takes the one that
+ * passes over the least of the other islands (`avoid`) and stays on the map, and of those the straightest.
+ */
+export function tether(from: Rect, to: Rect, avoid: Rect[], map: { w: number; h: number }): Point[] {
+  const aim = (r: Rect) => ({ x: r.x + r.w * 0.78, y: r.y + r.h / 2 }), a = aim(from), b = aim(to); // the board of an island is at its west end
+  const inside = (r: Rect, p: Point) => p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
+  let best: Point[] = [], least = Infinity;
+  for (const bend of [0.18, -0.18, 0.4, -0.4, 0.7, -0.7, 1.1, -1.1]) {
+    const c = { x: (a.x + b.x) / 2 + (b.y - a.y) * bend, y: (a.y + b.y) / 2 - (b.x - a.x) * bend };
+    const all = Array.from({ length: 97 }, (_, i) => bezierAt(a, c, b, i / 96));
+    const start = all.findLastIndex((p) => inside(from, p)), end = all.findIndex((p, i) => i > start && inside(to, p));
+    const pts = all.slice(Math.max(0, start), end < 0 ? all.length : end + 1);
+    if (pts.length < 2) continue;
+    const over = pts.filter((p) => !inside({ x: 0, y: 0, w: map.w, h: map.h }, p) || avoid.some((r) => inside(r, p))).length;
+    const cost = over * 4 + Math.abs(bend) * 10;
+    if (cost < least) { least = cost; best = pts; }
+  }
+  return best.length ? best : [a, b];
+}
+
 /** Round each bend within its free corridor. The two end legs keep a straight section. */
 function fillet(g: Grid, pts: Point[]): Point[] {
   const out = [pts[0]];

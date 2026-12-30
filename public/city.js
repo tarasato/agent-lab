@@ -108,6 +108,8 @@ export function createWorld(env) {
     let worldSig = null;
     let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
     let links = [];
+    /** From an island to each one that its agent opened. */
+    let tethers = [], tetherSig = '';
     let dcB = null; // where the mainboard lies on the Datacenter island (world px)
     let dcFly = false; // the auto camera frames the mainboard (tap the island / B)
     let procsOpen = false; // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
@@ -869,6 +871,17 @@ export function createWorld(env) {
                     wc.city = city;
                     adoptCity(K, city, m);
                 }
+            });
+        }
+        const all = getState().sessions, pairs = list.flatMap((c) => { const by = all[c.sid]?.country?.by; return by && world.bySid[by] && world.bySid[c.sid] ? [{ from: by, to: c.sid }] : []; });
+        const tied = JSON.stringify([worldSig, world.w, world.h, pairs.map((p) => [p, world.bySid[p.from], world.bySid[p.to]].map((c) => 'x' in c ? [c.x, c.y] : c))]);
+        if (tied !== tetherSig) {
+            tetherSig = tied;
+            mini = null;
+            const land = (c) => ({ x: c.x + c.city.land.x, y: c.y + c.city.land.y, w: c.city.land.w, h: c.city.land.h });
+            tethers = pairs.map(({ from, to }) => {
+                const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
+                return { from, to, path: N.measured(W.tether(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world)) };
             });
         }
         panel.update(list.flatMap(c => [false, true].flatMap(recent => (c.runs?.[recent ? 'recent' : 'visible'] || []).map(run => ({ sid: c.sid, country: c.name, run, recent })))));
@@ -2955,6 +2968,11 @@ export function createWorld(env) {
             const working = boardCountries()[l.header]?.working ?? 0;
             NA.fibre(c, l.path, K.wc.color, M.flowOn(flowOf(l.sid), t, K.sleeping ? 0 : working, 0.32), D / k, working, messages, reduced.matches, K.sleeping);
         }
+        for (const { from, to, path } of tethers) {
+            const A0 = countries.get(from), B = countries.get(to);
+            if (A0?.wc && B && C.inView(cam, C.boundsOf(path.pts, 24), 0, aspect()))
+                M.drawTether(c, path, t, A0.wc.color, Math.max(1, D / k), B.sleeping, reduced.matches);
+        }
         c.restore();
         wildNames(c, k, D);
         // the plug, or the crystal of a ley-line, covers the end of the line
@@ -4022,6 +4040,15 @@ export function createWorld(env) {
                         g.lineTo(p.x * sx, p.y * sx);
                     g.stroke();
                 }
+                g.setLineDash([2 * D, 2 * D]);
+                for (const l of tethers) {
+                    g.strokeStyle = countries.get(l.from)?.wc?.color || '#ffffff';
+                    g.beginPath();
+                    for (const p of l.path.pts)
+                        g.lineTo(p.x * sx, p.y * sx);
+                    g.stroke();
+                }
+                g.setLineDash([]);
                 const c0 = world.dc.core;
                 g.fillStyle = CA.CPAL.cyan;
                 g.fillRect(c0.x * sx - 2.5 * D, c0.y * sx - 2.5 * D, 5 * D, 5 * D);
@@ -4405,7 +4432,7 @@ export function createWorld(env) {
                     actors.set(k, a);
             const first = countries.get(hudSid());
             return {
-                wild, relief: { tall: tallCv, lamps: lampCv }, world, links, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
+                wild, relief: { tall: tallCv, lamps: lampCv }, world, links, tethers, countries, actors, messengers, cam, mode, selected, hovered, followKey, flySid, focusSid, boardRoom, banners,
                 board: dcB, dcFly, procsOpen, panelKind, procsBox, procsX, boardHot, boardCache, boardPos, boardDetail: boardDetail(), boardScale: boardScale(),
                 buffer: { w: buf.width, h: buf.height },
                 city: first ? first.city : null,

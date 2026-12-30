@@ -1726,3 +1726,11 @@ test('map: the wild islanders live beside the islands, are disturbed only with a
   press(god, { tool: '' }); assert.equal(god.hidden, true);
   menu.fire('change', { target: { dataset: { pick: 'wild' }, value: 'off' } }); assert.equal(h.city.debug.wild, null);
 });
+
+test('an island that an agent opened is tied to the one of that agent; not when that one is off the map', () => {
+  const h = harness({ islands: true, w: 2560, h: 1440 });
+  const show = (by) => { h.sessions = ['a', 'b', 'c'].map((id, i) => mkSession(id, [agent('x', 1)], { startedAt: i, country: { name: id, key: 'k' + id, ...(by[id] ? { by: by[id] } : {}) } })); h.tick(1000, 5); return h.city.debug.tethers.map((l) => [l.from, l.to]); };
+  assert.deepEqual(show({}), []);
+  assert.deepEqual(show({ b: 'a', c: 'gone' }), [['a', 'b']]);
+  assert.deepEqual(show({ b: 'a', c: 'b' }), [['a', 'b'], ['b', 'c']]);
+});

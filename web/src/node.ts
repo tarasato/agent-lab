@@ -64,6 +64,11 @@ export function linePath(socket: Rect | null, link: DcLink) {
   const lane = socket ? fibreLane(socket) : [link.from], plug = lane[0];
   const pts = lane.reverse().map(p => ({ x: link.from.x + (p.x - plug.x), y: link.from.y + (p.y - plug.y) }));
   pts.push(...link.pts.slice(1));
+  return { ...measured(pts), connector: lengthOf(pts.slice(0, lane.length)) };
+}
+const lengthOf = (pts: Point[]) => pts.reduce((n, p, i) => n + (i ? Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : 0), 0);
+/** A line with its length, and the point `distance` along it. */
+export function measured(pts: Point[]) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
   const length = cum[cum.length - 1];
@@ -74,7 +79,7 @@ export function linePath(socket: Rect | null, link: DcLink) {
     const u = Math.max(0, Math.min(1, (distance - cum[i - 1]) / (cum[i] - cum[i - 1] || 1)));
     return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
   }
-  return { pts, length, at, connector: cum[lane.length - 1] };
+  return { pts, length, at };
 }
 export type LinePath = ReturnType<typeof linePath>;
 

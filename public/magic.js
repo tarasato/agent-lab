@@ -268,6 +268,62 @@ export function rising(fx, p, spread, colors, speed) {
     fx.spawn('ember', p.x + (Math.random() - 0.5) * spread * 2, p.y + (Math.random() - 0.5) * spread * 0.5, { vy: -speed * (0.6 + Math.random() * 0.8), color: colors[Math.floor(Math.random() * colors.length)], size: Math.random() < 0.35 ? 2 : 1 });
 }
 export const BEAM_SPARKS = ['#ffffff', PALE, GOLD], CIRCLE_SPARKS = ['#ffffff', GLOW, ARCANE];
+// ------------------------------------------------------------ who opened whom
+/**
+ * The line from an island to one that its agent opened, in the colour of the first: beads run along it to the arrow at the
+ * other end. Not a ley-line and not a fibre, so that nobody takes it for the network. `unit`: world px in a px of the screen.
+ */
+export function drawTether(g, { pts, length, at }, seconds, color, unit, asleep, still) {
+    g.save();
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    g.globalAlpha = asleep ? 0.5 : 1;
+    const path = (to) => { g.beginPath(); for (let d = 0; d < to; d += 8 * unit) {
+        const p = at(d);
+        g.lineTo(p.x, p.y);
+    } const p = at(to); g.lineTo(p.x, p.y); };
+    path(length - 8 * unit);
+    g.strokeStyle = DUSK;
+    g.lineWidth = 7 * unit;
+    g.stroke();
+    g.setLineDash([0.01, 9 * unit]);
+    g.lineDashOffset = still || asleep ? 0 : -((seconds * 14) % 9) * unit;
+    g.strokeStyle = color;
+    g.lineWidth = 5 * unit;
+    g.stroke();
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 2 * unit;
+    g.stroke();
+    g.setLineDash([]);
+    const dot = (r, c) => { g.fillStyle = c; g.beginPath(); g.arc(pts[0].x, pts[0].y, r * unit, 0, Math.PI * 2); g.fill(); };
+    dot(8, DUSK);
+    dot(6, color);
+    dot(2.5, '#ffffff');
+    // one at the end, and one half way in case a board covers the end
+    for (const d of length > 120 * unit ? [length / 2, length] : [length]) {
+        const p = at(d), q = at(d - 14 * unit);
+        g.save();
+        g.translate(p.x, p.y);
+        g.rotate(Math.atan2(p.y - q.y, p.x - q.x));
+        g.scale(unit, unit);
+        g.beginPath();
+        g.moveTo(3, 0);
+        g.lineTo(-14, -10);
+        g.lineTo(-10, 0);
+        g.lineTo(-14, 10);
+        g.closePath();
+        g.strokeStyle = DUSK;
+        g.lineWidth = 5;
+        g.stroke();
+        g.fillStyle = color;
+        g.fill();
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 1.5;
+        g.stroke();
+        g.restore();
+    }
+    g.restore();
+}
 /** Where the comets of a line start: each new one goes into the widest gap, and the others stay where they are. */
 const STARTS = [0, 1 / 2, 1 / 4, 3 / 4, 1 / 8, 5 / 8];
 export const createFlow = (phase) => ({ t: NaN, out: STARTS.map((s) => ({ u: (s + phase) % 1, on: false })), back: { u: (phase * 1.7) % 1, on: false } });
