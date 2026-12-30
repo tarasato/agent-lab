@@ -302,3 +302,10 @@ test('thought view: a trim removes the dropped rows from the bottom', () => {
   assert.equal(list.children.filter((c) => c.className.startsWith('thought')).length, 3);
   assert.deepEqual(list.children.slice(0, 3), rows.slice(0, 3));
 });
+
+test('only the commands: a button on the card and one in the panel leave the calls and those that failed', () => {
+  const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8'), html = read('public/index.html'), app = read('public/app.js');
+  for (const id of ['thoughts-all', 'thoughts-calls']) assert.ok(html.includes(`id="${id}"`) && app.includes(`$('${id}').addEventListener('click'`), id);
+  assert.match(read('public/city.js'), /data-act="calls"/);
+  assert.match(read('public/style.css'), /#thoughts\.calls li\.thought:not\(\.k-tool, \.k-result\.bad\) \{ display: none; \}/);
+});

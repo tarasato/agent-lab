@@ -59,7 +59,7 @@ const world = createWorld({
     onSent: (sid, flashes, failed) => sounds.beep(sid, flashes, failed),
     onTalk: (sid, strokes, delay) => sounds.morse(sid, strokes, delay),
     onAct: (act) => landmarkAct(act),
-    openThoughts: (sid, aid) => openThoughts(sid, aid),
+    openThoughts: (sid, aid, calls) => openThoughts(sid, aid, calls),
     mountJob: (host, sid, job) => jobDetails.mount(host, 'card', sid, job),
     // the old page header lives in the world now: mode / subtitle on the notice board, the connection on the rack beacon
     boardInfo: () => ({ subtitle: T.subtitle, mode: modes.map((m) => T.modes[m] || m).join(' + ') }),
@@ -1292,6 +1292,10 @@ function renderPanel(force) {
     $('panel-close').setAttribute('aria-label', T.sheet.closeLabel);
     $('panel-close').title = T.sheet.closeLabel + ' (L)';
     $('thoughts-h').textContent = T.thoughts.title;
+    $('thoughts-all').textContent = T.thoughts.all;
+    $('thoughts-calls').textContent = T.thoughts.calls;
+    $('thoughts-calls').title = T.thoughts.openCalls;
+    showCalls(callsOnly);
     $('thoughts-close').textContent = '✕';
     $('thoughts-close').classList.add('x-close');
     $('thoughts-close').setAttribute('aria-label', T.thoughts.close);
@@ -1351,7 +1355,7 @@ let thoughtsOn = false; // desktop: the side panel shows the thought log instead
 const thoughtView = createThoughtView({ list: $('thoughts'), note: $('thoughts-note'), T, scroller: () => thoughtScroller() });
 const thoughts = createThoughtLog({
     fetch: (url, o) => fetch(url, o),
-    onUpdate: (ch) => { thoughtView.update(ch); fillThoughts(); },
+    onUpdate: (ch) => { thoughtView.update(ch); noteCalls(); fillThoughts(); },
     reading: () => { const sc = thoughtScroller(); return !!sc && sc.scrollTop > 400; }, // scrolled down: keep what they read
 });
 const thoughtScroller = () => (phoneMQ.matches ? $('sheet-body') : document.querySelector('aside'));
@@ -1368,7 +1372,25 @@ function thoughtsWho() {
     const country = ses ? (ses.country && ses.country.name) || ses.label || sid.slice(0, 8) : '';
     $('thoughts-who').textContent = sid ? `${name}${country ? ' · ' + country : ''}` : '';
 }
-function openThoughts(sid, aid) {
+let callsOnly = false; // the panel shows only what the agent called
+/** Only calls are shown and there are none: say so (with everything shown the view writes its own note). */
+function noteCalls() {
+    const { status, entries } = thoughts.state, note = $('thoughts-note');
+    if (status !== 'ready' || !entries.length)
+        return;
+    note.hidden = !callsOnly || entries.some((e) => e.kind === 'tool');
+    note.textContent = note.hidden ? '' : T.thoughts.noCalls;
+}
+function showCalls(on) {
+    callsOnly = on;
+    $('thoughts').classList.toggle('calls', on);
+    $('thoughts-all').setAttribute('aria-pressed', String(!on));
+    $('thoughts-calls').setAttribute('aria-pressed', String(on));
+    noteCalls();
+    fillThoughts();
+}
+function openThoughts(sid, aid, calls = callsOnly) {
+    showCalls(calls);
     thoughtsOn = true;
     $('main').classList.add('th-open');
     thoughts.open(sid, aid);
@@ -1405,6 +1427,8 @@ for (const el of [document.querySelector('aside'), $('sheet-body')])
     el.addEventListener('scroll', () => { if (thoughtsShown() && nearBottom(el))
         thoughts.more(); }, { passive: true });
 $('thoughts-close').addEventListener('click', closeThoughts);
+$('thoughts-all').addEventListener('click', () => showCalls(false));
+$('thoughts-calls').addEventListener('click', () => showCalls(true));
 $('thoughts').addEventListener('click', (e) => { const li = e.target.closest('li.thought'); if (li && !String(window.getSelection && window.getSelection()).length)
     li.classList.toggle('open'); });
 function shortTool(k) { return k.startsWith('mcp__') ? 'MCP' : k; }
@@ -1651,4 +1675,4 @@ catch { /* ignore */ }
 resize();
 stream.look();
 requestAnimationFrame(frame);
-window.__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid, aid) => openThoughts(sid, aid), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll, nvtop: btopNvtop }; } };
+window.__agentLab = { get thoughts() { return thoughts.state; }, openThoughts: (sid, aid, calls) => openThoughts(sid, aid, calls), get state() { return state; }, get world() { return world.debug; }, get city() { return world.debug; }, flyTo: (sid) => world.flyTo(sid), get focus() { return focusId(); }, get sys() { return sysHist.last; }, get btop() { return btopOn; }, get board() { return { hits: boardHits, lists: boardLists, scroll: boardScroll, maxScroll: boardMaxScroll, nvtop: btopNvtop }; } };

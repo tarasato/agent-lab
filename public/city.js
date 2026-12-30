@@ -699,10 +699,10 @@ export function createWorld(env) {
             toggleFollow();
         if (b.dataset.act === 'fly' && selected && selected.sid)
             flyTo(selected.sid);
-        if (b.dataset.act === 'thoughts') {
+        if (b.dataset.act === 'thoughts' || b.dataset.act === 'calls') {
             const t = selectedAgent();
             if (t)
-                openThoughts(t.sid, t.aid);
+                openThoughts(t.sid, t.aid, b.dataset.act === 'calls');
         }
     });
     const panel = runPanel(wrap, bar, T.runs, now, (sid, aid) => {
@@ -4128,7 +4128,7 @@ export function createWorld(env) {
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
-        <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
+        <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button><button type="button" data-act="calls" title="${esc(T.thoughts.openCalls)}">${esc(T.thoughts.calls)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
         }
         else if (selected.kind === 'job') {
             const j = jobOf(selected);

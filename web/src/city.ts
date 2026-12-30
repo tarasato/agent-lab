@@ -80,7 +80,8 @@ export interface CityEnv {
   showTip?: (text: string, x: number, y: number) => void;
   hideTip?: () => void;
   onAct?: (act: string, sid: string | null) => void;
-  openThoughts?: (sid: string, aid: string) => void;
+  /** calls: only what it called (true), everything (false), as the panel was last (left out) */
+  openThoughts?: (sid: string, aid: string, calls?: boolean) => void;
   /** Put how a background job was called, its script and its output into its card. */
   mountJob?: (host: Element, sid: string, job: BackgroundJob) => void;
   boardInfo?: () => { subtitle?: string; mode?: string } | null;
@@ -621,7 +622,7 @@ export function createWorld(env: CityEnv) {
     if (b.dataset.act === 'close') select(null);
     if (b.dataset.act === 'follow') toggleFollow();
     if (b.dataset.act === 'fly' && selected && selected.sid) flyTo(selected.sid);
-    if (b.dataset.act === 'thoughts') { const t = selectedAgent(); if (t) openThoughts(t.sid, t.aid); }
+    if (b.dataset.act === 'thoughts' || b.dataset.act === 'calls') { const t = selectedAgent(); if (t) openThoughts(t.sid, t.aid, b.dataset.act === 'calls'); }
   });
 
   const panel = runPanel(wrap, bar, T.runs, now, (sid, aid) => {
@@ -3024,7 +3025,7 @@ export function createWorld(env: CityEnv) {
         <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
         <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : (T.status as Dict)[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc(((T.station as Dict)[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
-        <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
+        <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button><button type="button" data-act="calls" title="${esc(T.thoughts.openCalls)}">${esc(T.thoughts.calls)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
     } else if (selected.kind === 'job') {
       const j = jobOf(selected);
       if (!j) { selected = null; card.hidden = true; return; }

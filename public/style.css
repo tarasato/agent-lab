@@ -238,6 +238,11 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 #thoughts .th-text { margin: 3px 0 0 22px; font-size: 12.5px; line-height: 1.4; color: #d3d9f2; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
 #thoughts li.open .th-text { display: block; -webkit-line-clamp: unset; line-clamp: unset; }
 #thoughts li.k-tool .th-text { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 11.5px; color: #ffe2a8; }
+/* only the calls: each tool with its command in full, and the results that failed */
+#thoughts.calls li.thought:not(.k-tool, .k-result.bad) { display: none; }
+#thoughts.calls li.k-tool .th-text { display: block; }
+.th-modes { display: flex; gap: 6px; margin: 0 0 8px; }
+.th-modes button[aria-pressed="true"] { color: var(--cyan); border-color: var(--cyan); }
 #thoughts li.k-thinking .th-text { color: #cbbfff; font-style: italic; }
 #thoughts li.redacted .th-text { color: var(--dim); font-style: italic; }
 #thoughts li.bad .th-text, #thoughts li.bad .th-head b { color: var(--red); }
