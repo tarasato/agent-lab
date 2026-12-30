@@ -8,7 +8,7 @@ import { FALL_S, isAlarm, powerDown, ring, siren, type Alarm } from './siren.js'
 import { bootUp, goesOut, type Part as Piece } from './power-sounds.js';
 import type { News } from './power.js';
 import type { Limit } from './limit.js';
-import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings,
+import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openAll, openPreset, packAll, packPreset, readPresets, savePreset, saveSettings,
   soundData, soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
 
 const priority = { failed: 6, week: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
@@ -263,7 +263,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       <button type="button" data-try="${p}" aria-label="${labels.play} ${labels[p]}"><span aria-hidden="true">▶</span> ${labels.play}</button>
     </div>${level(p)}`).join('')}</div>`).join('')}
     <div class="sound-import"><button type="button">${labels.importZip}</button>
-      <button type="button">${labels.exportZip}</button><p></p></div>
+      <button type="button">${labels.exportZip}</button><button type="button">${labels.exportAll}</button><p></p><p>${labels.allHint}</p></div>
     <input type="file" hidden>`;
   bar.after(panel);
   const status = panel.querySelector<HTMLElement>('[role=status]')!;
@@ -276,7 +276,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const fresh = presetRow.querySelector('button')!;
   const name = nameRow.querySelector('input')!;
   const none = panel.querySelector<HTMLElement>('.sound-none')!;
-  const [importer, exporter] = panel.querySelectorAll<HTMLButtonElement>('.sound-import button');
+  const [importer, exporter, everything] = panel.querySelectorAll<HTMLButtonElement>('.sound-import button');
   const hint = panel.querySelector('.sound-import p')!;
   const levels = panel.querySelectorAll<HTMLInputElement>('[data-level]');
   const switches = panel.querySelectorAll<HTMLInputElement>('[data-part]');
@@ -495,16 +495,22 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     return `${labels.added} ${files.length}`;
   }
   async function importZip(file: File) {
+    const all = await openAll(file, presets, unread, check);
+    if (all) {
+      const { muted } = prefs;
+      Object.assign(prefs, readSettings(all.settings, false), { muted });
+      return all.map ? labels.importedAll : labels.importedSounds;
+    }
     const [preset, added] = await openPreset(file, presets, unread);
     await check(added);
     await savePreset(preset, added, true);
     prefs.preset = preset.id;
     return `${labels.imported} ${preset.name}`;
   }
-  async function exportZip(preset: Preset) {
+  async function download(name: string, packed: Promise<Blob>) {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(await packPreset(preset));
-    link.download = `${preset.name}.zip`;
+    link.href = URL.createObjectURL(await packed);
+    link.download = `${name}.zip`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
   }
@@ -523,7 +529,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     if (files.length) void edit(() => kind ? addFiles(kind, files) : importZip(files[0]));
   };
   importer.onclick = () => pick(null);
-  exporter.onclick = () => { const preset = chosen(); if (preset) void edit(() => exportZip(preset)); };
+  exporter.onclick = () => { const preset = chosen(); if (preset) void edit(() => download(preset.name, packPreset(preset))); };
+  everything.onclick = () => void edit(() => { const { muted, ...settings } = prefs; return download('agent-lab', packAll(presets, chosen(), settings)); });
   name.onchange = () => {
     const preset = chosen(), to = name.value.trim();
     if (preset && to && to !== preset.name) void edit(() => savePreset({ ...preset, name: to }));

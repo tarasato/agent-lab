@@ -188,25 +188,107 @@ export async function deleteSound(preset, kind, take) {
     if (!filesOf(next).has(take))
         await send('DELETE', preset.id, take).catch(() => { });
 }
-/** A preset as a zip: its folder, with preset.json and every sound that it names. */
-export async function packPreset(preset) {
-    const folder = tidy(preset.name);
+/** What goes into a zip for a preset: preset.json and every sound that it names. */
+async function filesFor(preset, folder) {
     const files = await Promise.all([...filesOf(preset)].map(async (name) => {
         const data = await soundData(soundUrl(preset.id, name));
         if (!data)
             throw new Refused('missing', [name]);
         return { name: `${folder}/${name}`, data: new Uint8Array(data) };
     }));
-    return zip([{ name: `${folder}/${list}`, data: new TextEncoder().encode(written(preset)) }, ...files]);
+    return [{ name: `${folder}/${list}`, data: new TextEncoder().encode(written(preset)) }, ...files];
 }
-/** A preset from a zip, with a name that none of the `others` has. Everything that it names has to be there. */
+/** A preset as a zip: its folder. */
+export const packPreset = async (preset) => zip(await filesFor(preset, tidy(preset.name)));
+const setupFile = 'agent-lab.json';
+const mapUrl = '/api/map';
+/** All of it as one zip. `playing`: the preset that is chosen. */
+export async function packAll(presets, playing, settings) {
+    const answer = await fetch(mapUrl), map = answer.ok ? await answer.json() : {};
+    const folders = new Map(), files = [];
+    for (const preset of presets) {
+        folders.set(preset, free(tidy(preset.name), folders.values()));
+        files.push(...await filesFor(preset, folders.get(preset)));
+    }
+    const all = { agentLab: 1, preset: playing ? folders.get(playing) : '', settings, choices: map.choices ?? null, world: map.world ?? null };
+    return zip([{ name: setupFile, data: new TextEncoder().encode(JSON.stringify(all)) }, ...files]);
+}
+/** Keep a preset out of a zip of everything, unless the very same one is here. The folder that it has here. */
+async function settle([preset, added], others, unread) {
+    const twin = others.find(p => p.name === preset.name && written(p) === written(preset));
+    if (twin) {
+        const same = await Promise.all([...added].map(async ([file, data]) => {
+            const [a, b] = [await soundData(soundUrl(twin.id, file)), await data.arrayBuffer()].map(d => d && new Uint8Array(d));
+            return !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]);
+        }));
+        if (same.every(Boolean))
+            return twin.id;
+    }
+    const { id, name } = newPreset(preset.name, others, unread), fresh = { ...preset, id, name };
+    await savePreset(fresh, added, true);
+    others.push(fresh);
+    return id;
+}
+/**
+ * Take over a zip of everything. Null = it is none (a single preset perhaps). `check` looks at the sounds before
+ * anything is kept. `map` = false: this device may not change the map.
+ */
+export async function openAll(packed, others, unread, check) {
+    let setup, playing, all;
+    try {
+        all = unzip(new Uint8Array(await packed.arrayBuffer()));
+        const file = all.find(f => f.name === setupFile);
+        if (!file || file.size > 2 * 1024 * 1024)
+            return null;
+        const j = JSON.parse(new TextDecoder().decode(await file.read()));
+        if (!record(j) || j.agentLab !== 1)
+            return null;
+        playing = j.preset;
+        const choices = record(j.choices) ? Object.fromEntries(Object.entries(j.choices).filter(([k, v]) => k.startsWith('agentlab.') && record(v))) : null;
+        setup = { settings: record(j.settings) ? j.settings : {}, choices, world: typeof j.world === 'string' ? j.world : null };
+    }
+    catch {
+        return null;
+    }
+    const found = [];
+    for (const f of all) {
+        const [folder, name, more] = f.name.split('/');
+        if (name === list && more === undefined)
+            found.push([folder, await readPacked(all.filter(o => o.name.startsWith(folder + '/')), folder)]);
+    }
+    for (const [, [, added]] of found)
+        await check(added);
+    const ids = new Map(), here = [...others];
+    for (const [folder, one] of found)
+        ids.set(folder, await settle(one, here, unread));
+    let map = true;
+    // Not from a page by name: this one has to hear of it too.
+    for (const what of [{ choices: setup.choices }, { world: setup.world }])
+        if (Object.values(what)[0] !== null) {
+            map = (await fetch(mapUrl, { method: 'PUT', body: JSON.stringify(what) })).ok && map;
+        }
+    return { settings: { ...setup.settings, preset: ids.get(String(playing)) ?? '' }, map };
+}
+/** A preset from a zip, with a name that none of the `others` has. */
 export async function openPreset(packed, others, unread) {
+    let all;
+    try {
+        all = unzip(new Uint8Array(await packed.arrayBuffer()));
+    }
+    catch {
+        throw new Refused('badZip');
+    }
+    const [preset, added] = await readPacked(all, packedName(packed)), { id, name } = newPreset(preset.name, others, unread);
+    return [{ ...preset, id, name }, added];
+}
+/** The preset among packed files, called `otherwise` when it has no name. Everything that it names has to be there. */
+async function readPacked(packed, otherwise) {
     const same = (a, b) => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
     const missing = new Set(), found = new Map();
     let preset = null;
     try {
         // macOS packs hidden files beside the real ones.
-        const all = unzip(new Uint8Array(await packed.arrayBuffer())).filter(f => !/(?:^|\/)(?:\.|__MACOSX\/)/.test(f.name));
+        const all = packed.filter(f => !/(?:^|\/)(?:\.|__MACOSX\/)/.test(f.name));
         const lists = all.filter(f => /\.json$/i.test(f.name));
         const json = lists.find(f => same(last(f.name), list)) ?? (lists.length === 1 ? lists[0] : null);
         if (json && json.size <= 128 * 1024) {
@@ -225,7 +307,7 @@ export async function openPreset(packed, others, unread) {
             });
         }
     }
-    catch { /* not a zip, or no JSON */ }
+    catch { /* damaged, or no JSON */ }
     if (!preset)
         throw new Refused('badZip');
     if (missing.size)
@@ -242,7 +324,6 @@ export async function openPreset(packed, others, unread) {
             throw new Refused('notAudio', [last(file.name)]);
         }
     }
-    const { id, name } = newPreset(preset.name || packedName(packed), others, unread);
-    return [{ ...preset, id, name }, added];
+    return [{ ...preset, name: preset.name || otherwise }, added];
 }
 const packedName = (packed) => (packed instanceof File && packed.name.replace(/\.zip$/i, '')) || 'Sounds';

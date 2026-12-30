@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLabServer } from '../server.mjs';
-import { soundData, soundUrl, deletePreset, deleteSound, newPreset, openPreset, packPreset, parsePreset, readPresets, savePreset, takesOf, withSounds,
+import { soundData, soundUrl, deletePreset, deleteSound, newPreset, openAll, openPreset, packAll, packPreset, parsePreset, readPresets, savePreset, takesOf, withSounds,
   without } from '../public/presets.js';
 import { zip } from '../public/zip.js';
 
@@ -199,4 +199,34 @@ test('another device changes sounds for itself alone', async (t) => {
   await deletePreset(fresh);
   assert.deepEqual([...kept.values()], [null, null], 'only what is hidden is remembered');
   assert.ok(asked.every((m) => m === 'GET'), 'the computer was never asked to change anything');
+});
+
+test('everything goes to another computer in one file: presets, settings and the map', async (t) => {
+  const map = (body) => fetch('/api/map', { method: 'PUT', body: JSON.stringify(body) });
+  let file;
+  await t.test('export', async (t) => {
+    const { list } = await lab(t);
+    for (const [name, text] of [['Studio', 'one'], ['Mine', 'two']]) await savePreset(...withSounds(newPreset(name, await list()), 'main', [sound('done.wav', text)]), true);
+    await map({ choices: { 'agentlab.map': { hidden: ['s1'] } } }); await map({ world: 'the sea' });
+    const all = await list();
+    file = await packAll(all, all.find((p) => p.name === 'Studio'), { volume: 30, preset: 'Studio' });
+  });
+  const { files, read, list } = await lab(t);
+  // another preset has the name already
+  await savePreset(...withSounds(newPreset('Studio', []), 'sub', [sound('other.wav')]), true);
+  const seen = [], check = async (added) => { seen.push(...added.keys()); };
+  assert.deepEqual(await openAll(file, await list(), [], check), { settings: { volume: 30, preset: 'Studio 2' }, map: true });
+  assert.deepEqual(seen, ['done.wav', 'done.wav']);
+  assert.equal(read('Studio 2/done.wav'), 'one');
+  assert.deepEqual([JSON.parse(read('map.json')), JSON.parse(read('world.json'))], [{ 'agentlab.map': { hidden: ['s1'] } }, 'the sea']);
+  const before = files();
+  // the renamed one has another name here, the other is the very same
+  await openAll(file, await list(), [], check);
+  assert.deepEqual(files().filter((f) => !before.includes(f)), ['Studio 3/done.wav', 'Studio 3/preset.json']);
+
+  assert.equal(await openAll(await packPreset((await list())[0]), [], [], check), null, 'a single preset is not everything');
+  assert.equal(await openAll(new Blob(['x']), [], [], check), null);
+  const now = files();
+  await assert.rejects(openAll(file, await list(), [], async () => { throw Error('no sound'); }), /no sound/);
+  assert.deepEqual(files(), now, 'nothing is kept when a sound cannot be played');
 });

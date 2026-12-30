@@ -136,7 +136,8 @@ sounds/
 ```
 
 - **✕** deletes a sound, with its file unless another alert plays it. **Delete** beside the name of a preset deletes its folder with all its sounds. Both ask once more first.
-- **Export .zip** saves a preset with its sounds in one file. **Import .zip** adds such a file as a new preset. If a sound is missing in it or cannot be played, nothing changes and the menu names it.
+- **Export everything** puts all presets, the switches and volumes, and the map (places, colours and names of the islands, the wild islanders) in one file. On another computer **Import .zip** takes it over: presets are added (one that is there already is not doubled), settings and map are replaced. Keep the file to yourself: it has the names of your islands, and your sounds.
+- **Export this preset** saves a preset with its sounds in one file. **Import .zip** adds such a file as a new preset. If a sound is missing in it or cannot be played, nothing changes and the menu names it.
 - **New** starts another preset, without a sound at first.
 - Only a browser on the computer that runs Agent Lab changes the sounds in that folder. With `--lan`, another device can change them too, but for itself alone: what it adds, renames or deletes is kept in its browser, and the computer keeps its own.
 - **Every device plays the same**: the preset, the switches and the volumes of the computer that runs Agent Lab (kept in `sounds/settings.json`) hold for every other device too, and an alert with several sounds plays the same one everywhere. What you change on another device holds there alone; the rest still follows the computer. Only **Mute** belongs to each device.
