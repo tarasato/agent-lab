@@ -355,7 +355,7 @@ export function createWorld(env: CityEnv) {
   }
   /** Folded = the compact banner. Default: open on a desktop, folded on a phone (tap to open). */
   const isFolded = (K: Country) => { const v = recall(boardFold, K); return v ? v === 'fold' : view.width / dpr() < 480; };
-  // an expanded herald board can be dragged to another place on the map: the offset of its lower left corner
+  // a herald board can be dragged to another place on the map: the offset of its lower left corner
   // from the north-west corner of its island (world px) is remembered per country key, like the fold; a
   // double-click / double-tap on its title resets it
   const boardPos: Record<string, ([number, number]) | null> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardAt') || '{}') || {}; } catch { return {}; } })();
@@ -1469,10 +1469,10 @@ export function createWorld(env: CityEnv) {
     if (hit && hit.kind === 'control' && hit.act === 'board') { flyToBoard(); return; }
     if (hit && hit.kind === 'control') { onAct(hit.act!, hit.sid || null); return; }
     if (hit && hit.kind === 'board') { boardTap(hit, p); return; }
-    // a double tap on an expanded herald board's title puts it back over its island
+    // a double tap on a herald board's title puts it back over its island
     if (hit && hit.kind === 'flag') {
       const nowP = performance.now(), bn = banners.find((b) => b.sid === hit.sid);
-      const onHead = bn && bn.open && p.y <= bn.fold.y + bn.fold.h;
+      const onHead = bn && p.y <= bn.fold.y + bn.fold.h;
       if (onHead && lastHeadTap && lastHeadTap.sid === hit.sid && nowP - lastHeadTap.at < DOUBLE_TAP_MS) { lastHeadTap = null; resetBoard(hit.sid); return; }
       lastHeadTap = onHead ? { sid: hit.sid!, at: nowP } : null;
     }
@@ -1552,9 +1552,9 @@ export function createWorld(env: CityEnv) {
     touchUI = e.pointerType !== 'mouse';
     if (pointers.size === 1) {
       drag = { start: p, cam0: cam && { ...cam }, moved: false, touch: e.pointerType !== 'mouse', long: false, zoom, timer: null };
-      // pressed on an expanded herald board (not its chevron): a drag moves the board, not the camera
+      // pressed on a herald board, folded or not (a tap on its chevron folds it): a drag moves the board, not the camera
       const bn = !compassAt(p) && !(procsOpen && within(p, procsBox)) ? boardAt(p) : null;
-      const BK = bn && bn.open && !within(p, bn.fold) ? countries.get(bn.sid) : null;
+      const BK = bn ? countries.get(bn.sid) : null;
       const at = zoom || compassAt(p) || (procsOpen && within(p, procsBox)) ? null : pick(p, drag.touch), sized = at?.kind === 'size' ? banners.find((b) => b.sid === at.sid) : null;
       const free = tool && !zoom && !at?.ui && !miniHit(p), who = free && tool === 'hand' ? personNear(p, drag.touch) : undefined;
       if (free && (who || tool === 'land' || tool === 'sea')) { drag.wild = { p: who?.id, tool: tool! }; if (!who) { const g = toWild(p); if (g) wildAct({ tool: tool as 'land', ...g }); } }
@@ -1753,9 +1753,9 @@ export function createWorld(env: CityEnv) {
   view.addEventListener('dblclick', (e) => {
     if (!active || touchUI) return; // two taps of a finger have been dealt with
     const p = local(e);
-    // on an expanded herald board: its title row puts it back over its island; the board itself never zooms the map
+    // on a herald board: its title row puts it back over its island; the board itself never zooms the map
     const bn = boardAt(p);
-    if (bn) { if (bn.open && p.y <= bn.fold.y + bn.fold.h) resetBoard(bn.sid); return; }
+    if (bn) { if (p.y <= bn.fold.y + bn.fold.h) resetBoard(bn.sid); return; }
     if (procsOpen && within(p, procsBox)) return;
     zoomBy(1.8, p.x / view.width, p.y / view.height);
   });

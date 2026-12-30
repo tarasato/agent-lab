@@ -1748,3 +1748,25 @@ test('two islands of one folder: the board of one moves, grows and folds without
     assert.deepEqual(Object.keys(JSON.parse(saved['agentlab.boardAt'])), ['a']);
   } finally { globalThis.localStorage = before; }
 });
+
+test('a folded board is dragged like an open one, by mouse and finger; a tap on its chevron still opens it', () => {
+  const saved = { 'agentlab.boards': JSON.stringify({ k: 'fold' }) }, before = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = String(v); }, removeItem: (k) => { delete saved[k]; } };
+  try {
+    const h = harness({ w: 2560, h: 1440 });
+    h.sessions = ['a', 'b'].map((id, i) => mkSession(id, [agent('x', 1)], { startedAt: i, country: { name: id, key: id === 'a' ? 'k' : 'other' } })); h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
+    const fire = (type, x, y, pointerType) => h.view.fire(type, { type, pointerId: 1, pointerType, clientX: x, clientY: y });
+    const cam = { ...h.city.debug.cam };
+    for (const [type, on] of [['mouse', (b) => [b.x + 20, b.y + 8]], ['touch', (b) => [b.x + 20, b.y + b.h - 5]], ['mouse', (b) => [b.fold.x + 5, b.fold.y + 5]]]) {
+      const b = h.board('a'), [x, y] = on(b); assert.equal(b.open, false);
+      fire('pointerdown', x, y, type); fire('pointermove', x + 70, y + 40, type); fire('pointerup', x + 70, y + 40, type); h.tick(16, 2);
+      const n = h.board('a'); assert.equal(n.open, false, 'a drag does not open it');
+      assert.ok(Math.abs(n.x - b.x - 70) <= 1 && Math.abs(n.y - b.y - 40) <= 1, `${type}: ${[b.x, b.y]} → ${[n.x, n.y]}`);
+    }
+    assert.deepEqual(h.city.debug.cam, cam, 'the map stays'); assert.ok(JSON.parse(saved['agentlab.boardAt']).k);
+    const foot = (b) => b.y + b.h, b = h.board('a'), was = [b.x, foot(b)];
+    fire('pointerdown', b.fold.x + 5, b.fold.y + 5, 'mouse'); fire('pointerup', b.fold.x + 5, b.fold.y + 5, 'mouse'); h.tick(16, 2);
+    const open = h.board('a'); assert.ok(open.open); assert.ok(Math.abs(open.x - was[0]) <= 1 && Math.abs(foot(open) - was[1]) <= 1, 'open, in the same place');
+    h.view.fire('dblclick', { clientX: open.x + 30, clientY: open.y + 5 }); assert.equal(JSON.parse(saved['agentlab.boardAt']).k, undefined);
+  } finally { globalThis.localStorage = before; }
+});
