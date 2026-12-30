@@ -63,10 +63,10 @@ export function ring(ctx, out, wave, rising = false) {
     const amp = ctx.createGain(), rise = ctx.createGain(), delay = () => ctx.outputLatency || ctx.baseLatency || 0;
     amp.connect(rise);
     rise.connect(out);
+    const comeUp = () => { const g = rise.gain, t = ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(0.3, t, 0.03); g.setValueAtTime(0.3, t + 0.2); g.linearRampToValueAtTime(0.4, t + 3); g.linearRampToValueAtTime(1, t + 9); };
     if (rising) {
-        rise.gain.setValueAtTime(0.3, ctx.currentTime);
-        rise.gain.linearRampToValueAtTime(0.4, ctx.currentTime + 3);
-        rise.gain.linearRampToValueAtTime(1, ctx.currentTime + 9);
+        rise.gain.value = 0.3;
+        comeUp();
     }
     const end = () => {
         if (!source || !level)
@@ -98,20 +98,18 @@ export function ring(ctx, out, wave, rising = false) {
             source.start(when, place);
             from = when - place;
         },
-        /** Step back while somebody speaks. */
-        duck(seconds) { if (level) {
-            level.gain.setTargetAtTime(0.3, ctx.currentTime, 0.05);
-            level.gain.setTargetAtTime(1, ctx.currentTime + seconds, 0.2);
-        } },
+        /** Make room for the power that goes, also when it goes some time after the limit. */
+        comeUp,
         stop() { end(); setTimeout(() => rise.disconnect(), 300); },
     };
 }
 /** The power goes: a rush of air, and everything that ran sinks into one deep note. It is as long as the horns need to take over. */
 export const FALL_S = 14;
-const SINE = Float32Array.from({ length: 4096 }, (_, i) => Math.sin(2 * Math.PI * i / 4096)), sine = (turns) => SINE[(turns - Math.floor(turns)) * 4096 | 0];
-const clamp = (v) => Math.max(0, Math.min(1, v));
+const SINE = Float32Array.from({ length: 4096 }, (_, i) => Math.sin(2 * Math.PI * i / 4096));
+export const sine = (turns) => SINE[(turns - Math.floor(turns)) * 4096 | 0];
+export const clamp = (v) => Math.max(0, Math.min(1, v));
 /** A line through points of time and value. */
-const line = (...pts) => (t) => {
+export const line = (...pts) => (t) => {
     let i = 1;
     while (i < pts.length - 1 && pts[i][0] < t)
         i++;
@@ -119,7 +117,7 @@ const line = (...pts) => (t) => {
     return x + (y - x) * clamp((t - a) / (b - a));
 };
 /** A filter that can be moved while it runs: its band and its low part. */
-function sweep() {
+export function sweep() {
     let a = 0, b = 0;
     const out = { band: 0, low: 0 };
     return (x, hz, q, rate) => {

@@ -27,6 +27,7 @@ export const I18N = {
         },
         title: 'Agent Lab', subtitle: 'A live world of coding agents',
         map: {
+            test: { name: 'Test island', about: 'An island to try things on. Only this page has it.', close: 'Take it away', acts: { work: 'Work', fail: 'A call fails', spawn: 'New sub-agent', gone: 'Sub-agents done', job: 'Background job', flow: 'Workflow', ask: 'Asks you', talk: 'You write', done: 'Work done', broken: 'Work failed', five: '5-hour limit', seven: 'Weekly limit' } },
             shader: 'Shader', lights: { off: 'Off', day: 'Daylight', sunset: 'Sunset', night: 'Moonlight', cycle: 'A whole day (12 min)' }, noShader: 'This browser has no WebGL.',
             wild: 'Wild islanders', wildOn: 'On', wildOff: 'Off', play: 'Disturb them', playing: 'Wild islanders',
             tools: { hand: 'Hand', rain: 'Rain', food: 'Food', people: 'Settlers', land: 'Raise land', sea: 'Sink land', bolt: 'Lightning', meteor: 'Meteor', war: 'War', peace: 'Peace' },
@@ -47,9 +48,10 @@ export const I18N = {
         sound: {
             preset: 'Preset', fresh: 'New', newPreset: 'New preset', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
             none: 'No sounds yet. Add them with ▸ beside an alert.',
-            quota: '5-hour limit reached', week: 'Weekly limit reached', alarmOff: 'Turn off the alarm', alarmOn: 'Turn on the alarm', session: 'New session',
+            quota: '5-hour limit reached (words)', week: 'Weekly limit reached (words)', alarmOff: 'Turn off the alarm', alarmOn: 'Turn on the alarm', session: 'New session',
             title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
             sub: 'Sub-agent done', spawn: 'Sub-agent created', failed: 'Work failed', volume: 'Volume', play: 'Play',
+            alarm: 'Alarm at a used up limit', horn5: 'Siren: 5-hour limit', horn7: 'Siren: weekly limit', outSub: 'Sub-agent goes out', outJob: 'Background job goes out', outRun: 'Workflow goes out', fall: 'Main agent goes out', boot: 'Power is back',
             ambient: 'Ambient sound', calls: 'A sound for every tool call', allAlerts: 'All alerts',
             sea: 'Sea and wind', town: 'Village by day', night: 'Village by night', rack: 'Datacenter fans', weather: 'Rain, wind and thunder',
             bells: 'Village: bells', beeps: 'Node: beeps', machines: 'Node: machines', morse: 'Node: Morse code',
@@ -177,9 +179,10 @@ export const I18N = {
         sound: {
             preset: 'Preset', fresh: 'ใหม่', newPreset: 'สร้าง preset ใหม่', name: 'ชื่อ', mine: 'เสียงของฉัน', deletePreset: 'ลบ preset นี้',
             none: 'ยังไม่มีเสียง เพิ่มได้ด้วย ▸ ข้างการแจ้งเตือน',
-            quota: 'ครบลิมิต 5 ชั่วโมง', week: 'ครบลิมิตรายสัปดาห์', alarmOff: 'ปิดเสียงเตือนลิมิต', alarmOn: 'เปิดเสียงเตือนลิมิต', session: 'เริ่มเซสชันใหม่',
+            quota: 'ครบลิมิต 5 ชั่วโมง (เสียงพูด)', week: 'ครบลิมิตรายสัปดาห์ (เสียงพูด)', alarmOff: 'ปิดเสียงเตือนลิมิต', alarmOn: 'เปิดเสียงเตือนลิมิต', session: 'เริ่มเซสชันใหม่',
             title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
             sub: 'งานย่อยเสร็จแล้ว', spawn: 'สร้าง Sub-agent เพิ่ม', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
+            alarm: 'เสียงเมื่อครบลิมิต', horn5: 'ไซเรน: 5 ชั่วโมง', horn7: 'ไซเรน: รายสัปดาห์', outSub: 'Sub-agent ดับ', outJob: 'งานเบื้องหลังดับ', outRun: 'Workflow ดับ', fall: 'Main agent ดับ', boot: 'ไฟกลับมา (บูต)',
             ambient: 'เสียงบรรยากาศ', calls: 'เสียงทุกครั้งที่เรียกเครื่องมือ', allAlerts: 'แจ้งเตือนรวม',
             sea: 'ทะเลและลม', town: 'หมู่บ้านกลางวัน', night: 'หมู่บ้านกลางคืน', rack: 'พัดลม Datacenter', weather: 'ฝน ลม และฟ้าร้อง',
             bells: 'หมู่บ้าน: ระฆัง', beeps: 'Node: เสียงบี๊บ', machines: 'Node: เครื่องจักร', morse: 'Node: รหัสมอร์ส',

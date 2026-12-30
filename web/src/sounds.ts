@@ -5,6 +5,8 @@ import { callParts, createCalls, type Calls } from './calls.js';
 import { message as morseMessage, type Stroke } from './morse.js';
 import type { Layer } from './layer.js';
 import { FALL_S, isAlarm, powerDown, ring, siren, type Alarm } from './siren.js';
+import { bootUp, goesOut, type Part as Piece } from './power-sounds.js';
+import type { News } from './power.js';
 import type { Limit } from './limit.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings,
   soundData, soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
@@ -13,11 +15,15 @@ const priority = { failed: 6, week: 5, quota: 4, main: 3, sub: 2, session: 1, sp
 const storageKey = 'agentlab.sounds';
 /** On another device: only what differs there from the computer that runs Agent Lab. */
 const ownKey = 'agentlab.sounds.own';
-/** The sounds of the map: two groups, each with a switch and a volume, and so has every sound in it. */
-const layers = ['ambient', 'calls'] as const;
-const layerParts = { ambient: ambientParts, calls: callParts };
-type Part = typeof ambientParts[number] | typeof callParts[number];
-const parts: Part[] = [...ambientParts, ...callParts];
+/** The sounds of the map: three groups, each with a switch and a volume, and so has every sound in it. */
+const layers = ['alarm', 'ambient', 'calls'] as const;
+/** What is heard at a used up limit, beside the words (those are the alerts `quota` and `week`): each by itself. */
+const alarmParts = ['horn5', 'horn7', 'outSub', 'outJob', 'outRun', 'fall', 'boot'] as const;
+type AlarmPart = typeof alarmParts[number];
+const layerParts = { alarm: alarmParts, ambient: ambientParts, calls: callParts };
+type Part = AlarmPart | typeof ambientParts[number] | typeof callParts[number];
+const parts: Part[] = [...alarmParts, ...ambientParts, ...callParts];
+const hornPart = { quota: 'horn5', week: 'horn7' } as const, outPart = { sub: 'outSub', job: 'outJob', run: 'outRun', boot: 'boot' } as const;
 /** 100 = as loud as it was made. Any sound can be made twice as loud. */
 const LOUDEST = 200;
 type Volume = 'volume' | `${typeof layers[number]}Volume`;
@@ -55,13 +61,19 @@ export type Settings = ReturnType<typeof readSettings>;
 export function readSettings(computer?: unknown, own = true) {
   // No preset chosen = the first one.
   const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
-    preset: '', ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
+    preset: '', alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
     on: Object.fromEntries(parts.map(p => [p, true])) as Record<Part, boolean>,
     levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) as Record<Kind | Part, number> };
-  const take = (saved: Saved) => {
+  /** `whole`: all the settings, not only what another device has changed. */
+  const take = (saved: Saved, whole = true) => {
+    // Until the alarm of a limit had a place of its own, it was a part of the alert.
+    if (whole && !('alarmVolume' in saved)) {
+      if ('quota' in saved && Number.isFinite(saved.volume)) prefs.alarmVolume = Math.max(0, Math.min(100, saved.volume));
+      for (const k of ['quota', 'week'] as const) if (saved[k] === false) prefs.on[hornPart[k]] = false;
+    }
     for (const k of ['muted', ...layers, ...kinds] as const) if (typeof saved[k] === 'boolean') prefs[k] = saved[k];
     if (typeof saved.preset === 'string') prefs.preset = saved.preset;
-    for (const k of ['volume', 'ambientVolume', 'callsVolume'] satisfies Volume[]) if (Number.isFinite(saved[k])) prefs[k] = Math.max(0, Math.min(100, saved[k]));
+    for (const k of ['volume', 'alarmVolume', 'ambientVolume', 'callsVolume'] satisfies Volume[]) if (Number.isFinite(saved[k])) prefs[k] = Math.max(0, Math.min(100, saved[k]));
     for (const p of parts) if (typeof saved.on?.[p] === 'boolean') prefs.on[p] = saved.on[p];
     for (const k of [...kinds, ...parts]) if (Number.isFinite(saved.levels?.[k])) prefs.levels[k] = Math.max(0, Math.min(LOUDEST, saved.levels[k]));
   };
@@ -69,7 +81,7 @@ export function readSettings(computer?: unknown, own = true) {
   if (computer !== undefined) {
     if (computer && typeof computer === 'object') take(computer);
     prefs.muted = saved?.muted === true;
-    if (own) take(stored(ownKey) ?? {});
+    if (own) take(stored(ownKey) ?? {}, false);
   } else if (saved) {
     // Until the tool calls had a switch of their own, they were a part of the ambient sound.
     if (!('calls' in saved)) { saved.calls = saved.ambient && saved.notes !== false; saved.callsVolume = saved.ambientVolume; }
@@ -120,16 +132,17 @@ export function soundEvents() {
       const sample = sl[limit];
       if (!sample || !Number.isFinite(sample.pct)) continue;
       const resets = sample.resets ?? 0;
-      const previous = windows.get(limit);
-      if ((resets && resets * 1000 <= now) || (previous && resets < previous.resets)) continue;
+      const window = `${limit}|${resets}`, previous = windows.get(window); // two accounts have a window each
+      if (resets && resets * 1000 <= now) continue;
       const full = Math.round(sample.pct) >= 100; // what the card calls 100 %
       // A first sample (even 100%) establishes a baseline. Never rearm on a
       // lower reading from another session in the same window.
-      if (previous?.resets === resets) {
+      if (previous) {
         if (previous.full) continue;
         if (full) crossed = limit === 'seven' ? 'week' : 'quota';
       }
-      windows.set(limit, { resets, full });
+      windows.set(window, { resets, full });
+      for (const [key, w] of windows) if (w.resets && w.resets * 1000 <= now) windows.delete(key);
     }
     return crossed;
   }
@@ -140,7 +153,7 @@ export function soundEvents() {
     reset(serverNow: number, sessions: Record<string, Session> = {}) {
       since = serverNow;
       // Keep already-reached windows across reconnects, but require a fresh baseline.
-      for (const [limit, window] of windows) if (!window.full) windows.delete(limit);
+      for (const [key, window] of windows) if (!window.full) windows.delete(key);
       for (const s of Object.values(sessions)) {
         started.add(s.id);
         if (s.sl) observe(s.sl, since);
@@ -212,8 +225,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const chosen = (): Preset | undefined => presets.find(p => p.id === prefs.preset) ?? presets[0];
   /** What an alert says. A preset without words for the week says there what it says for the five hours. */
   const phrasesOf = (kind: Kind) => { const own = takesOf(chosen(), kind); return own.length || kind !== 'week' ? own : takesOf(chosen(), 'quota'); };
-  /** An alarm needs no file. */
-  const available = (kind: Kind) => isAlarm(kind) || phrasesOf(kind).length > 0;
+  const available = (kind: Kind) => phrasesOf(kind).length > 0;
   const button = document.createElement('button');
   button.type = 'button';
   button.id = 'sound-button';
@@ -270,7 +282,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const switches = panel.querySelectorAll<HTMLInputElement>('[data-part]');
   const toggles = panel.querySelectorAll<HTMLInputElement>('[data-pref]');
   let context: AudioContext | undefined;
-  let gain: GainNode | undefined;
+  let gain: GainNode | undefined, alarmGain: GainNode | undefined;
   let source: AudioBufferSourceNode | undefined;
   let ambience: Layer | undefined, calls: Calls | undefined;
   let heard: Mix | undefined;
@@ -309,6 +321,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     }
     for (const k of layers) for (const box of panel.querySelectorAll<HTMLElement>(`[data-of=${k}], [data-parts=${k}]`)) box.hidden = !prefs[k];
     if (gain) gain.gain.value = prefs.volume / 100;
+    if (alarmGain) alarmGain.gain.value = prefs.alarm ? prefs.alarmVolume / 100 : 0;
     renderLayers();
   }
 
@@ -335,6 +348,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     if (!ctx) return;
     try { if (ctx.state !== 'running') await ctx.resume(); } catch { return render(); }
     trial?.stop(); clearTimeout(trialEnd);
+    if (alarmParts.includes(part as AlarmPart)) { silence(); tryAlarm(ctx, part as AlarmPart); return render(); }
     const k = part in Object.fromEntries(callParts.map(p => [p, 1])) ? 'calls' : 'ambient', volume = prefs[`${k}Volume`] / 100;
     const none = () => Object.fromEntries(beds.map(b => [b, 0])) as Mix['gain'], mix: Mix = { gain: none(), pan: none(), busy: none(), at: {} };
     const only = Object.fromEntries(layerParts[k].map(p => [p, p === part ? prefs.levels[p] / 100 : 0]));
@@ -538,6 +552,8 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
         context = new AudioContext();
         gain = context.createGain();
         gain.connect(context.destination);
+        alarmGain = context.createGain();
+        alarmGain.connect(context.destination);
         context.onstatechange = render;
       }
       void context.resume().then(render, render);
@@ -578,35 +594,28 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     clips.set(url, pending);
     return pending;
   }
-  /** The alarm, and then the words. */
-  function withAlarm(ctx: AudioContext, wave: Float32Array<ArrayBuffer>, words: AudioBuffer | null) {
-    const all = ctx.createBuffer(words?.numberOfChannels ?? 1, wave.length + (words?.length ?? 0), ctx.sampleRate);
-    for (let c = 0; c < all.numberOfChannels; c++) { all.copyToChannel(wave, c); if (words) all.copyToChannel(words.getChannelData(c), c, wave.length); }
-    return all;
-  }
   /** `beside`: it neither stops another sound nor is stopped by one. */
   async function play(kind: Kind, preview = false, only?: string, random?: () => number, beside = false) {
-    const ctx = context, preset = chosen(), phrases = phrasesOf(kind), alarm = preview && !only && isAlarm(kind) ? kind : null;
-    if (!phrases.length && !alarm || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind]))) return;
+    const ctx = context, preset = chosen(), phrases = phrasesOf(kind);
+    if (!phrases.length || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind]))) return;
     if (preview) message = '';
     if (!beside) stop();
     const request = beside ? silenced : generation, over = () => request !== (beside ? silenced : generation);
-    const take = only ?? (phrases.length ? pickTake(phrases, last[kind], random) : undefined);
-    if (take) last[kind] = take;
+    const take = only ?? pickTake(phrases, last[kind], random);
+    last[kind] = take;
     try {
       if (preview && ctx.state !== 'running') await ctx.resume();
-      const words = preset && take ? alarm ? await clip(ctx, soundUrl(preset.id, take)).catch(() => null) : await clip(ctx, soundUrl(preset.id, take)) : null;
-      const buffer = alarm ? withAlarm(ctx, siren(alarm, ctx.sampleRate), words) : words!;
+      const buffer = await clip(ctx, soundUrl(preset!.id, take));
       if (over() || ctx.state !== 'running') return;
       const own = ctx.createGain(), playing = ctx.createBufferSource();
       playing.buffer = buffer;
       if (beside) ringing.add(playing); else source = playing;
-      if (alarm) powerFails(alarm);
+      if (beside && isAlarm(kind)) saying = playing;
       own.gain.value = prefs.levels[kind] / 100;
       playing.connect(own); own.connect(gain);
-      playing.onended = () => { own.disconnect(); ringing.delete(playing); };
+      playing.onended = () => { own.disconnect(); ringing.delete(playing); if (saying === playing) saying = undefined; };
       playing.start();
-      for (const layer of [ambience, calls, ringer]) layer?.duck(buffer.duration);
+      for (const layer of [ambience, calls]) layer?.duck(buffer.duration);
       render();
     } catch {
       if (!over()) status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
@@ -620,17 +629,69 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     <path d="M7 18v-6a5 5 0 0 1 10 0v6z" fill="currentColor"/><path d="M4 21h16"/><path class="waves" d="M12 2v2M4 5l2 2M20 5l-2 2M2 12h2M20 12h2"/><path class="slash" d="M4 3l16 16"/></svg>`;
   button.after(alarmButton);
   const waves = new Map<Alarm, AudioBuffer>();
+  /** The words of the alarm: again and again while it rings, this long from one start to the next (ms). */
+  const SAY_MS = 5000;
+  let saying: AudioBufferSourceNode | undefined, sayAt = Infinity;
   let fall: AudioBuffer | undefined, falling: AudioBufferSourceNode | undefined, fell = -Infinity;
-  /** The power goes, once, at the moment when a limit is reached. */
-  function powerFails(kind: Alarm) {
-    const ctx = context!, own = ctx.createGain();
+  const pieces = new Map<Piece | 'boot', AudioBuffer>();
+  let small: AudioBufferSourceNode[] = [], nextAt = 0, warm = false;
+  function pieceOf(ctx: AudioContext, what: Piece | 'boot') {
+    let wave = pieces.get(what);
+    if (!wave) { const made = what === 'boot' ? bootUp(24000) : goesOut(what, 24000); wave = ctx.createBuffer(1, made.length, 24000); wave.copyToChannel(made, 0); pieces.set(what, wave); }
+    return wave;
+  }
+  function hornOf(ctx: AudioContext, kind: Alarm) {
+    let wave = waves.get(kind);
+    if (!wave) { const made = siren(kind, ctx.sampleRate); wave = ctx.createBuffer(1, made.length, ctx.sampleRate); wave.copyToChannel(made, 0); waves.set(kind, wave); }
+    return wave;
+  }
+  function fallOf(ctx: AudioContext) {
     if (!fall) { const [l, r] = powerDown(16000); fall = ctx.createBuffer(2, l.length, 16000); fall.copyToChannel(l, 0); fall.copyToChannel(r, 1); }
+    return fall;
+  }
+  /** Close to a limit all of this is made, one after the other: at the limit itself the picture would stand still for it. */
+  function warmUp() {
+    const ctx = context;
+    if (warm || ctx?.state !== 'running') return;
+    warm = true;
+    const todo = [() => fallOf(ctx), () => hornOf(ctx, 'quota'), () => hornOf(ctx, 'week'), ...(['sub', 'job', 'run', 'boot'] as const).map(what => () => pieceOf(ctx, what))];
+    const next = () => { todo.shift()?.(); if (todo.length) setTimeout(next, 60); };
+    setTimeout(next, 60);
+  }
+  /** One thing goes out, or all of it comes back, `at` = when (audio clock). */
+  function piece(what: Piece | 'boot', at: number, loud = partLevel(outPart[what])) {
+    const ctx = context!, own = ctx.createGain(), source = ctx.createBufferSource();
+    source.buffer = pieceOf(ctx, what); own.gain.value = 0.8 * loud; source.connect(own); own.connect(alarmGain!);
+    ringing.add(source); small.push(source);
+    source.onended = () => { own.disconnect(); ringing.delete(source); small = small.filter(s => s !== source); };
+    source.start(at);
+  }
+  /** What went out at a used up limit is heard one after the other, the main agent last, unless its alarm is turned off. */
+  function power(news: News[]) {
+    if (context?.state !== 'running' || prefs.muted || !prefs.alarm || !prefs.alarmVolume) return;
+    readOff();
+    let down = false, up = false;
+    for (const n of [...news].sort((a, b) => Number(a.what === 'main') - Number(b.what === 'main'))) {
+      const at = Math.max(context.currentTime + 0.02, nextAt);
+      if (!partLevel(n.what === 'main' ? 'fall' : outPart[n.what]) || !n.lifted && turnedOff.includes(nameOf(n.limit))) continue;
+      if (n.what === 'boot') {
+        if (up) continue; // all the islands of an account at once
+        up = true; falling?.stop(); for (const s of small) s.stop();
+        piece('boot', context.currentTime + 0.02);
+      } else if (n.what === 'main') { if (!down) powerFails(at); down = true; }
+      else if (at - context.currentTime < 3) { piece(n.what, at); nextAt = at + 0.24; if (performance.now() - since < 1000) ringer?.comeUp(); }
+    }
+  }
+  /** The power goes, at the moment when the last one stops at a used up limit. */
+  function powerFails(at = 0) {
+    const ctx = context!, own = ctx.createGain();
     falling?.stop();
     const source = falling = ctx.createBufferSource();
-    source.buffer = fall; own.gain.value = 0.8 * prefs.levels[kind] / 100; source.connect(own); own.connect(gain!); // the horns come on top
+    source.buffer = fallOf(ctx); own.gain.value = 0.8 * partLevel('fall'); source.connect(own); own.connect(alarmGain!); // the horns come on top
     ringing.add(source);
     source.onended = () => { own.disconnect(); ringing.delete(source); if (falling === source) falling = undefined; };
-    source.start(); fell = performance.now();
+    source.start(at); fell = performance.now();
+    ringer?.comeUp(); if (rings && fell - since < 1000) sayAt = Math.max(sayAt, fell + 6000);
     for (const layer of [ambience, calls]) layer?.duck(FALL_S / 2);
   }
   let limits: Limit[] = [], ringer: ReturnType<typeof ring> | undefined, rings: Alarm | null = null, since = 0, clock = () => Date.now();
@@ -639,26 +700,38 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   const readOff = () => { try { const is = JSON.parse(localStorage.getItem(offKey)!); if (Array.isArray(is)) turnedOff = is; } catch { /* as it was here */ } };
   function ringOn() {
     readOff(); // another window may have turned it off
-    const may = (k: Alarm) => prefs[k] && prefs.volume > 0 && prefs.levels[k] > 0, open = limits.filter(l => !turnedOff.includes(nameOf(l)) && may(kindOf(l)));
+    const horn = (k: Alarm) => prefs.alarm && prefs.alarmVolume ? partLevel(hornPart[k]) : 0, speaks = (k: Alarm) => prefs[k] && prefs.volume > 0 && prefs.levels[k] > 0 && phrasesOf(k).length > 0;
+    const open = limits.filter(l => !turnedOff.includes(nameOf(l)) && (horn(kindOf(l)) || speaks(kindOf(l))));
     const kind = prefs.muted || context?.state !== 'running' || !open.length ? null : open.some(l => l.of === 'seven') ? 'week' : 'quota';
     if (kind !== rings) {
-      ringer?.stop(); ringer = undefined; rings = kind; since = performance.now();
-      if (kind) {
-        let wave = waves.get(kind);
-        if (!wave) { const made = siren(kind, context!.sampleRate); wave = context!.createBuffer(1, made.length, context!.sampleRate); wave.copyToChannel(made, 0); waves.set(kind, wave); }
-        ringer = ring(context!, gain!, wave, performance.now() - fell < 1000);
-      }
+      ringer?.stop(); ringer = undefined; rings = kind; since = performance.now(); saying?.stop();
+      sayAt = since + (since - fell < 1000 ? 6000 : 1000); // when the power is gone
     }
-    if (kind) ringer!.follow(clock(), prefs.levels[kind] / 100);
+    const loud = kind ? horn(kind) : 0;
+    if (!loud) { ringer?.stop(); ringer = undefined; }
+    else (ringer ??= ring(context!, alarmGain!, hornOf(context!, kind!), performance.now() - fell < 1000)).follow(clock(), loud);
+    if (kind && !saying && performance.now() >= sayAt) {
+      sayAt = performance.now() + SAY_MS;
+      void play(kind, false, undefined, drawsOf(`${kind}|${Math.round(clock() / SAY_MS)}`), true);
+    }
     alarmButton.hidden = !limits.length;
     alarmButton.classList.toggle('muted', !kind); alarmButton.classList.toggle('week', limits.some(l => l.of === 'seven'));
     alarmButton.title = kind ? labels.alarmOff : labels.alarmOn;
     alarmButton.setAttribute('aria-label', alarmButton.title);
   }
+  /** Hear one of them alone. */
+  function tryAlarm(ctx: AudioContext, part: AlarmPart) {
+    if (part === 'fall') return powerFails();
+    const what = (Object.keys(outPart) as (Piece | 'boot')[]).find(k => outPart[k] === part), level = prefs.levels[part] / 100;
+    if (what) return piece(what, 0, level);
+    const own = ctx.createGain(), playing = ctx.createBufferSource();
+    playing.buffer = hornOf(ctx, part === 'horn7' ? 'week' : 'quota'); own.gain.value = level; playing.connect(own); own.connect(alarmGain!);
+    ringing.add(playing); playing.onended = () => { own.disconnect(); ringing.delete(playing); }; playing.start();
+  }
   function pressAlarm() {
     // The press itself may have unlocked the sound: that one turns nothing off.
     const off = !!rings && performance.now() - since > 500;
-    if (off) falling?.stop();
+    if (off) { falling?.stop(); for (const s of small) s.stop(); }
     turnedOff = off ? limits.map(nameOf) : [];
     try { localStorage.setItem(offKey, JSON.stringify(turnedOff)); } catch { /* keep in memory */ }
     ringOn();
@@ -730,7 +803,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   render();
   return {
     close, pressAlarm,
-    alarmRings: () => !!rings,
+    alarmRings: () => !!rings, power,
     /** The limits that are used up now, and the clock that the lights follow. Asked for several times a second. */
     alarm(now: Limit[], at: () => number) { limits = now; clock = at; ringOn(); },
     reset(serverNow: number, sessions?: Record<string, Session>) { events.reset(serverNow, sessions); silence(); },
@@ -746,13 +819,12 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     event(ev: LabEvent, session: Session | undefined) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
+      if (ev.sl && [ev.sl.five, ev.sl.seven].some(w => w && w.pct >= 90)) warmUp();
       if (context?.state !== 'running' || prefs.muted || !prefs.volume) return;
-      if (kind && isAlarm(kind) && prefs[kind] && prefs.levels[kind]) powerFails(kind);
       if (!kind || !phrasesOf(kind).length || !prefs[kind] || !prefs.levels[kind]) return;
       const which = `${ev.sid}|${ev.aid}|${ev.ts}`;
       if (kind === 'spawn') births.push(which);
-      // The alarm rings by itself (`alarm`). These are the words, when the power is gone, beside whatever else sounds.
-      else if (isAlarm(kind)) setTimeout(() => void play(kind, false, undefined, drawsOf(which), true), 6000);
+      else if (isAlarm(kind)) return; // it rings and speaks by itself (`alarm`)
       else queue.push(kind, which);
     },
   };

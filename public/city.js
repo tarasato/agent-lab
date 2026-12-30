@@ -24,6 +24,7 @@ import * as A from './art.js';
 import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
+import { TEST_SID } from './test-island.js';
 import { drawLimit, limitLabel, limitLamps, limitOf } from './limit.js';
 import * as M from './magic.js';
 import { newPicture, screenContext } from './canvas.js';
@@ -38,6 +39,8 @@ import { createShader, hourAt, lights } from './shader.js';
 import { flash, blend, drawWeather, kinds, modes, nearness, newMix, weatherAt } from './weather.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
+import { eased, linesBetween, sizeAt } from './glide.js';
+import { BOOT } from './power-sounds.js';
 import { drawLamps, drawTall, greyOf } from './relief.js';
 import { I18N } from './i18n.js';
 /** How far from the Datacenter an island can be put (world px). */
@@ -106,7 +109,7 @@ export function createWorld(env) {
     const wrap = view.parentElement;
     let active = false;
     let world = W.buildWorld([]);
-    let worldSig = null;
+    let worldSig = null, worldSids = '';
     let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
     let links = [];
     /** From an island to each one that its agent opened. */
@@ -169,7 +172,14 @@ export function createWorld(env) {
     const foldKey = (K) => (K.wc && K.wc.key) || K.sid;
     const limitOn = (K, nowMs) => limitOf(getSession(K.sid), getState().sessions, nowMs);
     /** Nobody can work without quota, so the board sleeps, unless somebody still does (on credits that were bought). */
-    const restsNow = (K, limit) => K.sleeping || !!limit && !Object.values(getSession(K.sid)?.agents || {}).some(a => a.status === 'working' || a.status === 'waiting');
+    function restsNow(K, limit, nowMs) {
+        if (K.sleeping)
+            return true;
+        const p = reduced.matches ? undefined : env.power?.(K.sid);
+        if (p)
+            return NA.powerless(p.dark, nowMs - p.at) && (p.dark || nowMs - p.at < BOOT.main);
+        return !!limit && !Object.values(getSession(K.sid)?.agents || {}).some(a => a.status === 'working' || a.status === 'waiting');
+    }
     const skinOn = (K) => choices.skinOf(K.sid, foldKey(K)) || NA.ownSkin(K.city);
     /**
      * What was done to the board of an island is kept for its folder, so that the next session there finds it. Of two that
@@ -579,6 +589,7 @@ export function createWorld(env) {
       <label>${esc(M0.skinAll)}<select data-pick="skin">${option('', M0.skinAuto, choices.skin)}${colours(choices.skin)}</select></label>
       ${boards.map((K) => { const own = choices.ownSkin(K.sid, foldKey(K)); return `<label><span>${esc(K.wc.name)}</span><select data-skin-of="${esc(K.sid)}">${option('', M0.skinOwn, own)}${colours(own)}</select></label>`; }).join('')}
       <div class="btns"><button type="button" data-do="move">${esc(M0.move)}</button><button type="button" data-do="arrange"${choices.placed ? '' : ' disabled'}>${esc(M0.arrange)}</button></div>
+      ${env.onTest ? `<div class="row head"><b>${esc(M0.test.name)}</b><button type="button" data-do="test" aria-pressed="${!!env.testOn?.()}">${esc(env.testOn?.() ? M0.test.close : M0.show)}</button></div><div class="sub">${esc(M0.test.about)}</div>` : ''}
       <div class="row head"><b>${esc(M0.hidden)}${gone.length ? ` (${gone.length})` : ''}</b>${gone.length > 1 ? `<button type="button" data-do="all">${esc(M0.showAll)}</button>` : ''}</div>
       ${gone.map((s) => `<div class="row"><span>${esc(s.country?.name || s.label || s.id.slice(0, 8))}</span><button type="button" data-show="${esc(s.id)}">${esc(M0.show)}</button></div>`).join('') || `<div class="sub">${esc(M0.none)}</div>`}`;
         if (html !== menuSig) {
@@ -687,6 +698,11 @@ export function createWorld(env) {
                     choices.hide(s.id, false);
                 changed();
             }
+            if (b.dataset.do === 'test') {
+                openMenu(false);
+                setTool(null);
+                env.onTest?.();
+            }
             if (b.dataset.do === 'move')
                 setMoving(true);
             if (b.dataset.do === 'play') {
@@ -782,6 +798,52 @@ export function createWorld(env) {
             f += s.id + ':' + Number(s.hasActivity) + ':' + Object.keys(s.agents || {}).length + ':' + Object.keys(s.repos || {}).length + ':' + (s.lastAt || 0) + ':' + (s.ended ? 1 : 0) + ':' + (s.background || []).map((j) => j.state[0] + (j.n ?? j.pct ?? '')) + '|';
         return f;
     }
+    /** The map on its way to a new layout: from when, the coast as it was, and the lines that were there. */
+    let shifting = null;
+    /** Everybody at the place where they belong: what is worked out from the map must not see them on their way. */
+    function settle() { for (const K of countries.values())
+        if (K.way && K.wc) {
+            K.wc.x = K.way.x;
+            K.wc.y = K.way.y;
+        } }
+    function glide(nowP) {
+        if (!shifting)
+            return;
+        const e = eased(nowP - shifting.at), at = mode === 'auto' && cam && (countries.get(flySid || '') || (countries.size === 1 && [...countries.values()][0]) || null), seenAt = at && at.seen;
+        for (const K of countries.values())
+            if (K.way && K.wc) {
+                K.wc.x = Math.round(K.way.x + K.way.dx * (1 - e));
+                K.wc.y = Math.round(K.way.y + K.way.dy * (1 - e));
+                if (e >= 1)
+                    K.way = undefined;
+            }
+        // the island that is looked at stays where it is in the picture, and the others move
+        if (at && at.wc && seenAt)
+            cam = { ...cam, x: cam.x + at.wc.x - seenAt.x, y: cam.y + at.wc.y - seenAt.y };
+        for (const K of countries.values())
+            if (K.wc)
+                K.seen = { x: K.wc.x, y: K.wc.y };
+        const lines = shifting.lines, bend = (key, goal) => { const was = lines.get(key); return was && e < 1 ? { ...goal, ...N.measured(linesBetween(was, goal.pts, e)) } : goal; };
+        for (const l of links)
+            l.path = bend('l' + l.sid, l.goal);
+        for (const l of tethers)
+            l.path = bend('t' + l.from + ' ' + l.to, l.goal);
+        if (e >= 1)
+            shifting = null;
+    }
+    /** How large a board is at this moment, while it gets another size. */
+    function sizeNow(K) {
+        if (!K.resize || !K.node)
+            return null;
+        const e = eased(performance.now() - K.resize.at);
+        if (e >= 1) {
+            K.resize = undefined;
+            return null;
+        }
+        return sizeAt(K.resize.from, { base: K.node.baseHeight, all: K.node.height }, e);
+    }
+    /** The board of a node with the lower edge where it is seen now. */
+    const boardOf = (K) => { const size = sizeNow(K); return size ? { ...K.node, baseHeight: Math.round(size.base / 4) * 4 } : K.node; };
     let nextRemoval = Infinity;
     function refreshWorld(nowMs, force = false) {
         force ||= nowMs >= nextRemoval;
@@ -794,6 +856,7 @@ export function createWorld(env) {
         listAt = nowMs;
         stateSig = fp;
         const list = W.countries(st, nowMs, choices);
+        let resized = false;
         nextRemoval = Infinity;
         for (const c of list) {
             let K = countries.get(c.sid);
@@ -801,7 +864,7 @@ export function createWorld(env) {
                 K = createCountry(c.sid);
                 countries.set(c.sid, K);
             }
-            const node = env.islands && N.islandStyle(c.sid, policy, overrides.get(c.sid)) === 'node';
+            const node = env.islands && (c.sid === TEST_SID ? overrides.get(c.sid) !== 'city' : N.islandStyle(c.sid, policy, overrides.get(c.sid)) === 'node');
             if (!!node !== !!K.node) {
                 K.node = node ? N.newBoard() : undefined;
                 // A phone is short of memory: the pictures of the other style go now, not when somebody cleans up.
@@ -825,7 +888,7 @@ export function createWorld(env) {
                 }
             }
             if (K.node) {
-                const prev = K.node.signature;
+                const prev = K.node.signature, old = K.staticLayer && { cv: layerOf(K), base: K.node.baseHeight, all: K.node.height, w: K.node.width }, from = sizeNow(K) || (old && { base: old.base, all: old.all });
                 N.populate(K.node, st.sessions[c.sid], nowMs, c.runs?.visible, getState().links);
                 if (!c.sleeping)
                     for (const m of K.node.said)
@@ -839,13 +902,27 @@ export function createWorld(env) {
                     K.sleepLayer = null;
                     mini = null;
                 }
+                if (old && from && prev && !reduced.matches && (old.base !== K.node.baseHeight || old.all !== K.node.height)) {
+                    K.resize = { old, from, at: performance.now() };
+                    resized = true;
+                }
             }
         }
         const sig = list.map(c => {
             const node = countries.get(c.sid).node;
             return node ? c.sid + '#node:' + node.width + '/' + node.height : W.worldSignature([c]);
         }).join('||');
-        if (sig !== worldSig) {
+        const sids = list.map(c => c.sid).join(), before = worldSig;
+        if (sig === worldSig)
+            settle();
+        else {
+            // Where everything was until now. Whoever put an island elsewhere has moved it already.
+            const seen = reduced.matches || !worldSig || !(resized || sids !== worldSids) ? null
+                : { places: new Map(world.countries.map(c => [c.sid, { x: c.x, y: c.y }])), sea: terrainLayer && { cv: terrainLayer, w: terrain.cols * terrain.cell, h: terrain.rows * terrain.cell },
+                    lines: new Map([...links.map(l => ['l' + l.sid, l.path.pts]), ...tethers.map(l => ['t' + l.from + ' ' + l.to, l.path.pts])]) };
+            worldSids = sids;
+            settle();
+            shifting = null;
             const was = world.dc?.core, placeOf = choices.placer(list);
             const margin = env.islands && choices.wild ? WILD_SEA : 0;
             world = W.buildWorld(list, { margin, place: c => placeOf(c.sid, c.key), build: c => {
@@ -886,10 +963,22 @@ export function createWorld(env) {
                 }
                 K.node.socket = socket;
                 return N.nodeOutlet(wc, socket);
-            }).map(l => ({ ...l, path: N.linePath(countries.get(l.sid)?.node?.socket ?? null, l) }));
+            }).map(l => { const path = N.linePath(countries.get(l.sid)?.node?.socket ?? null, l); return { ...l, path, goal: path }; });
             boardListAt = -1e9;
+            for (const K of countries.values())
+                K.way = undefined;
+            if (seen) {
+                const sx = was && world.dc ? world.dc.core.x - was.x : 0, sy = was && world.dc ? world.dc.core.y - was.y : 0;
+                for (const c of world.countries) {
+                    const from = seen.places.get(c.sid), K = countries.get(c.sid);
+                    if (from)
+                        K.way = { x: c.x, y: c.y, dx: from.x + sx - c.x, dy: from.y + sy - c.y };
+                    K.seen = from && { x: from.x + sx, y: from.y + sy };
+                }
+                shifting = { at: performance.now(), sea: seen.sea && { ...seen.sea, x: sx, y: sy }, lines: new Map([...seen.lines].map(([key, pts]) => [key, pts.map(p => ({ x: p.x + sx, y: p.y + sy }))])) };
+            }
         }
-        else {
+        if (sig === before) {
             list.forEach((c) => {
                 const wc = world.bySid[c.sid];
                 const K = countries.get(c.sid);
@@ -923,7 +1012,8 @@ export function createWorld(env) {
             };
             tethers = pairs.map(({ from, to }) => {
                 const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
-                return cable(from, to) || { from, to, path: N.measured(W.tether(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world)) };
+                const line = cable(from, to) || { from, to, path: N.measured(W.tether(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world)) };
+                return { ...line, goal: line.path };
             });
         }
         panel.update(list.flatMap(c => [false, true].flatMap(recent => (c.runs?.[recent ? 'recent' : 'visible'] || []).map(run => ({ sid: c.sid, country: c.name, run, recent })))));
@@ -1628,8 +1718,12 @@ export function createWorld(env) {
             return clamp(C.camFit({ x: dcB.x - 54, y: dcB.y - north, w: dcB.w + 108, h: dcB.h + north + south }, { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
         }
         const F = flySid && countries.get(flySid);
-        if (F && F.wc && F.city)
-            return clamp(C.camFit(C.boundsOf(islandPts(F), 8), { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
+        if (F && F.wc && F.city) {
+            const box = C.boundsOf(islandPts(F), 8), share = F.sid === TEST_SID ? ((document.getElementById('test-bar')?.offsetHeight || 0) + 16) / Math.max(1, view.clientHeight) : 0;
+            if (share && share < 0.5)
+                box.h /= 1 - share; // its buttons lie over the lower edge of the map
+            return clamp(C.camFit(box, { aspect: aspect(), pad: 0, maxW: maxW(), top: topFrac }));
+        }
         const K = countries.size === 1 ? [...countries.values()][0] : null;
         if (K && K.wc && K.city)
             return countryTarget(K);
@@ -1662,13 +1756,14 @@ export function createWorld(env) {
     /** Fly the camera to a country (tapped flag / flag pole); the panel follows it. */
     function flyTo(sid) {
         if (!countries.has(sid))
-            return;
+            return false;
         mode = 'auto';
         followKey = null;
         flySid = sid;
         dcFly = false;
         setFocus(sid);
         renderCard();
+        return true;
     }
     /** Fly the camera onto the mainboard of the Datacenter island (tap the island, B, the compass, an uplink mast). */
     function flyToBoard() {
@@ -2745,10 +2840,13 @@ export function createWorld(env) {
                 continue;
             stand(K.wc.x, K.wc.y);
             if (K.node) {
-                drawTall(tall, NA.nodeTall(K.node));
+                const board = boardOf(K), size = sizeNow(K), base = K.node.baseHeight;
+                // on its way to another size: what hangs below moves with the edge, and what is not uncovered yet is not there
+                const there = (list) => size ? list.flatMap((o) => o.y >= base ? [{ ...o, y: o.y + size.base - base }] : o.y > size.base - 50 ? [] : [o]) : list;
+                drawTall(tall, there(NA.nodeTall(board)));
                 const limit = limitOn(K, nowMs);
                 if (dark)
-                    drawLamps(lamps, [...NA.nodeLamps(K.node, nowMs, effectiveStation, restsNow(K, limit), skinOn(K)), ...(limit ? limitLamps(K.node, limit, nowMs, reduced.matches) : [])]);
+                    drawLamps(lamps, [...there(NA.nodeLamps(K.node, nowMs, effectiveStation, restsNow(K, limit, nowMs), skinOn(K))), ...(limit ? limitLamps(board, limit, nowMs, reduced.matches) : [])]);
                 continue;
             }
             if (!K.staticLayer)
@@ -2780,6 +2878,7 @@ export function createWorld(env) {
         }
         return { tall: tallCv, lamps: lampCv };
     }
+    let fadeCv = null;
     let restBs = 0; // the buffer scale of the last frame
     function draw(nowMs, nowP) {
         const t = tSec;
@@ -2805,7 +2904,25 @@ export function createWorld(env) {
             shader ||= createShader();
         const lit = choices.light !== 'off' && !!shader?.works;
         CA.drawSea(bctx, cam, ch, bs, ix, iy, BW, BH, t);
-        bctx.drawImage(terrainOf(), -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
+        const coast = terrainOf(), sea = shifting?.sea, e = shifting ? eased(nowP - shifting.at) : 1;
+        if (sea && e < 1) { // from one coast to the other
+            fadeCv ||= document.createElement('canvas');
+            if (fadeCv.width !== BW || fadeCv.height !== BH) {
+                fadeCv.width = BW;
+                fadeCv.height = BH;
+            }
+            const g = fadeCv.getContext('2d');
+            g.globalCompositeOperation = 'copy';
+            g.imageSmoothingEnabled = false;
+            g.globalAlpha = 1 - e;
+            g.drawImage(sea.cv, sea.x * bs - ix, sea.y * bs - iy, sea.w * bs, sea.h * bs);
+            g.globalCompositeOperation = 'lighter';
+            g.globalAlpha = e;
+            g.drawImage(coast, -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
+            bctx.drawImage(fadeCv, 0, 0);
+        }
+        else
+            bctx.drawImage(coast, -ix, -iy, terrain.cols * terrain.cell * bs, terrain.rows * terrain.cell * bs);
         const wo = wildO();
         if (wo && wildArt) {
             bctx.setTransform(bs, 0, 0, bs, wo.x * bs - ix, wo.y * bs - iy);
@@ -2822,23 +2939,33 @@ export function createWorld(env) {
                 continue;
             const ox = K.wc.x * bs - ix, oy = K.wc.y * bs - iy;
             bctx.setTransform(1, 0, 0, 1, 0, 0);
-            const layer = K.node ? layerOf(K) : villageOf(K), w = K.city.w * bs, h = K.city.h * bs;
+            const size = sizeNow(K), layer = K.node ? layerOf(K) : villageOf(K), w = K.city.w * bs, h = K.city.h * bs;
             if (!K.node && bs < 1 && bs === restBs) { // seen from afar, and not zooming: soft instead of speckled, and scaled only once
                 if (K.smallLayer?.src !== layer || K.smallLayer.cv.width !== Math.round(w))
                     K.smallLayer = { src: layer, cv: CA.smallLayer(layer, Math.round(w), Math.round(h)) };
                 bctx.drawImage(K.smallLayer.cv, ox, oy);
             }
-            else
+            else if (!size)
                 bctx.drawImage(layer, ox, oy, w, h);
             bctx.setTransform(bs, 0, 0, bs, ox, oy);
             if (K.node) {
-                const limit = limitOn(K, nowMs), rests = restsNow(K, limit), still = reduced.matches;
+                const whole = { cv: layer, base: K.node.baseHeight, all: K.node.height, w: K.node.width }, power = reduced.matches ? undefined : env.power?.(K.sid);
+                if (size) {
+                    NA.drawSliding(bctx, K.resize.old, whole, size, skinOn(K));
+                    bctx.save();
+                    NA.withinBoard(bctx, size.base);
+                }
+                const limit = limitOn(K, nowMs), rests = restsNow(K, limit, nowMs), still = reduced.matches;
                 NA.drawNode(bctx, K.node, nowMs, effectiveStation, still, rests);
                 NA.drawTalk(bctx, K.node, nowMs, still, rests);
                 NA.drawTools(bctx, K.node, nowMs, effectiveStation, still, rests);
                 NA.drawFace(bctx, K.node, nowMs, effectiveStation, still, rests, skinOn(K), K.city.seed);
+                if (power)
+                    NA.drawPower(bctx, power.dark, nowMs - power.at);
+                if (size)
+                    bctx.restore();
                 if (limit)
-                    drawLimit(bctx, K.node, limit, nowMs, still);
+                    drawLimit(bctx, boardOf(K), limit, nowMs, still);
                 continue;
             }
             CA.setLight(CA.lightOf(nightOf(K), K.sleeping));
@@ -3052,13 +3179,27 @@ export function createWorld(env) {
                 c.save();
                 c.translate((ox - cam.x) * k, (oy - cam.y) * k);
                 c.scale(k, k);
+                const size = sizeNow(K), below = () => { c.save(); if (size) {
+                    c.beginPath();
+                    c.rect(-20, size.base - 28, K.node.width + 40, size.all - size.base + 28);
+                    c.clip();
+                    c.translate(0, size.base - K.node.baseHeight);
+                } };
+                below();
                 NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping);
                 if (K.node.bay)
                     NA.drawBay(c, K.node.bay, T, (aid) => jobBy(s, aid), nowMs, reduced.matches, (id) => isHot('job', K.sid, id));
+                c.restore();
                 const limit = limitOn(K, nowMs);
-                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, restsNow(K, limit), (sid) => countries.get(sid)?.wc?.name || getSession(sid)?.label || '');
+                if (size) {
+                    c.save();
+                    NA.withinBoard(c, size.base);
+                }
+                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, restsNow(K, limit, nowMs), (sid) => countries.get(sid)?.wc?.name || getSession(sid)?.label || '');
+                if (size)
+                    c.restore();
                 if (limit) {
-                    const r = limitLabel(c, K.node, limit, T.island.limit, nowMs, env.alarmRings?.());
+                    const r = limitLabel(c, boardOf(K), limit, T.island.limit, nowMs, env.alarmRings?.());
                     runHits.push({ kind: 'alarm', id: limit.of, sid: K.sid, ui: true, x: (ox + r.x - cam.x) * k, y: (oy + r.y - cam.y) * k, w: r.w * k, h: r.h * k });
                 }
                 c.restore();
@@ -4357,6 +4498,7 @@ export function createWorld(env) {
         tSec += dt;
         const nowMs = now(), nowP = performance.now();
         refreshWorld(nowMs);
+        glide(nowP);
         weatherStep(nowMs);
         wildStep(nowMs);
         for (const K of countries.values()) {
@@ -4390,6 +4532,8 @@ export function createWorld(env) {
         },
         /** Does the view move, by more than half a pixel in a picture? A slower glide looks the same with half the pictures. */
         stirs() {
+            if (shifting || [...countries.values()].some((K) => { const p = K.node && env.power?.(K.sid); return K.resize || p && now() - p.at < BOOT.end; }))
+                return true;
             const was = camWas, k = cam ? view.width / cam.w / 2 : 0;
             camWas = cam && { ...cam };
             return !!cam && (!was || Math.abs(cam.x - was.x) * k > 0.25 || Math.abs(cam.y - was.y) * k > 0.25 || Math.abs(cam.w - was.w) * k > 0.25);
@@ -4419,7 +4563,7 @@ export function createWorld(env) {
         },
         reset() { panel.close(); endTap(false); listAt = -1e9; countries.clear(); worldSig = null; messengers.length = 0; selected = null; followKey = null; flySid = null; cam = null; mode = 'auto'; card.hidden = true; },
         onKey,
-        flyTo,
+        flyTo, menu: renderMenu,
         flyToBoard,
         /** The view and what stands on the map, for the ambient sound (ambient.ts). `cpu` = its load, 0…1. */
         ears(cpu) {

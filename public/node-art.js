@@ -6,6 +6,7 @@ import { CPAL } from './city-art.js';
 import { newPicture } from './canvas.js';
 import { LINGER, measured, blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TALK_MS, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
+import { BOOT, DOWN } from './power-sounds.js';
 import { plain, skins } from './skins.js';
 const gold = '#ffd480', ink = '#06111f', mint = '#55ffce', white = '#eef8ff';
 const accents = ['#62edff', '#ff9b63', '#ffd02e', '#b4f88b', '#bda0ff', '#ff90d1', '#ffb96c', '#63ffcf', '#83baff', '#97f5e1'];
@@ -76,6 +77,69 @@ function ic(g, b) {
     bevel(g, x + 7, y + 7, w - 14, h - 15, '#091524', 3);
     fill(g, x + 6, y + 6, 4, 4, white);
 }
+/** Where the board begins at the left, at this height: its corners are cut off. */
+const sideOf = (y, H) => 24 + Math.max(0, 76 - Math.min(y, H - y));
+/** Only the board itself, for as long as it is on its way to another size. */
+export function withinBoard(g, H) {
+    g.beginPath();
+    for (let y = 28; y < H - 28; y += 4) {
+        const x = sideOf(y, H);
+        g.rect(x, y, 1000 - 2 * x, Math.min(4, H - 28 - y) + 0.5);
+    }
+    g.clip();
+}
+/** A board on its way from one size to another: the larger picture of the two, as far as its lower edge is now. */
+export function drawSliding(g, was, is, now, skin) {
+    const H = now.base, { edge } = skins[skin], top = was.base > is.base ? was : is, rack = was.all - was.base > is.all - is.base ? was : is;
+    for (let y = H - 104; y < H - 28; y += 4) {
+        const x = sideOf(y, H);
+        fill(g, x - 4, y + 3, 1008 - 2 * x, 15, '#081b25');
+    }
+    g.save();
+    withinBoard(g, H);
+    g.drawImage(top.cv, 0, 0, top.w, top.all);
+    g.restore();
+    for (let y = H - 104; y < H - 28; y += 4) {
+        const x = sideOf(y, H);
+        fill(g, x, y, 5, 4, edge);
+        fill(g, 995 - x, y, 5, 4, edge);
+    }
+    const x = sideOf(H - 28, H);
+    fill(g, x, H - 32, 1000 - 2 * x, 4, edge);
+    if (rack.all - rack.base < 1)
+        return;
+    g.save();
+    g.beginPath();
+    g.rect(-20, H - 28, rack.w + 40, now.all - H + 28);
+    g.clip();
+    g.drawImage(rack.cv, 0, H - rack.base, rack.w, rack.all);
+    g.restore();
+}
+/** The power goes or comes back: the tool blocks one after the other. The face follows by itself (powerless()). */
+export function drawPower(g, dark, age) {
+    if (age < 0 || age > (dark ? DOWN.main : BOOT.end))
+        return;
+    g.save();
+    blocks.forEach((block, i) => {
+        const at = age - (dark ? DOWN : BOOT).block(i), { x, y, w, h } = block, color = accents[i];
+        // it struggles before it goes, and flashes twice before it stays
+        const a = dark ? (at > 0 ? Math.max(0, 1 - at / 140) : at > -260 && Math.floor(at / 45) % 2 ? 0.15 : 0.55)
+            : at < 0 || at > 60 && at < 120 ? 0 : Math.min(1, (BOOT.end - age) / 900);
+        if (!a)
+            return;
+        g.globalAlpha = a;
+        if (!dark && at < 420)
+            pulse(g, trunk(block), color, at / 420, false);
+        fill(g, x, y, w, h, color + '38');
+        g.strokeStyle = color;
+        g.lineWidth = 4;
+        g.strokeRect(x + 2, y + 2, w - 4, h - 4);
+        light(g, { x: x + w - 11, y: y + 12 }, color);
+    });
+    g.restore();
+}
+/** Is the main chip without power at this moment? It flickers before it goes out. */
+export const powerless = (dark, age) => dark ? age > DOWN.main || age > DOWN.main - 900 && Math.floor(age / 90) % 3 === 0 : age < BOOT.main;
 /** The skin that a node has as long as nobody picks one. */
 export const ownSkin = (city) => plain[city.seed % plain.length];
 export function buildNodeStatic(city, board, skin = ownSkin(city)) {
@@ -83,13 +147,20 @@ export function buildNodeStatic(city, board, skin = ownSkin(city)) {
     const { cv, g } = newPicture(w, h);
     g.scale(s, s);
     let seed = city.seed;
+    // The pattern is made in bands from the top, so that a board that grows keeps the part that it had.
+    const BAND = 76, bands = (each) => { for (let k = 0; k * BAND < H; k++) {
+        seed = Math.imul(city.seed + 1, 7919 * k + 1);
+        for (let j = 0; j < 9; j++)
+            rnd();
+        each(k * BAND);
+    } };
     const rnd = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
     const { base, mask, edge, print } = skins[skin];
     const H = board.baseHeight;
     // Stepped chamfers, edge plating and the dark laminated edge underneath.
     g.beginPath();
     for (let y = 28; y < H - 28; y += 4) {
-        const x = 24 + Math.max(0, 76 - Math.min(y, H - y)) + (rnd() < 0.3 ? 4 : 0);
+        const x = sideOf(y, H) + (rnd() < 0.3 ? 4 : 0);
         fill(g, x - 4, y + 3, 1008 - 2 * x, 15, '#081b25');
         g.rect(x, y, 1000 - 2 * x, 4);
         fill(g, x, y, 1000 - 2 * x, 4, edge);
@@ -103,29 +174,37 @@ export function buildNodeStatic(city, board, skin = ownSkin(city)) {
             for (let x = 0; x < 1000; x += 8)
                 fill(g, x, y, 8, 8, (x + y) / 8 % 4 < 2 ? '#ffffff0b' : '#00000038');
     if (print === 'camo')
-        for (let i = 0; i < H / 5; i++) {
-            const x = rnd() * 1000, y = rnd() * H, color = ['#57683d', '#232d1d', '#77734c'][i % 3];
-            for (let j = 0; j < 5; j++)
-                bevel(g, x + rnd() * 70, y + rnd() * 36, 40 + rnd() * 60, 18 + rnd() * 26, color, 8);
+        bands(top => {
+            for (let i = 0; i < BAND / 5; i++) {
+                const x = rnd() * 1000, y = top + rnd() * BAND, color = ['#57683d', '#232d1d', '#77734c'][i % 3];
+                for (let j = 0; j < 5; j++)
+                    bevel(g, x + rnd() * 70, y + rnd() * 36, 40 + rnd() * 60, 18 + rnd() * 26, color, 8);
+            }
+        });
+    bands(top => { for (let i = 0; i < BAND * 4; i++)
+        fill(g, rnd() * 1000, top + rnd() * BAND, 6, 6, rnd() < 0.6 ? '#ffffff08' : '#00041116'); });
+    bands(top => {
+        for (let j = 0; j < BAND / 4; j++) {
+            const x = Math.floor(rnd() * 1000), y = Math.floor(top + rnd() * BAND), dir = rnd() < 0.5 ? -1 : 1;
+            for (let i = 0; i < 3; i++) {
+                const a = y + 7 * i;
+                line(g, [{ x, y: a }, { x: x + dir * 52, y: a }, { x: x + dir * 80, y: a + 28 }, { x: x + dir * 142, y: a + 28 }], mask, 2);
+            }
+            via(g, x, y, j % 6 ? edge : gold);
         }
-    for (let i = 0; i < H * 4; i++)
-        fill(g, rnd() * 1000, rnd() * H, 6, 6, rnd() < 0.6 ? '#ffffff08' : '#00041116');
-    for (let j = 0; j < H / 4; j++) {
-        const x = Math.floor(rnd() * 1000), y = Math.floor(rnd() * H), dir = rnd() < 0.5 ? -1 : 1;
-        for (let i = 0; i < 3; i++) {
-            const a = y + 7 * i;
-            line(g, [{ x, y: a }, { x: x + dir * 52, y: a }, { x: x + dir * 80, y: a + 28 }, { x: x + dir * 142, y: a + 28 }], mask, 2);
+    });
+    bands(top => {
+        for (let j = 0; j < BAND / 11; j++) {
+            const x = rnd() * 950 + 24, y = top + rnd() * BAND;
+            if (y < 40 || y > H - 50)
+                continue;
+            for (let k = 0; k < 3; k++) {
+                fill(g, x, y + k * 12, 18, 8, '#bec6ae');
+                fill(g, x + 4, y + k * 12, 10, 8, j % 4 ? '#101b29' : '#bd7234');
+                fill(g, x + 4, y + k * 12, 10, 2, j % 4 ? '#455269' : gold);
+            }
         }
-        via(g, x, y, j % 6 ? edge : gold);
-    }
-    for (let j = 0; j < H / 11; j++) {
-        const x = rnd() * 950 + 24, y = rnd() * (H - 90) + 40;
-        for (let k = 0; k < 3; k++) {
-            fill(g, x, y + k * 12, 18, 8, '#bec6ae');
-            fill(g, x + 4, y + k * 12, 10, 8, j % 4 ? '#101b29' : '#bd7234');
-            fill(g, x + 4, y + k * 12, 10, 2, j % 4 ? '#455269' : gold);
-        }
-    }
+    });
     g.restore();
     const port = board.socket, side = port.h > port.w;
     const plug = centre(port);

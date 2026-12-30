@@ -297,6 +297,10 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 .god-bar { flex-wrap: wrap; justify-content: center; gap: 6px; padding: 8px 10px; width: min(560px, calc(100% - 16px)); }
 .god-bar > span { flex-basis: 100%; text-align: center; font-size: 12px; color: #aab3d6; }
 .god-bar button[aria-pressed=true] { background: #7dffb233; color: #fff; }
+#test-bar:not([hidden]) ~ .god-bar { bottom: 120px; }
+#test-bar { width: min(760px, calc(100% - 16px)); }
+#test-bar > b { margin: 0 8px; }
+#test-bar button { padding: 2px 10px; }
 .agent.job .when { font-size: 12px; color: #aab3d6; white-space: nowrap; }
 #map-menu label > span { min-width: 0; overflow-wrap: anywhere; }
 #map-menu label select { flex: none; }
@@ -321,6 +325,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 @media (max-width: 600px) {
   .god-bar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; overscroll-behavior: contain; } /* one row: the islanders have to be seen */
   .god-bar > b, .god-bar > span { display: none; }
+  .city-bar:has(#alarm-button:not([hidden])) #wild-button { display: none; } /* the map menu has it too */
   .god-bar [data-tool=""] { order: -1; }
   .city-bar [data-act=in], .city-bar [data-act=out] { display: none; } /* two fingers do that, and the bar has to fit beside the compass */
   #map-menu { position: fixed; top: 64px; right: 14px; max-height: calc(100dvh - 76px); }

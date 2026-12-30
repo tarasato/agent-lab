@@ -280,12 +280,12 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    preset: '', quota: true, week: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
+    preset: '', quota: true, week: true, session: true, spawn: true, alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
   assert.ok(Object.values(defaults.on).every((on) => on === true) && Object.values(defaults.levels).every((level) => level === 100));
   stored.getItem = () => JSON.stringify({ on: { morse: false, sea: 'no' }, levels: { morse: 150, main: 900, bells: -1, town: '80', what: 3 } });
   assert.deepEqual(readSettings(), { ...defaults, on: { ...defaults.on, morse: false }, levels: { ...defaults.levels, morse: 150, main: 200, bells: 0 } });
   stored.getItem = () => JSON.stringify({ preset: 'Studio', quota: false, session: 'no' });
-  assert.deepEqual(readSettings(), { ...defaults, preset: 'Studio', quota: false });
+  assert.deepEqual(readSettings(), { ...defaults, preset: 'Studio', quota: false, on: { ...defaults.on, horn5: false } });
   stored.getItem = () => JSON.stringify({ preset: 7 });
   assert.deepEqual(readSettings(), defaults);
   stored.getItem = () => JSON.stringify({ ambient: true, ambientVolume: -3, calls: false, callsVolume: 80 });
@@ -377,4 +377,12 @@ test('the power goes: a long fall that gets deeper and ends in silence', async (
   assert.notDeepEqual(left, right);
   assert.ok(ups(part(0, 0.3)) > 1.5 * ups(part(4, 4.3)), 'the rush of air, then the note');
   assert.ok(loud(part(3, 4)) > 0.1 && loud(part(9, 10)) > 0.03 && loud(part(13.8, 14)) < 0.01, 'it lasts');
+});
+
+test('the alarm of a limit has settings of its own, and takes over those from the time when it was a part of the alert', () => {
+  const read = saved => { const was = globalThis.localStorage; globalThis.localStorage = { getItem: () => JSON.stringify(saved) }; try { return readSettings(); } finally { globalThis.localStorage = was; } };
+  const old = read({ quota: false, week: true, volume: 40 });
+  assert.deepEqual([old.alarm, old.alarmVolume, old.on.horn5, old.on.horn7, old.on.boot], [true, 40, false, true, true]);
+  const now = read({ quota: false, volume: 40, alarm: true, alarmVolume: 90, on: { fall: false }, levels: { horn7: 150 } });
+  assert.deepEqual([now.alarmVolume, now.on.horn5, now.on.fall, now.levels.horn7], [90, true, false, 150]);
 });

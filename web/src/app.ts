@@ -8,7 +8,9 @@ import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepOpen, keepStale } from '/lib/live.mjs';
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { mountSounds } from './sounds.js';
+import { powerWatch } from './power.js';
 import { limitOf } from './limit.js';
+import { TEST_SID, mountTestIsland } from './test-island.js';
 import { I18N } from './i18n.js';
 import type { Strings } from './i18n.js';
 import type { Agent, AssetVersions, BackgroundJob, Hello, LabEvent, LabState, LinkEnd, Snapshot, SysSample } from '/lib/types.mjs';
@@ -54,6 +56,8 @@ const view = document.getElementById('lab') as HTMLCanvasElement;
 const vctx = screenContext(view);
 const jobDetails = createJobDetails({ T, fetch: (url, o) => fetch(url, o) });
 setInterval(() => jobDetails.poll(), JOB_POLL_MS);
+/** What goes out at a used up limit, and comes back. */
+const power = powerWatch();
 const world = createWorld({
   islands: true, view, T, now, looks: (k: string) => looks(k),
   getState: () => state,
@@ -69,6 +73,8 @@ const world = createWorld({
   onFocus: () => renderPanel(true),
   onSent: (sid: string, flashes: [number, number][], failed: boolean) => sounds.beep(sid, flashes, failed),
   onTalk: (sid, strokes, delay) => sounds.morse(sid, strokes, delay),
+  onTest: () => testIsland.toggle(), testOn: () => testIsland.open,
+  power: (sid) => power.of(sid),
   onAlarm: () => sounds.pressAlarm(), alarmRings: () => sounds.alarmRings(),
   onAct: (act: string) => landmarkAct(act),
   openThoughts: (sid: string, aid: string, calls?: boolean) => openThoughts(sid, aid, calls),
@@ -79,11 +85,17 @@ const world = createWorld({
   controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
 const sounds = mountSounds(document.querySelector<HTMLElement>('.city-bar')!, T.sound);
-// An island that wears the barrier tape sounds the alarm, also while nobody looks at it.
-setInterval(() => {
-  const at = now(), { sessions } = world.state;
-  sounds.alarm(onMap(world.state, at, world.choices).map(s => limitOf(s, sessions, at)).filter(l => !!l), now);
-}, 250);
+// An island that wears the barrier tape sounds the alarm, and what goes out there is heard, also while nobody looks at it.
+function watchLimits() {
+  const at = now(), { sessions } = world.state, here = onMap(world.state, at, world.choices), of = new Map(here.map(s => [s.id, limitOf(s, sessions, at)]));
+  sounds.power(power.step(here, s => of.get(s.id)!, at));
+  sounds.alarm([...of.values()].filter(l => !!l), now);
+}
+setInterval(watchLimits, 250);
+const testIsland = mountTestIsland(document.querySelector('.god-bar')!, T.map.test, evs => {
+  for (const ev of evs) { sounds.event(ev, state.sessions[ev.sid]); applyEvent(state, ev); }
+  watchLimits(); schedulePanel();
+}, now, sid => world.flyTo(sid), () => world.menu());
 /** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act: string) {
   if (act === 'btop') datacenterAct();
@@ -216,10 +228,12 @@ let boot: string | null = null;
 let pending: Snapshot | null = null;          // fresh server state collected while the stale lab is still shown
 let staleSince = 0;
 let assets: AssetVersions | null = null;           // dev mode: { css, js } versions of the browser files
-const sessionCount = (st: Snapshot | null | undefined) => Object.values(st?.sessions || {}).filter(s => s.hasActivity).length;
+const sessionCount = (st: Snapshot | null | undefined) => Object.values(st?.sessions || {}).filter(s => s.hasActivity && s.id !== TEST_SID).length;
 function adopt(next: Snapshot) {
   // the world keeps its walking crowds: actors whose agent is gone leave on the next frame
+  const test = state.sessions[TEST_SID]; // the server knows nothing about it
   state = next; state.lastFeed = null;
+  if (test) state.sessions[TEST_SID] = test;
   if (!Array.isArray(state.links)) state.links = [];
   pending = null;
   renderPanel(true);
@@ -237,7 +251,7 @@ const stream = keepOpen(() => {
     const stale = keepStale({ prevBoot: boot, nextBoot: d.boot, prevSessions: sessionCount(state), nextSessions: sessionCount(d.state), stale: !!pending });
     boot = d.boot || null;
     modes = d.modes || [];
-    sounds.reset(d.serverNow, d.state.sessions);
+    sounds.reset(d.serverNow, d.state.sessions); power.reset();
     clockOffset = d.serverNow - Date.now();
     connected = true;
     world.share();
@@ -254,9 +268,10 @@ const stream = keepOpen(() => {
       applyEvent(target, ev);
     }
     thoughts.onEvents(evs); // the shown agent did something: refetch its new entries (debounced)
-    const ids = Object.values(target.sessions).sort(sessionPriority).slice(12).map((s) => s.id);
+    const ids = Object.values(target.sessions).filter(s => s.id !== TEST_SID).sort(sessionPriority).slice(12).map((s) => s.id);
     for (const id of ids) delete target.sessions[id];
     if (pending && sessionCount(pending)) { adopt(pending); return; }
+    watchLimits();
     if (unseen()) listen(true); else earsAt = -1e9;
     schedulePanel(); // hooks arrive one POST at a time: coalesce the crew / log rebuild
   });
