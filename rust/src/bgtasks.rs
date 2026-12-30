@@ -142,7 +142,7 @@ const OUTPUT_BYTES: u64 = 32 * 1024;
 const OUTPUT_LINES: usize = 60;
 
 /// Text of several lines, masked; its colours and other control characters are dropped.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     static CONTROLS: LazyLock<Regex> = LazyLock::new(|| js_regex(r"[\x00-\x08\x0b-\x1f\x7f]+", ""));
     // a path that is one beyond doubt: to the masking a long one looks like a key, so each `/` in it gets a mark
     static PATHS: LazyLock<Regex> = LazyLock::new(|| {

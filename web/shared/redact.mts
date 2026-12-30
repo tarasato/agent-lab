@@ -42,7 +42,11 @@ export function redact(input: unknown): string {
 
 // Long free text (the thought log: assistant text, prompts, full Bash commands) gets these on top.
 const SECRET_VAL = `("[^"]*"|'[^']*'|[^\\s&,;"'\`]+)`;
+const SECRET_KEY = '[\\w.-]*(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|_key|_salt|_dsn)[\\w.-]*';
 const TEXT_PATTERNS: [RegExp, string][] = [
+  // JSON, as such and inside a string: "password": "…"
+  [new RegExp(`("${SECRET_KEY}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, 'gi'), `$1"${MASK}"`],
+  [new RegExp(`(\\\\+"${SECRET_KEY}\\\\+"\\s*:\\s*\\\\+")[^"]*`, 'gi'), `$1${MASK}`],
   // env-style names ending in KEY / SALT / SIG / PASS / PIN … (HKDF_SALT=, DELETE_SIG_KEY=, ORG_KEY: …)
   [new RegExp(`\\b((?:[A-Z][A-Z0-9_]*)?(?:KEY|KEYS|SALT|SIG|SIGNATURE|PASS|PASSWORD|PASSPHRASE|PIN|SECRET|TOKEN|DSN))\\b(\\s*[=:]\\s*)${SECRET_VAL}`, 'g'), `$1$2${MASK}`],
   [new RegExp(`\\b([a-z0-9]+(?:_[a-z0-9]+)*_(?:key|keys|salt|sig|signature|pass|pin|secret|token|dsn))\\b(\\s*[=:]\\s*)${SECRET_VAL}`, 'gi'), `$1$2${MASK}`],

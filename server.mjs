@@ -17,7 +17,7 @@ import { startDemo } from './lib/demo.mjs';
 import { createSampler, claudeAncestor } from './lib/sysmon.mjs';
 import { RateCache } from './lib/tokrate.mjs';
 import { JobReader, jobDetail } from './lib/bgtasks.mjs';
-import { agentTranscript, readThoughts } from './lib/thoughts.mjs';
+import { agentTranscript, readCall, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
 import { MAP, MAP_MAX, SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
@@ -276,7 +276,7 @@ export function createLabServer(opts) {
   // header (also in --lan mode, where hostAllowed() lets every host in; --lan-all: see seesAll), no CORS, no-store,
   // 5 requests per second per socket. Text is read on demand and never stored or broadcast.
   const JOB_RE = /^\/api\/job\/([^/]+)\/([^/]+)$/;
-  const THOUGHTS_RE = /^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/;
+  const THOUGHTS_RE = /^\/api\/agent\/([^/]+)\/([^/]+)\/(thoughts|call)$/;
   const SAFE_ID = /^[\w-]{1,64}$/;
   const thoughtHits = new WeakMap(); // socket → recent request times
   const hostName = (req) => String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
@@ -395,6 +395,12 @@ export function createLabServer(opts) {
     const file = main && agentTranscript(path.dirname(main), sid, aid, { root: opts.projectsRoot, main });
     if (!file) return send(404, { error: 'not found' });
     const q = (k) => { const v = url.searchParams.get(k); return v === null || v === '' ? undefined : v; };
+    if (m[3] === 'call') { // one tool call of that log in full
+      const line = q('line'), id = q('id');
+      if (!/^\d{1,15}$/.test(line ?? '') || !SAFE_ID.test(id ?? '')) return send(400, { error: 'bad call' });
+      const call = readCall(file, Number(line), id);
+      return send(call ? 200 : 404, call || { error: 'not found' });
+    }
     const before = q('before'), after = q('after'), limit = q('limit');
     for (const v of [before, after, limit]) if (v !== undefined && !/^\d{1,15}$/.test(v)) return send(400, { error: 'bad cursor' });
     const peerName = (to) => {

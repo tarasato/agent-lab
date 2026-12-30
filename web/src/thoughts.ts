@@ -342,6 +342,7 @@ export function createThoughtView({ doc = globalThis.document, list, note, T, sc
     const label = doc.createElement('b'); label.textContent = entryLabel(e, T);
     head.append(icon(e), time, label);
     li.append(head);
+    if (e.kind === 'tool' && e.id && e.line !== undefined) { li.className += ' callable'; li.dataset.call = e.id; li.dataset.line = String(e.line); li.title = T.thoughts.call.more; }
     const text = entryText(e, T);
     if (text) {
       const body = doc.createElement('div'); body.className = 'th-text';

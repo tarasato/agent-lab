@@ -75,7 +75,9 @@ export const I18N = {
         },
         mail: { read: 'New message', ding: 'Ding!' },
         thoughts: {
-            button: 'Thoughts', calls: 'Commands', openCalls: 'Show what this agent called, and with which command', all: 'All', noCalls: 'This agent has not called a tool yet.', open: 'Open the thought log of this agent', title: 'Thoughts', tab: 'Thoughts', close: 'Close the thought log',
+            button: 'Thoughts', calls: 'Commands', openCalls: 'Show what this agent called, and with which command', all: 'All', noCalls: 'This agent has not called a tool yet.',
+            call: { more: 'Show the whole call and its answer', output: 'Answer', silent: 'no output', running: 'Still running…', missing: 'This call is no longer in the transcript.',
+                fields: { command: 'Command', description: 'Description', file_path: 'File', path: 'In', pattern: 'Pattern', old_string: 'Removed', new_string: 'Added', content: 'Content', url: 'URL', query: 'Query', prompt: 'Prompt', offset: 'From line', limit: 'Lines', timeout: 'Time limit (ms)', message: 'Message' } }, open: 'Open the thought log of this agent', title: 'Thoughts', tab: 'Thoughts', close: 'Close the thought log',
             pick: 'Tap an agent in the world to read its thought log.', loading: 'Loading…', empty: 'Nothing in this log yet.', end: 'Start of the log',
             local: 'The thought log is local-only: open Agent Lab on the machine that runs it (localhost), or start it with --lan --lan-all.', missing: 'No thought log for this agent (yet).',
             error: 'Could not load the thought log — retrying.', encrypted: '(thinking encrypted)', more: 'Show more', less: 'Show less',

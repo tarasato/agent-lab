@@ -1,5 +1,6 @@
 import { createPace } from './pace.js';
 import { callText } from './last-call.js';
+import { callUrl, openCall } from './call-detail.js';
 import { createJobDetails, POLL_MS as JOB_POLL_MS } from './job-detail.js';
 import { createState, applyEvent, sessionPriority, displayNames } from '/lib/state.mjs';
 import { buildCityLegend } from '/lib/legend.mjs';
@@ -970,7 +971,13 @@ function fillThoughts() {
 for (const el of [document.querySelector('aside')!, $('sheet-body')]) el.addEventListener('scroll', () => { if (thoughtsShown() && nearBottom(el)) thoughts.more(); }, { passive: true });
 $('thoughts-close').addEventListener('click', closeThoughts);
 $('thoughts-all').addEventListener('click', () => showCalls(false)); $('thoughts-calls').addEventListener('click', () => showCalls(true));
-$('thoughts').addEventListener('click', (e) => { const li = (e.target as Element).closest('li.thought'); if (li && !String(window.getSelection && window.getSelection()).length) li.classList.toggle('open'); });
+$('thoughts').addEventListener('click', (e) => {
+  const at = e.target as Element, li = at.closest<HTMLElement>('li.thought');
+  if (!li || at.closest('.call-detail') || String(window.getSelection && window.getSelection()).length) return;
+  const open = li.classList.toggle('open'), { sid, aid } = thoughts.state;
+  li.querySelector('.call-detail')?.remove();
+  if (open && li.dataset.call && sid && aid) openCall(li, callUrl(sid, aid, Number(li.dataset.line), li.dataset.call), { T, fetch: (url, o) => fetch(url, o) });
+});
 
 function shortTool(k: string) { return k.startsWith('mcp__') ? 'MCP' : k; }
 function esc(s: unknown) { return String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[ch]); }

@@ -19,7 +19,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -545,7 +545,15 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take(&mut self, line: &[u8], start: usize) {
-        let es = parse_line(line).map(|j| record_entries(&j, &self.eopts)).unwrap_or_default();
+        let mut es = parse_line(line).map(|j| record_entries(&j, &self.eopts)).unwrap_or_default();
+        for e in es.iter_mut().filter_map(Value::as_object_mut) {
+            // where read_call finds it
+            let id = e.get("_id").and_then(Value::as_str).filter(|id| safe_id(id)).map(str::to_string);
+            if let Some(id) = id {
+                e.insert("line".into(), start.into());
+                e.insert("id".into(), id.into());
+            }
+        }
         if !es.is_empty() {
             self.count += es.len() as u64;
             self.groups.push(Group { start, entries: es });
@@ -739,4 +747,114 @@ fn finish(mut entries: Vec<Value>, next: Option<usize>, end: usize) -> Value {
     out.insert("end".into(), Value::from(end as u64));
     out.insert("redactedThinking".into(), Value::from(redacted_thinking));
     Value::Object(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// readCall: one call in full (on demand)
+
+pub const CALL_SCAN: u64 = 16 * 1024 * 1024;
+pub const FIELDS_MAX: usize = 24;
+pub const PART_MAX: usize = 16_000;
+
+/// `partText(text)`: text of several lines, masked. Of a long one the start and the end are shown.
+fn part_text(text: &str) -> String {
+    let whole = utf16_len(text) <= RAW_MAX;
+    let raw = if whole {
+        text
+    } else {
+        let head = utf16_prefix(text, RAW_MAX);
+        &head[..head.rfind(['\n', ' ']).unwrap_or(0)] // half a word may be the head of a secret
+    };
+    let s = crate::bgtasks::clean(raw);
+    let s = s.trim_end_matches(is_js_space);
+    let n = utf16_len(s);
+    if n <= PART_MAX {
+        return if whole { s.to_string() } else { format!("{s}\n…") };
+    }
+    if !whole {
+        return format!("{}\n…", utf16_prefix(s, PART_MAX));
+    }
+    let half = PART_MAX / 2;
+    format!("{}\n…\n{}", utf16_prefix(s, half), &s[utf16_prefix(s, n - half).len()..])
+}
+
+/// `plain(v, name, pad)`: a value as `name: value` lines. A value with the name of a secret is never shown.
+fn plain(v: &Value, name: &str, pad: &str) -> String {
+    let probe = format!("{name}: x");
+    if !name.is_empty() && crate::bgtasks::clean(&probe) != probe {
+        return "***".into();
+    }
+    let filled = |x: &Value| match x {
+        Value::Object(o) => !o.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        _ => false,
+    };
+    let row = |head: String, k: &str, x: &Value| {
+        let (sep, inner) = if filled(x) { ('\n', format!("{pad}  ")) } else { (' ', pad.to_string()) };
+        format!("{pad}{head}{sep}{}", plain(x, k, &inner))
+    };
+    match v {
+        Value::Object(_) | Value::Array(_) if pad.len() > 12 => "…".into(),
+        Value::Object(o) if o.is_empty() => "{}".into(),
+        Value::Array(a) if a.is_empty() => "[]".into(),
+        Value::Object(o) => o.iter().map(|(k, x)| row(format!("{k}:"), k, x)).collect::<Vec<_>>().join("\n"),
+        Value::Array(a) => a.iter().map(|x| row("-".into(), "", x)).collect::<Vec<_>>().join("\n"),
+        _ => js_string(v),
+    }
+}
+
+/// `readCall(file, line, id)`: one tool call of a transcript, `{tool, at, endedAt, ok, fields: [{name, text}],
+/// output}`, masked. `line` is the offset of its record, `id` its id. `ok` is null while it runs. None: no such call.
+pub fn read_call(file: &Path, line: u64, id: &str) -> Option<Value> {
+    let mut f = File::open(file).ok()?;
+    f.seek(SeekFrom::Start(line)).ok()?;
+    let mut lines = BufReader::with_capacity(CHUNK, f.take(CALL_SCAN));
+    let mut call: Option<Map<String, Value>> = None;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if lines.read_until(NL, &mut buf).is_err() || buf.pop() != Some(NL) {
+            return call.map(Value::Object); // half a line is not there yet
+        }
+        if call.is_some() && !buf.windows(id.len()).any(|w| w == id.as_bytes()) {
+            continue;
+        }
+        let j = parse_line(&buf).unwrap_or(Value::Null);
+        let found = blocks(get(&j, "message").and_then(|m| get(m, "content")));
+        let named = |kind: &str, key: &str| {
+            found.iter().find(|b| btype(b) == kind && get(b, key).and_then(Value::as_str) == Some(id))
+        };
+        let Some(c) = call.as_mut() else {
+            let b = named("tool_use", "id")?;
+            let fields: Vec<Value> = get(b, "input")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .take(FIELDS_MAX)
+                .map(|(k, v)| serde_json::json!({ "name": clean(k, 64), "text": part_text(&plain(v, k, "")) }))
+                .collect();
+            let name = get(b, "name").filter(|v| truthy(Some(v))).map_or(String::new(), js_string);
+            let mut c = Map::new();
+            c.insert("tool".into(), clean(&name, 64).into());
+            c.insert("at".into(), ts_of(&j));
+            c.insert("endedAt".into(), Value::Null);
+            c.insert("ok".into(), Value::Null);
+            c.insert("fields".into(), fields.into());
+            c.insert("output".into(), "".into());
+            call = Some(c);
+            continue;
+        };
+        let Some(r) = named("tool_result", "tool_use_id") else { continue };
+        let text: Vec<String> = blocks(get(r, "content"))
+            .iter()
+            .map(|b| match get(b, "text").and_then(Value::as_str).filter(|_| btype(b) == "text") {
+                Some(t) => t.to_string(),
+                None => format!("[{}]", prop_string(get(b, "type"))),
+            })
+            .collect();
+        c.insert("endedAt".into(), ts_of(&j));
+        c.insert("ok".into(), (get(r, "is_error") != Some(&Value::Bool(true))).into());
+        c.insert("output".into(), part_text(&REMINDER.replace_all(&text.join("\n"), "")).into());
+        return call.map(Value::Object);
+    }
 }

@@ -238,9 +238,18 @@ main.stale canvas { filter: saturate(.55) brightness(.8); transition: filter .3s
 #thoughts .th-text { margin: 3px 0 0 22px; font-size: 12.5px; line-height: 1.4; color: #d3d9f2; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
 #thoughts li.open .th-text { display: block; -webkit-line-clamp: unset; line-clamp: unset; }
 #thoughts li.k-tool .th-text { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 11.5px; color: #ffe2a8; }
+/* a call opens: all that the tool was given and its answer take the place of the short text */
+#thoughts li.callable .th-head::after { content: '▸'; margin-left: auto; color: var(--dim); }
+#thoughts li.callable.open .th-head::after { content: '▾'; }
+#thoughts li.callable.open > .th-text { display: none; }
+.call-detail { margin-left: 22px; cursor: auto; }
+.call-detail pre { max-height: 320px; }
+.call-detail pre.removed { color: #ffb3bd; }
+.call-detail pre.added { color: #b8ffc6; }
+.call-detail pre.bad { color: var(--red); }
 /* only the calls: each tool with its command in full, and the results that failed */
 #thoughts.calls li.thought:not(.k-tool, .k-result.bad) { display: none; }
-#thoughts.calls li.k-tool .th-text { display: block; }
+#thoughts.calls li.k-tool:not(.callable.open) .th-text { display: block; }
 .th-modes { display: flex; gap: 6px; margin: 0 0 8px; }
 .th-modes button[aria-pressed="true"] { color: var(--cyan); border-color: var(--cyan); }
 #thoughts li.k-thinking .th-text { color: #cbbfff; font-style: italic; }

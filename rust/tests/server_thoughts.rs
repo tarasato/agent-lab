@@ -218,7 +218,9 @@ fn the_output_of_jobs_and_changes_of_sounds_need_a_browser_on_this_machine() {
 
 #[test]
 fn route_and_id_patterns() {
-    assert_eq!(thoughts_path("/api/agent/s/a/thoughts"), Some(("s", "a")));
+    assert_eq!(thoughts_path("/api/agent/s/a/thoughts"), Some(("s", "a", false)));
+    assert_eq!(thoughts_path("/api/agent/s/a/call"), Some(("s", "a", true)));
+    assert_eq!(thoughts_path("/api/agent/s/a/calls"), None);
     assert_eq!(thoughts_path("/api/agent/s/a/b/thoughts"), None);
     assert_eq!(thoughts_path("/api/agent//a/thoughts"), None);
     assert_eq!(thoughts_path("/api/agent/s/a/thoughts/"), None);

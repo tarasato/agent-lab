@@ -123,11 +123,12 @@ impl Conn {
     }
 }
 
-/// `/^\/api\/agent\/([^/]+)\/([^/]+)\/thoughts$/` on the pathname → (sid, aid), still percent-encoded.
-pub fn thoughts_path(pathname: &str) -> Option<(&str, &str)> {
-    let rest = pathname.strip_prefix("/api/agent/")?.strip_suffix("/thoughts")?;
+/// `/^\/api\/agent\/([^/]+)\/([^/]+)\/(thoughts|call)$/` on the pathname → (sid, aid, is it a call), still percent-encoded.
+pub fn thoughts_path(pathname: &str) -> Option<(&str, &str, bool)> {
+    let (rest, what) = pathname.strip_prefix("/api/agent/")?.rsplit_once('/')?;
     let (sid, aid) = rest.split_once('/')?;
-    (!sid.is_empty() && !aid.is_empty() && !aid.contains('/')).then_some((sid, aid))
+    let known = matches!(what, "thoughts" | "call");
+    (known && !sid.is_empty() && !aid.is_empty() && !aid.contains('/')).then_some((sid, aid, what == "call"))
 }
 
 /// `/^\/api\/job\/([^/]+)\/([^/]+)$/` on the pathname → (sid, id).
@@ -399,8 +400,8 @@ async fn job_route(lab: &LabHandle, sid: &str, id: &str) -> Response<Body> {
     tokio::task::spawn_blocking(read).await.map_or_else(|_| not_found(), |v| thoughts_json(StatusCode::OK, &v))
 }
 
-/// GET /api/agent/:sid/:aid/thoughts.
-async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid: &str) -> Response<Body> {
+/// GET /api/agent/:sid/:aid/thoughts, and /call?line=&id=: one tool call of that log in full.
+async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid: &str, call: bool) -> Response<Body> {
     use serde_json::json;
     let s = sid.to_string();
     let ctx = lab
@@ -427,6 +428,7 @@ async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid
     let Some(main) = ctx.main.clone() else { return not_found() };
     let q = |k: &str| query_param(req.uri().query(), k).filter(|v| !v.is_empty());
     let (before, after, limit) = (q("before"), q("after"), q("limit"));
+    let (line, id) = (q("line").unwrap_or_default(), q("id").unwrap_or_default());
     let (sid, aid) = (sid.to_string(), aid.to_string());
     // Node reads thoughts synchronously on its one thread; cap parallel reads the same way so many
     // connections (each under its own rate limit) cannot multiply the scan buffers. The permit moves
@@ -437,11 +439,18 @@ async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid
         let dir = main.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         let topts = crate::thoughts::TranscriptOpts { root: ctx.projects_root.clone(), main: Some(main.clone()) };
         let file = crate::thoughts::agent_transcript(&dir, &sid, &aid, &topts)?;
+        let cursor = |v: &str| (1..=15).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
+        if call {
+            if !cursor(&line) || !safe_id(&id) {
+                return Some(Err("bad call"));
+            }
+            return crate::thoughts::read_call(&file, line.parse().ok()?, &id).map(Ok);
+        }
         let mut cur = [None, None, None];
         for (i, v) in [before, after, limit].into_iter().enumerate() {
             if let Some(v) = v {
-                if !(1..=15).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()) {
-                    return Some(Err(()));
+                if !cursor(&v) {
+                    return Some(Err("bad cursor"));
                 }
                 cur[i] = v.parse::<u64>().ok();
             }
@@ -467,7 +476,7 @@ async fn thoughts_route(req: &Request<Incoming>, lab: &LabHandle, sid: &str, aid
     .flatten();
     match out {
         None => not_found(),
-        Some(Err(())) => thoughts_json(StatusCode::BAD_REQUEST, &json!({ "error": "bad cursor" })),
+        Some(Err(why)) => thoughts_json(StatusCode::BAD_REQUEST, &json!({ "error": why })),
         Some(Ok(v)) => thoughts_json(StatusCode::OK, &v),
     }
 }
@@ -673,9 +682,9 @@ pub async fn handle(
         return Ok(simple(StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
-    if let Some((sid, aid)) = thoughts_path(&pathname) {
+    if let Some((sid, aid, call)) = thoughts_path(&pathname) {
         let no = refuse(&req, peer, conn, all, sid, aid);
-        return Ok(if let Some(no) = no { no } else { thoughts_route(&req, &lab, sid, aid).await });
+        return Ok(if let Some(no) = no { no } else { thoughts_route(&req, &lab, sid, aid, call).await });
     }
     if let Some((sid, id)) = job_path(&pathname) {
         let no = refuse(&req, peer, conn, all, sid, id);

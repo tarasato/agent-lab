@@ -368,6 +368,24 @@ const worldFs = {
   headSwitch: (c) => fs.writeFileSync(path.join(c.git.repoA, '.git', 'HEAD'), 'ref: refs/heads/feat/switched\n'),
 };
 
+/** worldProjects, and calls with their answers at the end of session C: { line, id } of each in ctx.calls. */
+function worldCalls(root, E) {
+  const c = worldProjects(root, E), calls = {};
+  const call = (id, name, input) => { calls[id] = `?line=${fs.statSync(c.files.C).size}&id=${id}`; append(c.files.C, [c.mk.asst([{ type: 'tool_use', id, name, input }])]); };
+  const answer = (id, content, more = {}) => append(c.files.C, [c.mk.user([{ type: 'tool_result', tool_use_id: id, content, ...more }])]);
+  call('k-bash', 'Bash', { command: 'cd ~/code &&\n  DB_PASS=correcthorse npm test', description: 'Run the tests', timeout: 60000, run_in_background: false });
+  call('k-edit', 'Edit', { file_path: '/home/u/gamma-app/src/a-rather-long-folder-name/and-another-one/main.ts', old_string: '  one\n    two  \n', new_string: '' });
+  answer('k-edit', [{ type: 'text', text: 'done <system-reminder>hidden</system-reminder>' }, { type: 'image', source: {} }, { text: 'untyped' }]);
+  answer('k-bash', '\u001b[31mred\u001b[0m\n{"password": "hunter2 and more", "note": "{\\"api_key\\":\\"hunter3\\"}", "open": "yes"}\n', { is_error: true });
+  call('k-mcp', 'mcp__chat__send', { password: 'hunter4', to: { name: 'Ann', token: 'hunter5', tags: ['a', 2, null, 1.5, [], {}], deep: { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } } }, list: [{ a: 1, b: 'x\ny' }, 'z'] });
+  answer('k-mcp', 'line of words 12\n'.repeat(1500));
+  call('k-write', 'Write', { file_path: 'notes.md', content: 'some words here\n'.repeat(6000), ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => ['f' + i, i])) });
+  answer('k-write', 'x'.repeat(70000));
+  call('k-open', 'Read', { file_path: 'a.md' });
+  append(c.files.C, ['{"half": "k-open']);
+  return { ...c, calls };
+}
+
 const thoughts = (sid, aid, q = '', extra = {}) => ({ path: `/api/agent/${sid}/${aid}/thoughts${q}`, ...extra });
 const lanIp = () => {
   for (const list of Object.values(os.networkInterfaces())) for (const n of list || []) if (n.family === 'IPv4' && !n.internal) return n.address;
@@ -898,6 +916,19 @@ const SCENARIOS = [
         { name: 'a partial last line is not served yet', fs: worldFs.aPartial, http: [thoughts(SID_A, 'main', `?after=${ctx.endA}`), thoughts(SID_A, 'main', '?limit=2')] },
         { name: 'the line completes + a new thought', fs: worldFs.aComplete, http: [thoughts(SID_A, 'main', `?after=${ctx.endA}`), thoughts(SID_A, 'main', '?limit=3')], advance: 5000 },
         { name: 'B hand-back appended (scanner) and thoughts of B', fs: worldFs.bReceives, advance: 5000, http: [thoughts(SID_B, 'main')] },
+      ];
+    },
+  },
+  {
+    id: 25, name: 'one call in full: fields, answer, masks, cuts, still running, and what is refused', fixture: worldCalls,
+    steps: (E, ctx) => {
+      const call = (q, sid = SID_C, aid = 'main', extra = {}) => ({ path: `/api/agent/${sid}/${aid}/call${q}`, ...extra }), k = ctx.calls;
+      return [
+        { name: 'after boot', advance: 5000 },
+        { name: 'the log names them', http: [thoughts(SID_C, 'main')] },
+        { name: 'calls', http: Object.values(k).map((q) => call(q)) },
+        { name: 'no such call', http: [call('?line=0&id=k-bash'), call('?line=3&id=k-bash'), call('?line=99999999&id=k-bash'), call(k['k-bash'], SID_B), call(k['k-bash'], SID_C, 'nobody'), call(k['k-bash'].replace('k-bash', 'k-edit'))] },
+        { name: 'refused', http: [call(''), call('?line=1'), call('?id=k-bash'), call('?line=-1&id=k-bash'), call('?line=1&id=..%2f'), call(k['k-bash'], SID_C, 'main', { method: 'POST' }), call(k['k-bash'], SID_C, 'main', { headers: { Host: '192.168.0.5' } }), { path: `/api/agent/${SID_C}/main/calls` }] },
       ];
     },
   },

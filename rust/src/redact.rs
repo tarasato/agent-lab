@@ -115,7 +115,13 @@ static TEXT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     let env_lower = format!(
         r"\b([a-z0-9]+(?:_[a-z0-9]+)*_(?:key|keys|salt|sig|signature|pass|pin|secret|token|dsn))\b(\s*[=:]\s*){SECRET_VAL}"
     );
+    let secret_key = r"[\w.-]*(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|_key|_salt|_dsn)[\w.-]*";
+    let json = format!(r#"("{secret_key}"\s*:\s*)"(?:[^"\\]|\\.)*""#);
+    let json_in_text = format!(r#"(\\+"{secret_key}\\+"\s*:\s*\\+")[^"]*"#);
     vec![
+        // JSON, as such and inside a string: "password": "…"
+        (js_regex(&json, "gi"), "${1}\"***\""),
+        (js_regex(&json_in_text, "gi"), "${1}***"),
         // env-style names ending in KEY / SALT / SIG / PASS / PIN … (HKDF_SALT=, DELETE_SIG_KEY=, ORG_KEY: …)
         (js_regex(&env_upper, "g"), "${1}${2}***"),
         (js_regex(&env_lower, "gi"), "${1}${2}***"),

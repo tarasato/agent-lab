@@ -343,12 +343,15 @@ export type ThoughtEntry =
   | { at: number | null; kind: 'thinking'; text: string; redacted?: undefined }
   | { at: number | null; kind: 'thinking'; redacted: true; text?: undefined }
   | { at: number | null; kind: 'text'; text: string }
-  | { at: number | null; kind: 'tool'; tool: string; summary: string; input?: string }
+  | { at: number | null; kind: 'tool'; tool: string; summary: string; input?: string; line?: number; id?: string }
   | { at: number | null; kind: 'result'; ok: boolean; text?: string; tool?: string }
   | { at: number | null; kind: 'xmsg'; dir: 'in' | 'out'; peer: string; handback?: true }
   | { at: number | null; kind: 'peer'; from: string; handback: boolean; text?: string }
   | { at: number | null; kind: 'user'; source: PromptSource; text: string };
 export type ThoughtKind = ThoughtEntry['kind'];
+
+/** One tool call in full (GET /api/agent/:sid/:aid/call?line=&id=). ok is null while it runs. */
+export interface CallDetail { tool: string; at: number | null; endedAt: number | null; ok: boolean | null; fields: { name: string; text: string }[]; output: string }
 
 /** 200 body of the thoughts route (errors: { local: false } | { error }). */
 export interface ThoughtsPage {
