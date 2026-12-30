@@ -153,7 +153,7 @@ A preset can also be made by hand, as a folder in `sounds/` or as a zip to impor
 }
 ```
 
-The alerts are `main`, `sub`, `spawn`, `failed`, `quota` (the 5-hour limit reached 100%), `week` (the weekly one) and `session`; one that is not listed is silent. The two limits have an alarm of their own that needs no file, in step with the warning lights: a harsh horn for the 5 hours, a deep one for the week. It goes on until you turn it off, with the plate on the board or the button beside the speaker; the same again turns it back on. A sound that you add is played once over it (`week` without one takes that of `quota`). Recordings of the same words can share a `phrase`: first a phrase is picked, then one of its files.
+The alerts are `main`, `sub`, `spawn`, `failed`, `quota` (the 5-hour limit reached 100%), `week` (the weekly one) and `session`; one that is not listed is silent. The two limits have an alarm of their own that needs no file, in step with the warning lights: a harsh horn for the 5 hours, a deep one for the week, over the sound of the power that goes. It goes on until you turn it off, with the plate on the board or the button beside the speaker; the same again turns it back on. A sound that you add is played once over it (`week` without one takes that of `quota`). Recordings of the same words can share a `phrase`: first a phrase is picked, then one of its files.
 
 Only add audio that you have the right to use.
 

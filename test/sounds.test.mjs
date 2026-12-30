@@ -368,3 +368,13 @@ test('the alarms: in step with the lights, two sounds of their own, without a cl
   assert.ok(Math.abs(placeAt(1798645697100) - (1798645697.1 % LOOP_S)) < 1e-3); assert.ok(LOOP_S * 1000 % (2 * BLINK_MS) === 0);
   assert.ok(Math.abs(offBy(0.02, LOOP_S * 5000) - 0.02) < 1e-9 && Math.abs(offBy(LOOP_S - 0.02, 0) + 0.02) < 1e-9);
 });
+
+test('the power goes: a long fall that gets deeper and ends in silence', async () => {
+  const { FALL_S, powerDown } = await import('../public/siren.js'), rate = 16000, [left, right] = powerDown(rate);
+  const part = (from, to) => left.subarray(from * rate, to * rate), loud = w => Math.hypot(...w) / Math.sqrt(w.length);
+  const ups = w => { let n = 0; for (let i = 1; i < w.length; i++) if (w[i - 1] < 0 && w[i] >= 0) n++; return n; };
+  assert.equal(left.length, FALL_S * rate); assert.ok([left, right].every(w => w.every(v => Math.abs(v) <= 0.91)));
+  assert.notDeepEqual(left, right);
+  assert.ok(ups(part(0, 0.3)) > 1.5 * ups(part(4, 4.3)), 'the rush of air, then the note');
+  assert.ok(loud(part(3, 4)) > 0.1 && loud(part(9, 10)) > 0.03 && loud(part(13.8, 14)) < 0.01, 'it lasts');
+});

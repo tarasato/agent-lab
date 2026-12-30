@@ -4,7 +4,7 @@ import { ambientParts, beds, createAmbience, hear, type Bed, type Mix, type Plac
 import { callParts, createCalls, type Calls } from './calls.js';
 import { message as morseMessage, type Stroke } from './morse.js';
 import type { Layer } from './layer.js';
-import { isAlarm, ring, siren, type Alarm } from './siren.js';
+import { FALL_S, isAlarm, powerDown, ring, siren, type Alarm } from './siren.js';
 import type { Limit } from './limit.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings,
   soundData, soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
@@ -601,6 +601,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       const own = ctx.createGain(), playing = ctx.createBufferSource();
       playing.buffer = buffer;
       if (beside) ringing.add(playing); else source = playing;
+      if (alarm) powerFails(alarm);
       own.gain.value = prefs.levels[kind] / 100;
       playing.connect(own); own.connect(gain);
       playing.onended = () => { own.disconnect(); ringing.delete(playing); };
@@ -619,6 +620,19 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     <path d="M7 18v-6a5 5 0 0 1 10 0v6z" fill="currentColor"/><path d="M4 21h16"/><path class="waves" d="M12 2v2M4 5l2 2M20 5l-2 2M2 12h2M20 12h2"/><path class="slash" d="M4 3l16 16"/></svg>`;
   button.after(alarmButton);
   const waves = new Map<Alarm, AudioBuffer>();
+  let fall: AudioBuffer | undefined, falling: AudioBufferSourceNode | undefined, fell = -Infinity;
+  /** The power goes, once, at the moment when a limit is reached. */
+  function powerFails(kind: Alarm) {
+    const ctx = context!, own = ctx.createGain();
+    if (!fall) { const [l, r] = powerDown(16000); fall = ctx.createBuffer(2, l.length, 16000); fall.copyToChannel(l, 0); fall.copyToChannel(r, 1); }
+    falling?.stop();
+    const source = falling = ctx.createBufferSource();
+    source.buffer = fall; own.gain.value = 0.8 * prefs.levels[kind] / 100; source.connect(own); own.connect(gain!); // the horns come on top
+    ringing.add(source);
+    source.onended = () => { own.disconnect(); ringing.delete(source); if (falling === source) falling = undefined; };
+    source.start(); fell = performance.now();
+    for (const layer of [ambience, calls]) layer?.duck(FALL_S / 2);
+  }
   let limits: Limit[] = [], ringer: ReturnType<typeof ring> | undefined, rings: Alarm | null = null, since = 0, clock = () => Date.now();
   const nameOf = (l: Limit) => `${l.of}|${l.resets ?? ''}`, kindOf = (l: Limit): Alarm => l.of === 'seven' ? 'week' : 'quota';
   let turnedOff: string[] = [];
@@ -632,7 +646,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       if (kind) {
         let wave = waves.get(kind);
         if (!wave) { const made = siren(kind, context!.sampleRate); wave = context!.createBuffer(1, made.length, context!.sampleRate); wave.copyToChannel(made, 0); waves.set(kind, wave); }
-        ringer = ring(context!, gain!, wave);
+        ringer = ring(context!, gain!, wave, performance.now() - fell < 1000);
       }
     }
     if (kind) ringer!.follow(clock(), prefs.levels[kind] / 100);
@@ -644,6 +658,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   function pressAlarm() {
     // The press itself may have unlocked the sound: that one turns nothing off.
     const off = !!rings && performance.now() - since > 500;
+    if (off) falling?.stop();
     turnedOff = off ? limits.map(nameOf) : [];
     try { localStorage.setItem(offKey, JSON.stringify(turnedOff)); } catch { /* keep in memory */ }
     ringOn();
@@ -732,11 +747,12 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
       if (context?.state !== 'running' || prefs.muted || !prefs.volume) return;
+      if (kind && isAlarm(kind) && prefs[kind] && prefs.levels[kind]) powerFails(kind);
       if (!kind || !phrasesOf(kind).length || !prefs[kind] || !prefs.levels[kind]) return;
       const which = `${ev.sid}|${ev.aid}|${ev.ts}`;
       if (kind === 'spawn') births.push(which);
-      // The alarm rings by itself (`alarm`). These are the words, after two blasts, beside whatever else sounds.
-      else if (isAlarm(kind)) setTimeout(() => void play(kind, false, undefined, drawsOf(which), true), 1800);
+      // The alarm rings by itself (`alarm`). These are the words, when the power is gone, beside whatever else sounds.
+      else if (isAlarm(kind)) setTimeout(() => void play(kind, false, undefined, drawsOf(which), true), 6000);
       else queue.push(kind, which);
     },
   };
