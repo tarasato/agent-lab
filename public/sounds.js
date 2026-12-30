@@ -4,7 +4,7 @@ import { message as morseMessage } from './morse.js';
 import { FALL_S, isAlarm, powerDown, ring, siren } from './siren.js';
 import { bootUp, goesOut } from './power-sounds.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openAll, openPreset, packAll, packPreset, readPresets, savePreset, saveSettings, soundData, soundUrl, takesOf, withSounds } from './presets.js';
-const priority = { failed: 6, week: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
+const priority = { failed: 7, week: 6, quota: 5, main: 4, sub: 3, session: 2, spawn: 1, rest: 0 };
 const storageKey = 'agentlab.sounds';
 /** On another device: only what differs there from the computer that runs Agent Lab. */
 const ownKey = 'agentlab.sounds.own';
@@ -57,7 +57,7 @@ catch {
  */
 export function readSettings(computer, own = true) {
     // No preset chosen = the first one.
-    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
+    const prefs = { muted: false, main: true, rest: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
         preset: '', alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
         on: Object.fromEntries(parts.map(p => [p, true])),
         levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) };
@@ -1050,6 +1050,11 @@ export function mountSounds(bar, labels) {
         beep(sid, flashes, failed) { calls?.beep(sid, flashes, failed); },
         /** Somebody talks at a computer node. */
         morse(sid, strokes, delay) { calls?.morse(sid, strokes, delay); },
+        /** Nothing is left to do anywhere. `event`: the same name on every device, so that all of them pick the same take. */
+        allDone(event) {
+            if (context?.state === 'running' && !prefs.muted && prefs.volume && prefs.rest && prefs.levels.rest && phrasesOf('rest').length)
+                queue.push('rest', event);
+        },
         event(ev, session) {
             if (ev.type === 'tool_start' && events.live(ev))
                 calls?.note(ev.station, ev.sid);

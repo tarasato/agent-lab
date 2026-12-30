@@ -253,9 +253,9 @@ test('the main agent is heard over a sub-agent that finishes with it', async () 
   assert.deepEqual(heard, ['main']);
 });
 
-test('batch priority is failed > week > quota > main > sub > session > spawn in either arrival order', async () => {
+test('batch priority is failed > week > quota > main > sub > session > spawn > rest in either arrival order', async () => {
   const heard = [];
-  const order = ['failed', 'week', 'quota', 'main', 'sub', 'session', 'spawn'];
+  const order = ['failed', 'week', 'quota', 'main', 'sub', 'session', 'spawn', 'rest'];
   for (let i = 0; i < order.length; ++i) {
     const q = soundQueue(kind => heard.push(kind));
     for (const kind of [...order.slice(i).reverse(), ...order.slice(i)]) q.push(kind);
@@ -280,7 +280,7 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    preset: '', quota: true, week: true, session: true, spawn: true, alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
+    preset: '', rest: true, quota: true, week: true, session: true, spawn: true, alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
   assert.ok(Object.values(defaults.on).every((on) => on === true) && Object.values(defaults.levels).every((level) => level === 100));
   stored.getItem = () => JSON.stringify({ on: { morse: false, sea: 'no' }, levels: { morse: 150, main: 900, bells: -1, town: '80', what: 3 } });
   assert.deepEqual(readSettings(), { ...defaults, on: { ...defaults.on, morse: false }, levels: { ...defaults.levels, morse: 150, main: 200, bells: 0 } });

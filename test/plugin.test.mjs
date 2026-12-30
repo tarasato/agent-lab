@@ -9,7 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { OTHER_EVENTS, TOOL_EVENTS } from '../scripts/install-hooks.mjs';
 import zlib from 'node:zlib';
-import { builtServer, dataDir, download, plan, portOf, sha256, sourcesHash } from '../scripts/lab.mjs';
+import { builtServer, dataDir, download, installer, memo, newer, newestCopy, plan, portOf, sha256, sourcesHash } from '../scripts/lab.mjs';
+import { news, newer as newerOnThePage } from '../public/news.js';
 import { twice } from '../hooks/agent-lab-hook.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8'), json = (f) => JSON.parse(read(f));
@@ -20,6 +21,7 @@ test('one name and one version in every manifest; the hooks are those of install
   for (const k of ['name', 'version', 'description', 'license', 'repository']) assert.equal(codex[k], claude[k], k);
   for (const k of ['name', 'version', 'description']) assert.match(hermes, new RegExp(`^${k}: "?${claude[k].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"?$`, 'm'));
   assert.equal(json('package.json').version, claude.version);
+  assert.match(read('web/src/version.ts'), new RegExp(`'${claude.version}'`));
   assert.match(read('rust/Cargo.toml'), new RegExp(`^version = "${claude.version}"$`, 'm'));
   for (const f of ['.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json']) assert.equal(json(f).plugins[0].name, claude.name);
   assert.deepEqual(Object.keys(claude.hooks), [...TOOL_EVENTS, ...OTHER_EVENTS]);
@@ -90,4 +92,34 @@ test('start, status, stop', async (t) => {
   assert.match(lab('stop')[1], /is stopped/);
   assert.match(lab('stop')[1], /does not run/);
   assert.equal(lab('nonsense')[0], 1);
+});
+
+test('update: which version is newer, who installed this copy, the newest copy, and how the page was started', (t) => {
+  for (const [a, b, is] of [['1.10.0', '1.9.9', true], ['1.2', '1.2.0', false], ['2', '1.9', true], ['0.9', '1.0', false], ['9 && x', '1.0', false], ['undefined', '1.0', false]]) {
+    assert.equal(newer(a, b), is, `${a} ${b}`); assert.equal(newerOnThePage(a, b), is, `${a} ${b}`);
+  }
+  const by = (root) => { const i = installer(root, {}, '/h'); return [i.who, i.commands.map((c) => c.join(' ')), i.env]; };
+  const claude = ['claude plugin marketplace update agent-lab', 'claude plugin update agent-lab@agent-lab'];
+  assert.deepEqual(by('/h/.claude/plugins/cache/agent-lab/agent-lab/0.4.0'), ['claude', claude, {}]);
+  assert.deepEqual(by('/h/.claude-work/plugins/cache/agent-lab/agent-lab/0.4.0/'), ['claude', claude, { CLAUDE_CONFIG_DIR: '/h/.claude-work' }]);
+  assert.deepEqual(by('/h/.codex/plugins/cache/agent-lab/agent-lab/0.4.0'), ['codex', ['codex plugin marketplace upgrade agent-lab'], {}]);
+  assert.equal(by('/h/.hermes/plugins/agent-lab')[0], 'hermes'); assert.equal(by('/h/code/agent-lab')[0], 'git');
+  const cache = path.join(tmp(t), 'plugins', 'cache', 'agent-lab', 'agent-lab');
+  for (const v of ['0.4.0', '0.10.0', '0.9.0']) { fs.mkdirSync(path.join(cache, v, 'scripts'), { recursive: true }); fs.writeFileSync(path.join(cache, v, 'scripts', 'lab.mjs'), ''); fs.writeFileSync(path.join(cache, v, 'package.json'), JSON.stringify({ version: v })); }
+  assert.equal(newestCopy(path.join(cache, '0.4.0')), path.join(cache, '0.10.0'));
+  assert.deepEqual(memo(['--lan', '--pwd', 'secret', '--port', '1'], {}), { args: ['--lan', '--port', '1'], pwd: true });
+  assert.deepEqual([memo(['--lan'], {}), memo([], { AGENT_LAB_PWD: 'x' })], [{ args: ['--lan'], pwd: false }, { args: [], pwd: true }]);
+});
+
+test('the page looks for a newer version once a day, and never again when told so', async () => {
+  const kept = new Map(), store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) }, DAY = 86_400_000;
+  let asked = 0, answer = async () => ({ ok: true, json: async () => ({ version: '9.0.0' }) });
+  const look = (now) => news(now, store, (...a) => { asked++; return answer(...a); }, '1.0.0'), put = (more) => store.setItem('agentlab.update', JSON.stringify({ ...JSON.parse(store.getItem('agentlab.update')), ...more }));
+  assert.deepEqual([await look(1000), await look(2000), asked], ['9.0.0', '9.0.0', 1]);
+  put({ seen: '9.0.0' }); assert.equal(await look(3000), null);
+  answer = async () => { throw Error('no network'); };
+  assert.deepEqual([await look(DAY + 1000), await look(DAY + 2000), asked], [null, null, 2]);
+  answer = async () => ({ ok: true, json: async () => ({ version: '9.0.1' }) });
+  assert.deepEqual([await look(3 * DAY), asked], ['9.0.1', 3]);
+  put({ off: true }); assert.deepEqual([await look(9 * DAY), asked], [null, 3]);
 });

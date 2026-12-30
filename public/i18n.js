@@ -45,11 +45,12 @@ export const I18N = {
             hide: 'Hide', hideTip: 'Take this island off the map. Its session goes on; bring it back in the map menu.',
             keep: 'Favourite', keepTip: 'A favourite stays on the map when its session is closed. Any other island goes 10 minutes later.',
         },
+        update: { out: 'is out.', have: 'You have {}.', how: 'In Claude Code type', notes: 'What is new', later: 'Not now', never: "Don't look again" },
         sound: {
             preset: 'Preset', fresh: 'New', newPreset: 'New preset', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
             none: 'No sounds yet. Add them with ▸ beside an alert.',
             quota: '5-hour limit reached (words)', week: 'Weekly limit reached (words)', alarmOff: 'Turn off the alarm', alarmOn: 'Turn on the alarm', session: 'New session',
-            title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
+            rest: 'Nothing left to do', title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
             sub: 'Sub-agent done', spawn: 'Sub-agent created', failed: 'Work failed', volume: 'Volume', play: 'Play',
             alarm: 'Alarm at a used up limit', horn5: 'Siren: 5-hour limit', horn7: 'Siren: weekly limit', outSub: 'Sub-agent goes out', outJob: 'Background job goes out', outRun: 'Workflow goes out', fall: 'Main agent goes out', boot: 'Power is back',
             ambient: 'Ambient sound', calls: 'A sound for every tool call', allAlerts: 'All alerts',
@@ -178,11 +179,12 @@ export const I18N = {
     },
     // The Guide in Thai (picked with the language button in the guide; the rest of the page stays English).
     th: {
+        update: { out: 'ออกแล้ว', have: 'ตอนนี้ใช้ {}', how: 'อัปเดตโดยพิมพ์ใน Claude Code:', notes: 'มีอะไรใหม่', later: 'ไว้ก่อน', never: 'ไม่ต้องเช็กอีก' },
         sound: {
             preset: 'Preset', fresh: 'ใหม่', newPreset: 'สร้าง preset ใหม่', name: 'ชื่อ', mine: 'เสียงของฉัน', deletePreset: 'ลบ preset นี้',
             none: 'ยังไม่มีเสียง เพิ่มได้ด้วย ▸ ข้างการแจ้งเตือน',
             quota: 'ครบลิมิต 5 ชั่วโมง (เสียงพูด)', week: 'ครบลิมิตรายสัปดาห์ (เสียงพูด)', alarmOff: 'ปิดเสียงเตือนลิมิต', alarmOn: 'เปิดเสียงเตือนลิมิต', session: 'เริ่มเซสชันใหม่',
-            title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
+            rest: 'ไม่มีอะไรทำต่อแล้ว', title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
             sub: 'งานย่อยเสร็จแล้ว', spawn: 'สร้าง Sub-agent เพิ่ม', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
             alarm: 'เสียงเมื่อครบลิมิต', horn5: 'ไซเรน: 5 ชั่วโมง', horn7: 'ไซเรน: รายสัปดาห์', outSub: 'Sub-agent ดับ', outJob: 'งานเบื้องหลังดับ', outRun: 'Workflow ดับ', fall: 'Main agent ดับ', boot: 'ไฟกลับมา (บูต)',
             ambient: 'เสียงบรรยากาศ', calls: 'เสียงทุกครั้งที่เรียกเครื่องมือ', allAlerts: 'แจ้งเตือนรวม',

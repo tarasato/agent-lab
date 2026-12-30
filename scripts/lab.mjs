@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Agent Lab in the background, for the plugin (skills/lab, __init__.py) and for a terminal:
-//   node scripts/lab.mjs start [options of the server]   status   stop   build [--source]
+//   node scripts/lab.mjs start [options of the server]   status   stop   build [--source]   check   update
 // What has to survive an update of the plugin lies outside of it, in $XDG_DATA_HOME/agent-lab (~/.local/share/agent-lab,
 // on Windows %LOCALAPPDATA%\agent-lab): the Rust server, the user's own sounds, the pid and the log.
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ import { RUST_BIN, binaryState } from './run.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WIN = process.platform === 'win32';
-const HELP = 'node scripts/lab.mjs start [options of the server] | status | stop | build [--source]';
+const HELP = 'node scripts/lab.mjs start [options of the server] | status | stop | build [--source] | check | update';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function dataDir(env = process.env, home = os.homedir()) {
@@ -102,6 +102,72 @@ function ours() {
   } catch { return null; }
 }
 
+/** How it was started, for `update` to start it so again. A password is not kept, only that there was one. */
+export function memo(argv, env = process.env) {
+  const args = [...argv], at = args.indexOf('--pwd');
+  if (at >= 0) args.splice(at, 2);
+  return { args, pwd: at >= 0 || !!env.AGENT_LAB_PWD };
+}
+
+const VERSION_FILE = 'https://raw.githubusercontent.com/tarasato/agent-lab/main/.claude-plugin/plugin.json';
+const versionOf = (root) => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+export function newer(a, b) {
+  if (!/^\d{1,6}(\.\d{1,6}){0,3}$/.test(a)) return false;
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+async function latest(get = fetch) {
+  const r = await get(VERSION_FILE, { signal: AbortSignal.timeout(15_000) });
+  if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+  return String((await r.json()).version);
+}
+async function check() {
+  const have = versionOf(ROOT), is = await latest();
+  return newer(is, have) ? `Agent Lab ${is} is out, you have ${have}. \`update\` installs it.` : `Agent Lab ${have} is the newest version.`;
+}
+
+/** Who installed this copy, by the folder that it lies in, and what brings it up to date: { who, commands, env, after }. */
+export function installer(root = ROOT, env = process.env, home = os.homedir()) {
+  const at = root.replace(/\\/g, '/').replace(/\/$/, ''), name = 'agent-lab';
+  if (at.includes('/plugins/cache/')) {
+    const base = at.split('/plugins/cache/')[0];
+    if (path.basename(base) === '.codex' || base === (env.CODEX_HOME || '').replace(/\\/g, '/')) return { who: 'codex', commands: [['codex', 'plugin', 'marketplace', 'upgrade', name]], env: {}, after: 'Start Codex again.' };
+    // the profile that has this copy; `plugin update` alone only looks at the copy of the marketplace on this computer
+    return { who: 'claude', commands: [['claude', 'plugin', 'marketplace', 'update', name], ['claude', 'plugin', 'update', `${name}@${name}`]],
+      env: base === `${home.replace(/\\/g, '/')}/.claude` ? {} : { CLAUDE_CONFIG_DIR: base }, after: 'Type /reload-plugins in the sessions that are open.' };
+  }
+  if (at.includes('/.hermes/')) return { who: 'hermes', commands: [['hermes', 'plugins', 'update', name]], env: {}, after: 'Start Hermes again.' };
+  return { who: 'git', commands: [['git', '-C', root, 'pull', '--ff-only']], env: {}, after: '' };
+}
+
+/** The copy to go on with: each version of a plugin has a folder of its own, beside this one. */
+export function newestCopy(root = ROOT) {
+  const beside = path.dirname(root);
+  if (!root.replace(/\\/g, '/').includes('/plugins/cache/')) return root;
+  return fs.readdirSync(beside).filter((d) => fs.existsSync(path.join(beside, d, 'scripts', 'lab.mjs')))
+    .map((d) => path.join(beside, d)).reduce((best, d) => (newer(versionOf(d), versionOf(best)) ? d : best), root);
+}
+
+/** The newest version, its server, and the page again as it was. Sounds, settings and the map lie outside of the plugin. */
+async function update() {
+  const have = versionOf(ROOT), is = await latest();
+  if (!newer(is, have)) return `Agent Lab ${have} is the newest version.`;
+  const by = installer(), said = [], run = (cmd, args, env = {}) => spawnSync(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, ...env }, shell: WIN && cmd !== process.execPath });
+  for (const [cmd, ...args] of by.commands) {
+    const r = run(cmd, args, by.env);
+    if (r.error || r.status !== 0) throw new Error(`This did not work: ${[cmd, ...args].join(' ')}. The page is as it was.`);
+  }
+  const root = newestCopy(), lab = path.join(root, 'scripts', 'lab.mjs'), now = versionOf(root), was = ours();
+  if (!newer(now, have)) throw new Error(`Agent Lab ${is} is out, but ${by.who} left ${have} here. The page is as it was.`);
+  const bin = path.join(dataDir(), 'bin');
+  if ((was?.rust || fs.existsSync(bin) && fs.readdirSync(bin).length) && run(process.execPath, [lab, 'build']).status !== 0) said.push('Its Rust server is not here yet: `build` says why.');
+  if (was?.pwd) said.push('The page runs on with the old version, because it has a password that is not kept: stop it, and start it with the password.');
+  else if (was) { await stop(); if (run(process.execPath, [lab, 'start', ...(was.args || ['--port', String(was.port)])]).status !== 0) said.push('The page did not start again: `start` says why.'); }
+  else if (await whoAnswers(portOf([])) === 'lab') said.push('The page that runs was started somewhere else. Start it again there.');
+  return [`Agent Lab: ${have} -> ${now}.`, ...said, by.after].filter(Boolean).join('\n');
+}
+
 async function start(argv) {
   const port = portOf(argv), url = `http://localhost:${port}`, mine = ours();
   if (mine) return `Agent Lab already runs: http://localhost:${mine.port} (stop it first to start it with other options)`;
@@ -117,7 +183,7 @@ async function start(argv) {
   child.on('exit', (code) => { failed ??= `it ended with ${code}`; });
   for (let i = 0; i < 100 && !failed; i++) {
     if (await whoAnswers(port) === 'lab') {
-      fs.writeFileSync(pid, JSON.stringify({ pid: child.pid, port, rust: p.rust }));
+      fs.writeFileSync(pid, JSON.stringify({ pid: child.pid, port, rust: p.rust, ...memo(argv) }));
       child.unref();
       return `${fs.readFileSync(log, 'utf8').trim()}\n${p.rust ? 'Rust server' : 'Node server: it shows Claude Code only. `build` gets the one that shows other agents too.'}`;
     }
@@ -171,7 +237,7 @@ async function build(argv) {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [word = 'status', ...rest] = process.argv.slice(2), does = { start, stop, status, build }[word];
+  const [word = 'status', ...rest] = process.argv.slice(2), does = { start, stop, status, build, check, update }[word];
   if (!does) { console.log(HELP); process.exit(word === 'help' || word === '--help' ? 0 : 1); }
   try { console.log(await does(rest)); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); }
 }

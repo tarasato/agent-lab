@@ -3,7 +3,7 @@
 // dropped it, so that a preset never names a file that is not there.
 import { openKeep } from './keep.js';
 import { unzip, zip } from './zip.js';
-export const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'week', 'session'];
+export const kinds = ['main', 'rest', 'sub', 'spawn', 'failed', 'quota', 'week', 'session'];
 export const maxBytes = 10 * 1024 * 1024;
 export const isAudio = (name) => /\.(?:wav|mp3|ogg)$/i.test(name);
 const list = 'preset.json';

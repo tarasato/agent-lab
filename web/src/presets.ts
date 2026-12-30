@@ -4,7 +4,7 @@
 import { openKeep, type Keep } from './keep.js';
 import { unzip, zip, type Packed } from './zip.js';
 
-export const kinds = ['main', 'sub', 'spawn', 'failed', 'quota', 'week', 'session'] as const;
+export const kinds = ['main', 'rest', 'sub', 'spawn', 'failed', 'quota', 'week', 'session'] as const;
 export type Kind = typeof kinds[number];
 /** One thing to say, in one or more takes: files of the preset. */
 export type Phrase = { phrase: string; files: string[] };

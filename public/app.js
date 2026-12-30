@@ -8,6 +8,8 @@ import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepOpen, keepStale } from '/lib/live.mjs';
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { mountSounds } from './sounds.js';
+import { mountNews } from './news.js';
+import { doneWatch } from './all-done.js';
 import { powerWatch } from './power.js';
 import { limitOf } from './limit.js';
 import { TEST_SID, mountTestIsland } from './test-island.js';
@@ -76,11 +78,16 @@ const world = createWorld({
     controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
 const sounds = mountSounds(document.querySelector('.city-bar'), T.sound);
+mountNews(document.querySelector('.canvas-wrap'), T.update);
+const done = doneWatch();
 // An island that wears the barrier tape sounds the alarm, and what goes out there is heard, also while nobody looks at it.
 function watchLimits() {
     const at = now(), { sessions } = world.state, here = onMap(world.state, at, world.choices), of = new Map(here.map(s => [s.id, limitOf(s, sessions, at)]));
     sounds.power(power.step(here, s => of.get(s.id), at));
     sounds.alarm([...of.values()].filter(l => !!l), now);
+    const all = Object.values(sessions);
+    if (done.step(all, s => !!limitOf(s, sessions, at), at))
+        sounds.allDone(`rest|${Math.max(...all.map(s => s.lastAt || 0))}`);
 }
 setInterval(watchLimits, 250);
 const testIsland = mountTestIsland(document.querySelector('.god-bar'), T.map.test, evs => {
@@ -307,6 +314,7 @@ const stream = keepOpen(() => {
         modes = d.modes || [];
         sounds.reset(d.serverNow, d.state.sessions);
         power.reset();
+        done.reset();
         clockOffset = d.serverNow - Date.now();
         connected = true;
         world.share();

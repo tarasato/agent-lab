@@ -11,7 +11,7 @@ import type { Limit } from './limit.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openAll, openPreset, packAll, packPreset, readPresets, savePreset, saveSettings,
   soundData, soundUrl, takesOf, withSounds, type Files, type Kind, type Phrase, type Preset } from './presets.js';
 
-const priority = { failed: 6, week: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
+const priority = { failed: 7, week: 6, quota: 5, main: 4, sub: 3, session: 2, spawn: 1, rest: 0 };
 const storageKey = 'agentlab.sounds';
 /** On another device: only what differs there from the computer that runs Agent Lab. */
 const ownKey = 'agentlab.sounds.own';
@@ -60,7 +60,7 @@ export type Settings = ReturnType<typeof readSettings>;
  */
 export function readSettings(computer?: unknown, own = true) {
   // No preset chosen = the first one.
-  const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
+  const prefs = { muted: false, main: true, rest: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
     preset: '', alarm: true, alarmVolume: 65, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
     on: Object.fromEntries(parts.map(p => [p, true])) as Record<Part, boolean>,
     levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) as Record<Kind | Part, number> };
@@ -823,6 +823,10 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     beep(sid: string, flashes: [on: number, off: number][], failed: boolean) { calls?.beep(sid, flashes, failed); },
     /** Somebody talks at a computer node. */
     morse(sid: string, strokes: Stroke[], delay: number) { calls?.morse(sid, strokes, delay); },
+    /** Nothing is left to do anywhere. `event`: the same name on every device, so that all of them pick the same take. */
+    allDone(event: string) {
+      if (context?.state === 'running' && !prefs.muted && prefs.volume && prefs.rest && prefs.levels.rest && phrasesOf('rest').length) queue.push('rest', event);
+    },
     event(ev: LabEvent, session: Session | undefined) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);

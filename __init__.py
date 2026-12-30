@@ -10,7 +10,8 @@ TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "lab.
 HELP = """/agent-lab start: start the page on this computer, http://localhost:6767
 /agent-lab stop: stop the one that was started here
 /agent-lab status: whether it runs, and with which server
-The server that sees Hermes is not there at first. Get it once, in a terminal: node "%s" build""" % TOOL
+A newer version: hermes plugins check-updates, in a terminal: node "%s" update
+The server that sees Hermes is not there at first. Get it once, in a terminal: node "%s" build""" % (TOOL, TOOL)
 
 
 def run(typed="", **_):
