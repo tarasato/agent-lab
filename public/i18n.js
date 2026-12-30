@@ -100,7 +100,7 @@ export const I18N = {
         city: {
             title: 'World legend',
             repo: 'Repo', repos: 'Repos', home: 'home', noRepos: 'No repo seen yet', repoNote: 'A repo the crew works in besides the home repo (the core): who edits / reads / runs in it walks here',
-            asleep: 'asleep', country: 'Country', flyHere: 'Fly here', env: 'The city mirrors the status line',
+            asleep: 'asleep', country: 'Country', startedBy: 'Started by {}, not by you', flyHere: 'Fly here', env: 'The city mirrors the status line',
             acts: { btop: 'Fly to the Datacenter board', guide: 'Open the guide', panel: 'Show / hide the panel', fullboard: 'Open the Datacenter full view' },
             actTips: { btop: 'Datacenter: fly to this machine\'s motherboard on its island (B; again = full view)', guide: 'Guide: the world legend', panel: 'Show / hide the side panel (L)', fullboard: 'Datacenter full view: the board with the process lists beside it (B)' },
             overview: 'Overview', fold: 'Fold this herald board to its banner', unfold: 'Unfold the full herald board', resize: 'Drag to make this board bigger or smaller', follow: 'Follow', unfollow: 'Stop following', close: 'Close',

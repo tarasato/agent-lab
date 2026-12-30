@@ -202,7 +202,7 @@ export function applyEvent(state: LabState, ev: LabEvent | null | undefined): La
   // country / xmsg: no activity, so they never wake a sleeping session up (lastAt stays)
   if (ev.type === 'country') {
     const cs = state.sessions[ev.sid];
-    if (cs && ev.key) cs.country = { name: ev.name || '', key: ev.key };
+    if (cs && ev.key) cs.country = { name: ev.name || '', key: ev.key, ...(ev.by ? { by: ev.by } : {}) };
     state.lastFeed = null;
     return state;
   }

@@ -163,6 +163,9 @@ pub struct LabEvent {
     /// `country` events: display name.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub name: Option<String>,
+    /// `country` events: the session whose agent opened this one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub by: Option<String>,
     /// `xmsg` events: dedupe key.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub k: Option<String>,

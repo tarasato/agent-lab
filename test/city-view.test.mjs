@@ -565,19 +565,29 @@ test('ley-line: a comet for every agent at work, faster with the load, one back 
       calls.push([k, ...a, String(s.strokeStyle), s.lineDashOffset]); s.widest = Math.max(s.widest || 0, s.lineWidth || 0);
       return { addColorStop() {} };
     } });
-    M.drawLeyLine(g, line, seconds, { color: '#336699', sleeping: false, working: 0, cpu: 0, down: 0, messages: [], phase: 0, unit: 1, ...extra }, still);
+    M.drawLeyLine(g, line, seconds, { color: '#336699', sleeping: false, working: 0, cpu: 0, down: 0, messages: [], flow: M.createFlow(0), unit: 1, ...extra }, still);
     return { calls, heads, widest: s.widest };
   };
   assert.deepEqual(paint(0, {}).heads, []);
-  assert.deepEqual(paint(0, { working: 4 }).heads, [0, 250, 500, 750]);
+  assert.deepEqual(paint(0, { working: 4 }).heads.sort((a, b) => a - b), [0, 250, 500, 750]);
   assert.equal(paint(0, { working: 40 }).heads.length, 6);
-  assert.ok(paint(1, { working: 1, cpu: 1 }).heads[0] > paint(1, { working: 1 }).heads[0], 'faster under load');
-  assert.ok(paint(1, { down: 1 }).heads[0] > paint(1.5, { down: 1 }).heads[0], 'the network runs back');
+  // one line, a picture every 40 ms: whatever the load, the agents and the network do, nothing on it ever jumps
+  const run = (n, extra, flow = M.createFlow(0), from = 0) => { let p; for (let i = 0; i <= n; i++) p = paint(5000 + from + i * 0.04, { flow, ...(typeof extra === 'function' ? extra(i) : extra) }).heads; return p; };
+  assert.ok(run(20, { working: 1, cpu: 1 })[0] > run(20, { working: 1 })[0], 'faster under load');
+  assert.ok(run(10, { down: 1 })[0] > run(20, { down: 1 })[0], 'the network runs back');
+  const flow = M.createFlow(0.3); let was = null;
+  for (let i = 0; i < 3000; i++) {
+    M.flowOn(flow, 5000 + i * 0.04, Math.floor(i / 40) % 7, 0.12 + 0.35 * ((i * 7 % 10) / 10), (i >> 6) % 2);
+    const at = [...flow.out, flow.back].map((c) => ({ ...c }));
+    was?.forEach((c, j) => { const d = at[j].u - c.u; assert.ok((d >= 0 && d < 0.03) || at[j].u < 0.03, 'a jump'); if (at[j].on !== c.on) assert.ok(at[j].u < 0.03, 'it comes and goes at an end'); });
+    was = at;
+  }
+  M.flowOn(flow, 9999, 1, 0.12); assert.ok(flow.out.every((c, j) => (c.u - was[j].u + 1) % 1 <= 0.031), 'nor after the page slept');
   assert.deepEqual(paint(3, { messages: [{ u: 0.3, inbound: true }] }).heads, [300]);
   assert.equal(paint(0, { unit: 3 }).widest, 3 * paint(0, {}).widest, 'it shows from afar');
   assert.equal(paint(0, { unit: 9 }, false, { ...path, length: 440 }).widest, 2 * paint(0, {}).widest, 'but its light never covers a short line');
   const busy = { working: 2, down: 1, messages: [{ u: 0.3, inbound: true }] };
-  assert.notDeepEqual(paint(1, busy).calls, paint(2, busy).calls);
+  assert.notDeepEqual(run(5, busy), run(15, busy));
   assert.deepEqual(paint(1, busy, true).calls, paint(2, busy, true).calls, 'reduced motion: one picture');
   assert.equal(paint(1, busy, true).heads.length, 4);
   assert.deepEqual(paint(1, { ...busy, sleeping: true }).calls, paint(2, { ...busy, sleeping: true }).calls);

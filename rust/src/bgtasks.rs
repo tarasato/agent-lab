@@ -21,6 +21,7 @@ pub const JOB_BUDGET: u64 = 256 * 1024 * 1024;
 /// Calls of a transcript that may still get their result, and ends remembered per session.
 const CALLS_MAX: usize = 64;
 const ENDS_MAX: usize = 5000;
+const STARTS_MAX: usize = 500;
 /// The notice of a job that ended with its sub-agent can come a little later than the end of the agent.
 const GRACE_MS: f64 = 30_000.0;
 const TOOLS: [&str; 3] = ["Bash", "PowerShell", "Monitor"];
@@ -315,7 +316,7 @@ pub fn job_events<'a>(ses: &Session, jobs: impl IntoIterator<Item = &'a Found>, 
 static NEEDLES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     let tools = TOOLS.join("|");
     let src = format!(
-        r#""name":"(?:{tools})"|"backgroundTaskId":"|"toolUseResult":\{{"taskId":"|<task-notification>|"task_type":""#
+        r#""name":"(?:{tools})"|"backgroundTaskId":"|"toolUseResult":\{{"taskId":"|<task-notification>|"task_type":"|cli:agent:start"#
     );
     regex::bytes::Regex::new(&src).unwrap()
 });
@@ -330,6 +331,16 @@ fn marked(buf: &[u8], mut each: impl FnMut(&[u8])) {
         each(&buf[from..to]);
         at = buf.len().min(to + 1);
     }
+}
+
+/// `startedIn(text)`: the sessions that an agent opened in a pane of its terminal. `herdr agent start` answers with one
+/// line of JSON that has the id of the new session and the name that the agent gave it.
+pub fn started_in(text: &str) -> Vec<(String, String)> {
+    static ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#""agent_session":\{[^{}]*"value":"([\w-]{1,64})""#, ""));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"[,{]"name":"([^"\\]{1,64})""#, ""));
+    let lines = text.split(['\n', '\r']).filter(|l| l.starts_with(r#"{"id":"cli:agent:start","#));
+    let one = |re: &Regex, l: &str| re.captures(l).map(|m| m[1].to_string());
+    lines.filter_map(|l| Some((one(&ID, l)?, one(&NAME, l).unwrap_or_default()))).collect()
 }
 
 struct Call {
@@ -355,6 +366,8 @@ struct Jobs {
     jobs: IndexMap<String, Found>,
     /// id → state and time
     ends: IndexMap<String, (&'static str, f64)>,
+    /// sessions that its agents opened, and their names
+    starts: Vec<(String, String)>,
     /// where the output files are
     dir: Option<PathBuf>,
 }
@@ -427,6 +440,7 @@ impl Jobs {
             }
             "user" => {
                 let Some(t) = field(&j, "toolUseResult").filter(|t| t.is_object()) else { return };
+                self.starts.extend(started_in(text(t, "stdout")));
                 if !text(t, "task_id").is_empty() && truthy(field(t, "task_type")) {
                     return self.over(text(t, "task_id"), "stopped", at);
                 }
@@ -501,11 +515,13 @@ pub struct Work<'a> {
 pub struct JobReader {
     pub budget: u64,
     sessions: IndexMap<String, (IndexMap<PathBuf, Log>, Jobs)>,
+    /// session → (by, name): opened by an agent of the session `by`. It stays known when that one is gone.
+    pub starts: IndexMap<String, (String, String)>,
 }
 
 impl Default for JobReader {
     fn default() -> Self {
-        Self { budget: JOB_BUDGET, sessions: IndexMap::new() }
+        Self { budget: JOB_BUDGET, sessions: IndexMap::new(), starts: IndexMap::new() }
     }
 }
 
@@ -553,6 +569,12 @@ impl JobReader {
             for (aid, file) in files {
                 whole &= follow(logs.entry(file.clone()).or_default(), r, &mut left, aid, file);
             }
+            for (sid, name) in r.starts.drain(..).filter(|(sid, _)| *sid != ses.id) {
+                self.starts.entry(sid).or_insert_with(|| (ses.id.clone(), name));
+            }
+            while self.starts.len() > STARTS_MAX {
+                self.starts.shift_remove_index(0);
+            }
             if !whole {
                 continue;
             }
@@ -568,7 +590,7 @@ impl JobReader {
             for id in lost {
                 r.over(&id, "stopped", now);
             }
-            let Jobs { jobs, ends, dir } = r;
+            let Jobs { jobs, ends, dir, .. } = r;
             jobs.retain(|id, _| ends.get(id).is_none_or(|(_, at)| now - at <= DONE_KEEP_MS)); // nobody asks for it any more
             for (id, found) in jobs.iter_mut().filter(|(_, j)| j.job.ended_at.is_none()) {
                 look(dir.as_deref(), found);

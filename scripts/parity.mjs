@@ -365,6 +365,7 @@ const worldFs = {
   aToCinder: (c) => append(c.files.A, [c.mk.asst([{ type: 'tool_use', id: 'x-ts5', name: 'SendMessage', input: { to: 'cinder', message: 'x' } }])]),
   aPartial: (c) => append(c.files.A, ['{"type":"assistant","timestamp":"' + iso(c.epoch) + '","message":{"id":"late","content":[{"type":"text","text":"late api_key=']),
   aComplete: (c) => append(c.files.A, ['qwertyuiop1234567890 done"}]}}\n', c.mk.asst([{ type: 'thinking', thinking: 'new thought, secret: s3cr3t-value-123' }])]),
+  aStarts: (c) => append(c.files.A, [{ ...c.mk.user([{ type: 'tool_result', tool_use_id: 'x-start', content: '' }]), toolUseResult: { stdout: ['first', SID_C, SID_B, SID_A].map((sid, i) => (i ? `{"id":"cli:agent:start","result":{"agent":{"agent_session":{"kind":"id","value":"${sid}"}${sid === SID_C ? ',"name":"tide-reader"' : ''}},"type":"agent_started"}}` : sid)).join('\n') } }]),
   headSwitch: (c) => fs.writeFileSync(path.join(c.git.repoA, '.git', 'HEAD'), 'ref: refs/heads/feat/switched\n'),
 };
 
@@ -931,6 +932,15 @@ const SCENARIOS = [
         { name: 'refused', http: [call(''), call('?line=1'), call('?id=k-bash'), call('?line=-1&id=k-bash'), call('?line=1&id=..%2f'), call(k['k-bash'], SID_C, 'main', { method: 'POST' }), call(k['k-bash'], SID_C, 'main', { headers: { Host: '192.168.0.5' } }), { path: `/api/agent/${SID_C}/main/calls` }] },
       ];
     },
+  },
+  {
+    id: 26, name: 'a session that an agent of another one opened: its name and who did', fixture: worldProjects,
+    steps: () => [
+      { name: 'after boot', advance: 5000 },
+      { name: 'A opens C (with a name) and B (without)', fs: worldFs.aStarts, advance: 5000 },
+      { name: 'the names follow', advance: 10000 },
+      { name: 'the state', http: [{ path: '/api/state' }] },
+    ],
   },
   {
     id: 21, name: '--lan: thought log and hook posts from a non-loopback address are refused (403)', fixture: worldProjects, serverArgs: ['--lan'], needsLan: true,

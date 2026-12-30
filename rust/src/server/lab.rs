@@ -723,10 +723,16 @@ impl Lab {
             let names = self.name_cache.get(&f);
             let Some(s) = self.state.sessions.get(&sid) else { continue };
             let c = crate::xsession::country_of(&dir, names.as_ref(), &s.label);
-            if s.country.as_ref().is_none_or(|x| x.name != c.name || x.key != c.key) {
-                out.push(
-                    json!({ "ts": now, "sid": sid, "aid": "main", "type": "country", "name": c.name, "key": c.key }),
-                );
+            let start = self.jobs.starts.get(&sid);
+            let given = start.map(|(_, name)| crate::redact::short(name, 32)).filter(|n| !n.is_empty());
+            let (name, by) = (given.unwrap_or(c.name), start.map(|(by, _)| by.clone()));
+            if s.country.as_ref().is_none_or(|x| x.name != name || x.key != c.key || x.by != by) {
+                let mut ev =
+                    json!({ "ts": now, "sid": sid, "aid": "main", "type": "country", "name": name, "key": c.key });
+                if let Some(by) = by {
+                    ev["by"] = by.into();
+                }
+                out.push(ev);
             }
         }
         out

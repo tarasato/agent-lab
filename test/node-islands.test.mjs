@@ -596,6 +596,7 @@ test('what runs at a node: the stations with an open call, each for a moment at 
   assert.deepEqual(running(600_010), {}, 'waiting for approval, and done');
 });
 
+const { createFlow, flowOn } = await import('../public/magic.js');
 test('idle boards and fibres are still, reduced motion uses fixed directional arrows', () => {
   const state = createState(), b = N.newBoard();
   event(state, 'main', 'stop');
@@ -605,7 +606,8 @@ test('idle boards and fibres are still, reduced motion uses fixed directional ar
   function paint(time, working, still, messages = []) {
     const calls = [], ctx = new Proxy({}, { get: (_, k) => (...args) => { calls.push([k, ...args]); return ctx; } });
     art.drawNode(ctx, b, ts + time, a => a.station, still, false);
-    art.fibre(ctx, path, '#ffffff', time / 1000, 1, working, messages, still);
+    const flow = createFlow(0); flowOn(flow, 0, working, 0.32); flowOn(flow, time / 1000, working, 0.32);
+    art.fibre(ctx, path, '#ffffff', flow, 1, working, messages, still);
     return calls;
   }
   assert.deepEqual(paint(20, 0, false), paint(700, 0, false));

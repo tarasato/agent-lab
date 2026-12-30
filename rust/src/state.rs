@@ -53,6 +53,9 @@ pub struct RepoEntry {
 pub struct Country {
     pub name: String,
     pub key: String,
+    /// the session whose agent opened this one
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub by: Option<String>,
 }
 
 /// `a.result = {station, ok, at}`.
@@ -521,7 +524,7 @@ pub fn apply(state: &mut State, ev: &LabEvent, now: f64) {
     // country / xmsg: no activity, so they never wake a sleeping session up (lastAt stays)
     if ev.kind == "country" {
         if let (Some(cs), Some(key)) = (state.sessions.get_mut(sid), ev.key.as_deref().filter(|k| !k.is_empty())) {
-            cs.country = Some(Country { name: or_empty(&ev.name).into(), key: key.into() });
+            cs.country = Some(Country { name: or_empty(&ev.name).into(), key: key.into(), by: ev.by.clone() });
         }
         return;
     }

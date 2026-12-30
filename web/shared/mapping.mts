@@ -497,6 +497,7 @@ export function sanitizeEvent(ev: Json | null | undefined): LabEvent | null {
     if (typeof ev.key !== 'string' || !SAFE_KEY.test(ev.key)) return null;
     out.key = ev.key;
     out.name = short(String(ev.name || ''), 32);
+    if (typeof ev.by === 'string' && SAFE_KEY.test(ev.by)) out.by = ev.by; // the session whose agent opened this one
     delete out.cwd;
   }
   if (ev.type === 'xmsg') {

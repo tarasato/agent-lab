@@ -47,8 +47,9 @@ export function foreignAgent(s: Pick<Session, 'agent'> | null | undefined): Agen
   return s && s.agent && s.agent !== 'claude' ? agentIdentity(s.agent) : null;
 }
 
-/** Name of a session's head: the agent's own name, `fallback` for Claude Code. */
-export function headName(s: Pick<Session, 'agent'> | null | undefined, fallback: string): string {
+/** Name of a session's head: the agent's own name, `fallback` for Claude Code. In a session that another agent opened it is
+ * the name which that one gave it, so that only what the user opened has a main agent. */
+export function headName(s: Pick<Session, 'agent' | 'country'> | null | undefined, fallback: string): string {
   const id = foreignAgent(s);
-  return id ? id.name : fallback;
+  return s?.country?.by ? s.country.name || fallback : id ? id.name : fallback;
 }

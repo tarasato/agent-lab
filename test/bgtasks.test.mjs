@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { JobReader, jobDetail, jobEvents, lastLine, outputEnd, progressOf, scriptsIn } from '../lib/bgtasks.mjs';
+import { JobReader, jobDetail, jobEvents, lastLine, outputEnd, progressOf, scriptsIn, startedIn } from '../lib/bgtasks.mjs';
 import { createState, applyEvent, snapshot, DONE_KEEP_MS, JOBS_MAX } from '../lib/state.mjs';
 import { sanitizeEvent } from '../lib/mapping.mjs';
 import { createLabServer, parseArgs } from '../server.mjs';
@@ -434,4 +434,14 @@ test('the server follows the jobs of the head and of its sub-agents', async (t) 
   assert.deepEqual(jobs().map((j) => j.state), ['running', 'done']);
   l.publish([{ ts: now + 6000, sid: SID, aid: 'main', type: 'session_end' }]);
   assert.deepEqual(jobs().map((j) => j.state), ['stopped', 'done']);
+});
+
+test('a session that an agent opened in another pane is known by its answer, and only by that', (t) => {
+  const line = (sid, name) => `{"id":"cli:agent:start","result":{"agent":{"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"${sid}"},"cwd":"/home/anna/app","name":"${name}","pane_id":"w1:p2"},"type":"agent_started"}}`;
+  assert.deepEqual(startedIn(`ok\n${line('c-1', 'reader')}\n${line('c-2', 'tester')}\n`), [{ sid: 'c-1', name: 'reader' }, { sid: 'c-2', name: 'tester' }]);
+  assert.deepEqual([startedIn('  ' + line('c-1', 'x')), startedIn(JSON.stringify(line('c-1', 'x'))), startedIn('{"id":"cli:agent:get","result":{}}'), startedIn('{"id":"cli:agent:start","error":"no pane"}')], [[], [], [], []], 'a text that quotes one, another command, one that failed');
+  const h = lab(t), say = (stdout) => fs.appendFileSync(h.main, JSON.stringify({ type: 'user', timestamp: new Date(T0 + 1000).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: '' }] }, toolUseResult: { stdout } }) + '\n');
+  say(line('c-1', 'reader') + '\n' + line(SID, 'itself')); say(line('c-1', 'again')); h.round(2);
+  assert.deepEqual([...h.reader.starts], [['c-1', { by: SID, name: 'reader' }]]);
+  h.reader.update([]); assert.equal(h.reader.starts.size, 1, 'it stays known when the other one is gone');
 });

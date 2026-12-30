@@ -10,6 +10,7 @@ import { share } from '/lib/runs.mjs';
 import { agentCount, clock, colors, overNote, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { newPicture } from './canvas.js';
+import type { Flow } from './magic.js';
 import type { Lamp, Tall } from './relief.js';
 import type { Picture } from './canvas.js';
 import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
@@ -600,7 +601,7 @@ export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.islan
 
 /** A message on the line of an island: `u` = how far from the island it is, 0…1. */
 export interface LineMessage { u: number; inbound: boolean }
-export function fibre(g: Ctx2D, path: LinePath, color: string, t: number, pixel: number, working: number, messages: LineMessage[], still: boolean, sleeping = false) {
+export function fibre(g: Ctx2D, path: LinePath, color: string, flow: Flow, pixel: number, working: number, messages: LineMessage[], still: boolean, sleeping = false) {
   const unit = Math.max(1.25, Math.min(2, pixel));
   const { pts, length, at, connector } = path;
   const chip = pts[0], core = sleeping ? '#526579' : color;
@@ -641,8 +642,7 @@ export function fibre(g: Ctx2D, path: LinePath, color: string, t: number, pixel:
       }
       light(g, at(u * length), tint, 3 * unit);
     };
-    const n = Math.min(4, working);
-    for (let i = 0; i < n; i++) packet((t * 0.32 + i / n) % 1, false, color);
+    if (!sleeping) for (const c of flow.out.slice(0, 4)) if (c.on) packet(c.u, false, color);
     for (const m of messages) packet(m.u, m.inbound, gold);
   }
   g.restore();

@@ -109,6 +109,7 @@ export interface LabEvent {
   /** type 'country': key = hashed project folder, name = display name */
   key?: string;
   name?: string;
+  by?: string;
   /** type 'xmsg' */
   k?: string;
   toSid?: string;
@@ -206,7 +207,8 @@ export interface Session {
   homeRepo: string;
   /** agent kind; absent = Claude Code */
   agent?: string;
-  country?: { name: string; key: string };
+  /** `by`: the session whose agent opened this one */
+  country?: { name: string; key: string; by?: string };
 }
 
 export interface FeedEntry {

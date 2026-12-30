@@ -1032,6 +1032,7 @@ pub fn sanitize(ev: &Value, now: f64) -> Option<LabEvent> {
             let key = f("key").and_then(Value::as_str).filter(|k| safe_key(k))?;
             out.key = Some(key.into());
             out.name = Some(short(&text_or_empty(f("name")), 32));
+            out.by = f("by").and_then(Value::as_str).filter(|k| safe_key(k)).map(str::to_string);
             out.cwd = None;
         }
         "xmsg" => {

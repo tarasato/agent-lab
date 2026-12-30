@@ -221,13 +221,31 @@ export const BEAM_SPARKS = ['#ffffff', PALE, GOLD], CIRCLE_SPARKS = ['#ffffff', 
 
 // ------------------------------------------------------------ the ley-line
 
+/** What runs on a line: the places of its comets and of the spark that comes back, each 0…1 of the way. */
+export interface Flow { t: number; out: { u: number; on: boolean }[]; back: { u: number; on: boolean } }
+/** Where the comets of a line start: each new one goes into the widest gap, and the others stay where they are. */
+const STARTS = [0, 1 / 2, 1 / 4, 3 / 4, 1 / 8, 5 / 8];
+export const createFlow = (phase: number): Flow => ({ t: NaN, out: STARTS.map((s) => ({ u: (s + phase) % 1, on: false })), back: { u: (phase * 1.7) % 1, on: false } });
+/**
+ * Move it on to `seconds`. `speed`: of a comet, in lines per second. It changes how fast a comet goes from here, never where it is; one comes and goes
+ * only at an end of the line. The first look at a line finds it as if it had always run.
+ */
+export function flowOn(f: Flow, seconds: number, working: number, speed: number, down = 0): Flow {
+  const first = Number.isNaN(f.t), dt = first ? 0 : Math.max(0, Math.min(0.25, seconds - f.t));
+  f.t = seconds;
+  const go = (c: { u: number; on: boolean }, speed: number, wanted: boolean) => { c.u += dt * speed; if (c.u >= 1 || first) { c.u %= 1; c.on = wanted; } };
+  f.out.forEach((c, i) => go(c, speed, i < working));
+  go(f.back, 0.15 + 0.3 * clamp(down), down > 0.05);
+  return f;
+}
+
 export interface Ley {
   color: Color; sleeping: boolean;
   /** Agents at work in the village, the load of this machine and what its network receives (both 0…1). */
   working: number; cpu: number; down: number;
   messages: LineMessage[];
-  /** `phase`: no two lines are in step. `unit`: world px in a px of the screen, so that it shows from afar. */
-  phase: number; unit: number;
+  /** What runs on it (flowOn). `unit`: world px in a px of the screen, so that it shows from afar. */
+  flow: Flow; unit: number;
 }
 /**
  * The line from the crystal on the mast of a village to its port on the Datacenter: a thread of light in the colour of
@@ -254,8 +272,9 @@ export function drawLeyLine(g: Ctx2D, { pts, length, at }: LinePath, seconds: nu
       g.fillStyle = hexA(j > 1 ? c : '#ffffff', 1 - j * 0.12); g.fillRect(p.x - s / 2, p.y - s / 2, s, s);
     }
   };
-  const n = Math.min(6, l.working), speed = 0.12 + 0.35 * clamp(l.cpu);
-  for (let i = 0; i < n; i++) comet((t * speed + i / n + l.phase) % 1, color);
-  if (l.down > 0.05) comet(1 - (t * (0.15 + 0.3 * l.down) + l.phase * 1.7) % 1, '#9fe8ff', true, 3.5);
+  const { out, back } = still ? l.flow : flowOn(l.flow, seconds, l.working, 0.12 + 0.35 * clamp(l.cpu), l.down);
+  if (still) for (let i = 0, n = Math.min(STARTS.length, l.working); i < n; i++) comet((i + 0.5) / n, color);
+  else for (const c of out) if (c.on) comet(c.u, color);
+  if (still ? l.down > 0.05 : back.on) comet(still ? 0.6 : 1 - back.u, '#9fe8ff', true, 3.5);
   for (const m of l.messages) comet(still ? (m.inbound ? 0.75 : 0.2) : m.u, GOLD, m.inbound, 6);
 }

@@ -157,6 +157,12 @@ export function createWorld(env) {
     catch {
         return {};
     } })();
+    /** The session whose agent opened this one, by its name, or null: the user did. */
+    function starterOf(sid) {
+        const all = getState().sessions, by = all[sid]?.country?.by;
+        return by ? all[by]?.country?.name || all[by]?.label || by.slice(0, 8) : null;
+    }
+    const startedBy = (sid) => { const who = starterOf(sid); return who ? `<div class="sub">↳ ${esc(T.city.startedBy.replace('{}', who))}</div>` : ''; };
     const foldKey = (K) => (K.wc && K.wc.key) || K.sid;
     /** Folded = the compact banner. Default: open on a desktop, folded on a phone (tap to open). */
     const isFolded = (K) => { const v = boardFold[foldKey(K)]; return v ? v === 'fold' : view.width / dpr() < 480; };
@@ -1435,6 +1441,18 @@ export function createWorld(env) {
     }
     const electronic = (m) => countries.get(m.from.sid)?.node || countries.get(m.to.sid)?.node;
     /** What passes the line of an island to the Datacenter now, on its way from or to a computer node. */
+    const flows = new Map();
+    /** What runs on the line of a country goes on where it was, also when the map is laid out anew. */
+    function flowOf(sid) {
+        let f = flows.get(sid);
+        if (!f) {
+            for (const k of flows.keys())
+                if (!countries.has(k))
+                    flows.delete(k);
+            flows.set(sid, f = M.createFlow((A.hash(sid) % 100) / 100));
+        }
+        return f;
+    }
     function lineMessages(sid, nowP) {
         const out = [];
         for (const m of messengers) {
@@ -2768,7 +2786,7 @@ export function createWorld(env) {
                 continue;
             M.drawLeyLine(bctx, l.path, t, {
                 ...load, color: K.wc.color, sleeping: K.sleeping, working: boardCountries()[l.header]?.working ?? 0,
-                messages: lineMessages(l.sid, nowP), phase: (A.hash(l.sid) % 100) / 100, unit: Math.max(1, dpr() / k),
+                messages: lineMessages(l.sid, nowP), flow: flowOf(l.sid), unit: Math.max(1, dpr() / k),
             }, reduced.matches);
         }
         for (const { K, pad, age } of beams(nowP)) {
@@ -2935,7 +2953,7 @@ export function createWorld(env) {
                 continue;
             const messages = K.sleeping ? [] : lineMessages(l.sid, signalTime);
             const working = boardCountries()[l.header]?.working ?? 0;
-            NA.fibre(c, l.path, K.wc.color, t, D / k, working, messages, reduced.matches, K.sleeping);
+            NA.fibre(c, l.path, K.wc.color, M.flowOn(flowOf(l.sid), t, K.sleeping ? 0 : working, 0.32), D / k, working, messages, reduced.matches, K.sleeping);
         }
         c.restore();
         wildNames(c, k, D);
@@ -3551,7 +3569,7 @@ export function createWorld(env) {
             || W.spansAt(inSea, y / k, (y + h) / k).some(([a, z]) => a * k < x + w && z * k > x);
         // the island that the camera frames (null = all of them)
         const solo = dcFly ? '' : countries.size === 1 ? list[0].sid : flySid;
-        const starred = (K) => (choices.kept.has(foldKey(K)) ? '★ ' : '') + K.wc.name;
+        const starred = (K) => (choices.kept.has(foldKey(K)) ? '★ ' : '') + (starterOf(K.sid) ? '↳ ' : '') + K.wc.name;
         const byHand = (K) => boardFold[foldKey(K)] === 'open';
         const out = list.map((K) => {
             const s = getSession(K.sid);
@@ -4125,7 +4143,7 @@ export function createWorld(env) {
             const following = mode === 'follow' && followKey === selected.id;
             time = fmtDur((ag.endedAt || now()) - ag.startedAt);
             html = `<div class="row"><b>${esc(isHead ? headName(s, T.island.main) : names[ag.id] || ag.label || T.researcher)}</b>${!isHead && ag.agentType ? `<span class="type">${esc(ag.agentType)}</span>` : ''}<span class="time"></span>${closeX()}</div>
-        <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${where}${repo}
+        <div class="sub">${esc(T.city.country)}: ${esc(K.wc.name)}</div>${startedBy(K.sid)}${where}${repo}
         <div class="sub"><span class="st">${esc(ag.outcome ? T.runs[ag.outcome] : T.status[statusKey] || statusKey)}</span>${ag.status !== 'done' && st !== 'coffee' ? ` · ${esc((T.station[st] || st) + (ag.summary ? ' · ' + ag.summary : ''))}` : ''}</div>
         ${perm || tools || tok || rate ? `<div class="chips">${perm} ${tools} ${tok} ${rate}</div>` : ''}
         <div class="btns"><button type="button" data-act="thoughts" title="${esc(T.thoughts.open)}">${esc(T.thoughts.button)}</button><button type="button" data-act="calls" title="${esc(T.thoughts.openCalls)}">${esc(T.thoughts.calls)}</button>${selected.kind === 'agent' ? `<button type="button" data-act="follow">${esc(following ? T.city.unfollow : T.city.follow)}</button>` : ''}</div>`;
@@ -4201,7 +4219,7 @@ export function createWorld(env) {
             const st = countryStatus(s, now()), { main, subs } = crewStatus(s, now());
             const stTxt = `${T.city.status.ctx} ${st.ctx == null ? '—' : (st.ctxEst ? '≈' : '') + st.ctx + '%'} · ${st.cost == null ? '$—' : (st.costEst ? '≈' : '') + '$' + st.cost.toFixed(2)}${st.branch ? ' · ⎇ ' + st.branch : ''} · ${T.monitor.main}: ${main ? T.monitor[main] : '—'} · ${T.monitor.subs}: ${subs.total ? `${subs.working} ${T.monitor.working} · ${subs.idle} ${T.monitor.idle}${subs.waiting ? ` · ${subs.waiting} ${T.monitor.waiting}` : ''}` : T.monitor.none}`;
             html = `<div class="row"><i class="dot" style="background:${K.wc.color}"></i> <b>${esc(K.wc.name)}</b>${K.sleeping ? `<span class="type">${esc(T.city.asleep)}</span>` : ''}${closeX()}</div>
-        <div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div><div class="sub time"></div>
+        ${startedBy(K.sid)}<div class="sub">${esc(T.city.status.title)}: ${esc(stTxt)}</div><div class="sub time"></div>
         <div class="sub">${esc(T.city.repos)}:</div>${repoRows(s) || `<div class="sub">${esc(T.city.noRepos)}</div>`}
         <div class="btns"><button type="button" data-act="fly">${esc(T.city.flyHere)}</button></div>`;
             // who called a tool last: the main agent may rest while one of its sub-agents makes the island blink

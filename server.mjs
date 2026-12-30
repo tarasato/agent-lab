@@ -20,6 +20,7 @@ import { JobReader, jobDetail } from './lib/bgtasks.mjs';
 import { agentTranscript, readCall, readThoughts } from './lib/thoughts.mjs';
 import { createRepoResolver, PATHS_MAX } from './lib/repos.mjs';
 import { MAP, MAP_MAX, SETTINGS, isList, listPresets, maxBytes, readList, removeSound, saveSound, soundTarget } from './lib/sound-files.mjs';
+import { short } from './lib/redact.mjs';
 import { createNameCache, createScanner, countryOf, sessionIndex, resolveMarker, seenSet } from './lib/xsession.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -184,7 +185,8 @@ export function createLabServer(opts) {
       const f = countryFile(s.id);
       if (!f) continue;
       const c = countryOf(path.basename(path.dirname(f)), nameCache.get(f), s.label || '');
-      if (!s.country || s.country.name !== c.name || s.country.key !== c.key) out.push({ ts: now, sid: s.id, aid: 'main', type: 'country', name: c.name, key: c.key });
+      const start = jobs.starts.get(s.id), by = start?.by, name = (start && short(start.name, 32)) || c.name;
+      if (!s.country || s.country.name !== name || s.country.key !== c.key || s.country.by !== by) out.push({ ts: now, sid: s.id, aid: 'main', type: 'country', name, key: c.key, by });
     }
     return out;
   }

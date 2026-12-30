@@ -789,7 +789,7 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     if (b.more.length)
         text('+' + b.more.length, b.overflow, 21, gold);
 }
-export function fibre(g, path, color, t, pixel, working, messages, still, sleeping = false) {
+export function fibre(g, path, color, flow, pixel, working, messages, still, sleeping = false) {
     const unit = Math.max(1.25, Math.min(2, pixel));
     const { pts, length, at, connector } = path;
     const chip = pts[0], core = sleeping ? '#526579' : color;
@@ -849,9 +849,10 @@ export function fibre(g, path, color, t, pixel, working, messages, still, sleepi
             }
             light(g, at(u * length), tint, 3 * unit);
         };
-        const n = Math.min(4, working);
-        for (let i = 0; i < n; i++)
-            packet((t * 0.32 + i / n) % 1, false, color);
+        if (!sleeping)
+            for (const c of flow.out.slice(0, 4))
+                if (c.on)
+                    packet(c.u, false, color);
         for (const m of messages)
             packet(m.u, m.inbound, gold);
     }
