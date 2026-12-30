@@ -1,8 +1,9 @@
 import { ambientParts, beds, createAmbience, hear } from './ambient.js';
 import { callParts, createCalls } from './calls.js';
 import { message as morseMessage } from './morse.js';
+import { isAlarm, ring, siren } from './siren.js';
 import { Refused, deletePreset, deleteSound, isAudio, kinds, maxBytes, newPreset, openPreset, packPreset, readPresets, savePreset, saveSettings, soundData, soundUrl, takesOf, withSounds } from './presets.js';
-const priority = { failed: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
+const priority = { failed: 6, week: 5, quota: 4, main: 3, sub: 2, session: 1, spawn: 0 };
 const storageKey = 'agentlab.sounds';
 /** On another device: only what differs there from the computer that runs Agent Lab. */
 const ownKey = 'agentlab.sounds.own';
@@ -52,7 +53,7 @@ catch {
  */
 export function readSettings(computer, own = true) {
     // No preset chosen = the first one.
-    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, session: true, volume: 65,
+    const prefs = { muted: false, main: true, sub: true, spawn: true, failed: true, quota: true, week: true, session: true, volume: 65,
         preset: '', ambient: false, ambientVolume: 50, calls: false, callsVolume: 50,
         on: Object.fromEntries(parts.map(p => [p, true])),
         levels: Object.fromEntries([...kinds, ...parts].map(k => [k, 100])) };
@@ -133,7 +134,7 @@ export function soundEvents() {
     const early = new Set();
     const windows = new Map();
     function observe(sl, now) {
-        let crossed = false;
+        let crossed = null;
         for (const limit of ['five', 'seven']) {
             const sample = sl[limit];
             if (!sample || !Number.isFinite(sample.pct))
@@ -142,14 +143,14 @@ export function soundEvents() {
             const previous = windows.get(limit);
             if ((resets && resets * 1000 <= now) || (previous && resets < previous.resets))
                 continue;
-            const full = sample.pct >= 100;
+            const full = Math.round(sample.pct) >= 100; // what the card calls 100 %
             // A first sample (even 100%) establishes a baseline. Never rearm on a
             // lower reading from another session in the same window.
             if (previous?.resets === resets) {
                 if (previous.full)
                     continue;
                 if (full)
-                    crossed = true;
+                    crossed = limit === 'seven' ? 'week' : 'quota';
             }
             windows.set(limit, { resets, full });
         }
@@ -180,7 +181,7 @@ export function soundEvents() {
                     && (!ev.summary || ev.summary === 'start' || ev.summary === 'startup') ? 'session' : null;
             }
             if (ev.type === 'statusline') {
-                return !ev.silent && ev.ts > since && ev.sl && observe(ev.sl, ev.ts) ? 'quota' : null;
+                return !ev.silent && ev.ts > since && ev.sl ? observe(ev.sl, ev.ts) : null;
             }
             const who = ev.sid + ' ' + ev.aid;
             if ((ev.type === 'repo' || ev.type === 'usage') && !session?.agents[ev.aid])
@@ -241,7 +242,10 @@ export function mountSounds(bar, labels) {
     let here, computer, seen = '', sending;
     const last = {};
     const chosen = () => presets.find(p => p.id === prefs.preset) ?? presets[0];
-    const available = (kind) => takesOf(chosen(), kind).length > 0;
+    /** What an alert says. A preset without words for the week says there what it says for the five hours. */
+    const phrasesOf = (kind) => { const own = takesOf(chosen(), kind); return own.length || kind !== 'week' ? own : takesOf(chosen(), 'quota'); };
+    /** An alarm needs no file. */
+    const available = (kind) => isAlarm(kind) || phrasesOf(kind).length > 0;
     const button = document.createElement('button');
     button.type = 'button';
     button.id = 'sound-button';
@@ -454,7 +458,7 @@ export function mountSounds(bar, labels) {
             const kind = b.dataset.files;
             const list = b.parentElement.nextElementSibling;
             // Without a sound there is only something to see for those who may add one.
-            b.disabled = !mayEdit && !available(kind);
+            b.disabled = !mayEdit && !takesOf(preset, kind).length;
             const open = !b.disabled && b.getAttribute('aria-expanded') === 'true';
             list.hidden = !open;
             b.textContent = open ? '▾' : '▸';
@@ -687,21 +691,34 @@ export function mountSounds(bar, labels) {
         clips.set(url, pending);
         return pending;
     }
+    /** The alarm, and then the words. */
+    function withAlarm(ctx, wave, words) {
+        const all = ctx.createBuffer(words?.numberOfChannels ?? 1, wave.length + (words?.length ?? 0), ctx.sampleRate);
+        for (let c = 0; c < all.numberOfChannels; c++) {
+            all.copyToChannel(wave, c);
+            if (words)
+                all.copyToChannel(words.getChannelData(c), c, wave.length);
+        }
+        return all;
+    }
     /** `beside`: it neither stops another sound nor is stopped by one. */
     async function play(kind, preview = false, only, random, beside = false) {
-        const ctx = context, preset = chosen(), phrases = takesOf(preset, kind);
-        if (!preset || !phrases.length || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind])))
+        const ctx = context, preset = chosen(), phrases = phrasesOf(kind), alarm = preview && !only && isAlarm(kind) ? kind : null;
+        if (!phrases.length && !alarm || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind])))
             return;
         if (preview)
             message = '';
         if (!beside)
             stop();
         const request = beside ? silenced : generation, over = () => request !== (beside ? silenced : generation);
-        const take = last[kind] = only ?? pickTake(phrases, last[kind], random);
+        const take = only ?? (phrases.length ? pickTake(phrases, last[kind], random) : undefined);
+        if (take)
+            last[kind] = take;
         try {
             if (preview && ctx.state !== 'running')
                 await ctx.resume();
-            const buffer = await clip(ctx, soundUrl(preset.id, take));
+            const words = preset && take ? alarm ? await clip(ctx, soundUrl(preset.id, take)).catch(() => null) : await clip(ctx, soundUrl(preset.id, take)) : null;
+            const buffer = alarm ? withAlarm(ctx, siren(alarm, ctx.sampleRate), words) : words;
             if (over() || ctx.state !== 'running')
                 return;
             const own = ctx.createGain(), playing = ctx.createBufferSource();
@@ -715,7 +732,7 @@ export function mountSounds(bar, labels) {
             own.connect(gain);
             playing.onended = () => { own.disconnect(); ringing.delete(playing); };
             playing.start();
-            for (const layer of [ambience, calls])
+            for (const layer of [ambience, calls, ringer])
                 layer?.duck(buffer.duration);
             render();
         }
@@ -724,6 +741,67 @@ export function mountSounds(bar, labels) {
                 status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
         }
     }
+    /* ---- the alarm of a limit: it goes on until somebody turns it off, for that limit until its reset ---- */
+    const offKey = 'agentlab.alarm.off';
+    const alarmButton = document.createElement('button');
+    alarmButton.type = 'button';
+    alarmButton.id = 'alarm-button';
+    alarmButton.hidden = true;
+    alarmButton.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <path d="M7 18v-6a5 5 0 0 1 10 0v6z" fill="currentColor"/><path d="M4 21h16"/><path class="waves" d="M12 2v2M4 5l2 2M20 5l-2 2M2 12h2M20 12h2"/><path class="slash" d="M4 3l16 16"/></svg>`;
+    button.after(alarmButton);
+    const waves = new Map();
+    let limits = [], ringer, rings = null, since = 0, clock = () => Date.now();
+    const nameOf = (l) => `${l.of}|${l.resets ?? ''}`, kindOf = (l) => l.of === 'seven' ? 'week' : 'quota';
+    let turnedOff = [];
+    const readOff = () => { try {
+        const is = JSON.parse(localStorage.getItem(offKey));
+        if (Array.isArray(is))
+            turnedOff = is;
+    }
+    catch { /* as it was here */ } };
+    function ringOn() {
+        readOff(); // another window may have turned it off
+        const may = (k) => prefs[k] && prefs.volume > 0 && prefs.levels[k] > 0, open = limits.filter(l => !turnedOff.includes(nameOf(l)) && may(kindOf(l)));
+        const kind = prefs.muted || context?.state !== 'running' || !open.length ? null : open.some(l => l.of === 'seven') ? 'week' : 'quota';
+        if (kind !== rings) {
+            ringer?.stop();
+            ringer = undefined;
+            rings = kind;
+            since = performance.now();
+            if (kind) {
+                let wave = waves.get(kind);
+                if (!wave) {
+                    const made = siren(kind, context.sampleRate);
+                    wave = context.createBuffer(1, made.length, context.sampleRate);
+                    wave.copyToChannel(made, 0);
+                    waves.set(kind, wave);
+                }
+                ringer = ring(context, gain, wave);
+            }
+        }
+        if (kind)
+            ringer.follow(clock(), prefs.levels[kind] / 100);
+        alarmButton.hidden = !limits.length;
+        alarmButton.classList.toggle('muted', !kind);
+        alarmButton.classList.toggle('week', limits.some(l => l.of === 'seven'));
+        alarmButton.title = kind ? labels.alarmOff : labels.alarmOn;
+        alarmButton.setAttribute('aria-label', alarmButton.title);
+    }
+    function pressAlarm() {
+        // The press itself may have unlocked the sound: that one turns nothing off.
+        const off = !!rings && performance.now() - since > 500;
+        turnedOff = off ? limits.map(nameOf) : [];
+        try {
+            localStorage.setItem(offKey, JSON.stringify(turnedOff));
+        }
+        catch { /* keep in memory */ }
+        ringOn();
+        // Everything is muted, or this alert is off: show where.
+        if (!off && !rings && context?.state === 'running' && panel.hidden)
+            button.click();
+    }
+    alarmButton.onclick = pressAlarm;
     const queue = soundQueue((kind, event) => void play(kind, false, undefined, drawsOf(event)));
     // Every new sub-agent is heard, also when many of them start at once.
     const births = soundRow(event => void play('spawn', false, undefined, drawsOf(event), true));
@@ -802,7 +880,10 @@ export function mountSounds(bar, labels) {
     });
     render();
     return {
-        close,
+        close, pressAlarm,
+        alarmRings: () => !!rings,
+        /** The limits that are used up now, and the clock that the lights follow. Asked for several times a second. */
+        alarm(now, at) { limits = now; clock = at; ringOn(); },
         reset(serverNow, sessions) { events.reset(serverNow, sessions); silence(); },
         /** Where the camera is, for the sounds of the map. */
         place(view, places, sky) {
@@ -820,11 +901,14 @@ export function mountSounds(bar, labels) {
             const kind = events.event(ev, session);
             if (context?.state !== 'running' || prefs.muted || !prefs.volume)
                 return;
-            if (!kind || !available(kind) || !prefs[kind] || !prefs.levels[kind])
+            if (!kind || !phrasesOf(kind).length || !prefs[kind] || !prefs.levels[kind])
                 return;
             const which = `${ev.sid}|${ev.aid}|${ev.ts}`;
             if (kind === 'spawn')
                 births.push(which);
+            // The alarm rings by itself (`alarm`). These are the words, after two blasts, beside whatever else sounds.
+            else if (isAlarm(kind))
+                setTimeout(() => void play(kind, false, undefined, drawsOf(which), true), 1800);
             else
                 queue.push(kind, which);
         },

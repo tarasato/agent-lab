@@ -24,6 +24,7 @@ import * as A from './art.js';
 import * as CA from './city-art.js';
 import * as N from './node.js';
 import * as NA from './node-art.js';
+import { drawLimit, limitLabel, limitLamps, limitOf } from './limit.js';
 import * as M from './magic.js';
 import { newPicture, screenContext } from './canvas.js';
 import * as G from './golems.js';
@@ -166,6 +167,9 @@ export function createWorld(env) {
     }
     const startedBy = (sid) => { const who = starterOf(sid); return who ? `<div class="sub">↳ ${esc(T.city.startedBy.replace('{}', who))}</div>` : ''; };
     const foldKey = (K) => (K.wc && K.wc.key) || K.sid;
+    const limitOn = (K, nowMs) => limitOf(getSession(K.sid), getState().sessions, nowMs);
+    /** Nobody can work without quota, so the board sleeps, unless somebody still does (on credits that were bought). */
+    const restsNow = (K, limit) => K.sleeping || !!limit && !Object.values(getSession(K.sid)?.agents || {}).some(a => a.status === 'working' || a.status === 'waiting');
     const skinOn = (K) => choices.skinOf(K.sid, foldKey(K)) || NA.ownSkin(K.city);
     /**
      * What was done to the board of an island is kept for its folder, so that the next session there finds it. Of two that
@@ -1901,6 +1905,11 @@ export function createWorld(env) {
             showTip(wildText(hit.id), r.left + p.x * kx, r.top + p.y * kx);
             return;
         }
+        if (hit?.kind === 'alarm') {
+            hideTip();
+            env.onAlarm?.();
+            return;
+        }
         if (hit && hit.kind === 'fold') {
             toggleFold(hit.sid);
             return;
@@ -2272,7 +2281,7 @@ export function createWorld(env) {
     // mouse hover over a control (landmark or compass button): its tooltip, like a title attribute
     let hoverTipKey = '';
     function hoverTip(h, e) {
-        const key = h && (['control', 'board', 'run', 'job', 'size', 'overflow', 'block', 'building', 'wild'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h))?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
+        const key = h && (['control', 'board', 'alarm', 'run', 'job', 'size', 'overflow', 'block', 'building', 'wild'].includes(h.kind) || (h.kind === 'agent' && countries.get(sidOf(h))?.node)) ? `${h.kind}/${h.sid || ''}/${h.id}/${h.act || ''}` : '';
         if (key === hoverTipKey)
             return;
         hoverTipKey = key;
@@ -2303,6 +2312,8 @@ export function createWorld(env) {
             const p = hit.act !== undefined ? run.phases[Number(hit.act)] : null;
             return [p ? p.name || T.runs.other : runTitle(run, T.runs), elapsed(p || run, now()), progress(p || run, T.runs)].join(' · ');
         }
+        if (hit.kind === 'alarm')
+            return env.alarmRings?.() ? T.sound.alarmOff : T.sound.alarmOn;
         if (hit.kind === 'size')
             return T.city.resize;
         if (hit.kind === 'job') {
@@ -2735,8 +2746,9 @@ export function createWorld(env) {
             stand(K.wc.x, K.wc.y);
             if (K.node) {
                 drawTall(tall, NA.nodeTall(K.node));
+                const limit = limitOn(K, nowMs);
                 if (dark)
-                    drawLamps(lamps, NA.nodeLamps(K.node, nowMs, effectiveStation, K.sleeping, skinOn(K)));
+                    drawLamps(lamps, [...NA.nodeLamps(K.node, nowMs, effectiveStation, restsNow(K, limit), skinOn(K)), ...(limit ? limitLamps(K.node, limit, nowMs, reduced.matches) : [])]);
                 continue;
             }
             if (!K.staticLayer)
@@ -2820,10 +2832,13 @@ export function createWorld(env) {
                 bctx.drawImage(layer, ox, oy, w, h);
             bctx.setTransform(bs, 0, 0, bs, ox, oy);
             if (K.node) {
-                NA.drawNode(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping);
-                NA.drawTalk(bctx, K.node, nowMs, reduced.matches, K.sleeping);
-                NA.drawTools(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping);
-                NA.drawFace(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping, skinOn(K), K.city.seed);
+                const limit = limitOn(K, nowMs), rests = restsNow(K, limit), still = reduced.matches;
+                NA.drawNode(bctx, K.node, nowMs, effectiveStation, still, rests);
+                NA.drawTalk(bctx, K.node, nowMs, still, rests);
+                NA.drawTools(bctx, K.node, nowMs, effectiveStation, still, rests);
+                NA.drawFace(bctx, K.node, nowMs, effectiveStation, still, rests, skinOn(K), K.city.seed);
+                if (limit)
+                    drawLimit(bctx, K.node, limit, nowMs, still);
                 continue;
             }
             CA.setLight(CA.lightOf(nightOf(K), K.sleeping));
@@ -3040,7 +3055,12 @@ export function createWorld(env) {
                 NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping);
                 if (K.node.bay)
                     NA.drawBay(c, K.node.bay, T, (aid) => jobBy(s, aid), nowMs, reduced.matches, (id) => isHot('job', K.sid, id));
-                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, K.sleeping, (sid) => countries.get(sid)?.wc?.name || getSession(sid)?.label || '');
+                const limit = limitOn(K, nowMs);
+                NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D, (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, restsNow(K, limit), (sid) => countries.get(sid)?.wc?.name || getSession(sid)?.label || '');
+                if (limit) {
+                    const r = limitLabel(c, K.node, limit, T.island.limit, nowMs, env.alarmRings?.());
+                    runHits.push({ kind: 'alarm', id: limit.of, sid: K.sid, ui: true, x: (ox + r.x - cam.x) * k, y: (oy + r.y - cam.y) * k, w: r.w * k, h: r.h * k });
+                }
                 c.restore();
                 continue;
             }

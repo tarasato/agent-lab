@@ -37,7 +37,7 @@ test('quota crosses once per limit and reset, across sessions and reconnects', (
   assert.equal(sample('five', 100, 10), 'quota');
   assert.equal(sample('five', 95, 10, { sid: 'a' }), null);
   assert.equal(sample('five', 100, 10), null);
-  assert.equal(sample('seven', 101, 10), 'quota');
+  assert.equal(sample('seven', 101, 10), 'week');
   events.reset(200, { a: { id: 'a', sl: { five: { pct: 95, resets: 10 } } } });
   assert.equal(sample('five', 100, 10), null);
   assert.equal(sample('five', 42, 20), null);
@@ -53,7 +53,7 @@ test('already full on snapshot or first reading is silent, both simultaneous lim
   assert.equal(send(99, 10), null);
   assert.equal(send(100, 10), null);
   assert.equal(send(99, 20), null);
-  assert.equal(send(100, 20), 'quota');
+  assert.equal(send(100, 20), 'week', 'the longer one');
   assert.equal(send(100, 20), null);
 });
 
@@ -253,9 +253,9 @@ test('the main agent is heard over a sub-agent that finishes with it', async () 
   assert.deepEqual(heard, ['main']);
 });
 
-test('batch priority is failed > quota > main > sub > session > spawn in either arrival order', async () => {
+test('batch priority is failed > week > quota > main > sub > session > spawn in either arrival order', async () => {
   const heard = [];
-  const order = ['failed', 'quota', 'main', 'sub', 'session', 'spawn'];
+  const order = ['failed', 'week', 'quota', 'main', 'sub', 'session', 'spawn'];
   for (let i = 0; i < order.length; ++i) {
     const q = soundQueue(kind => heard.push(kind));
     for (const kind of [...order.slice(i).reverse(), ...order.slice(i)]) q.push(kind);
@@ -280,7 +280,7 @@ test('settings survive unavailable storage and reject malformed preferences', (t
   assert.deepEqual(readSettings(), { ...defaults, volume: 100, muted: true, sub: false });
   stored.getItem = () => JSON.stringify({ muted: false, main: false, failed: false, sub: true, volume: 19 });
   assert.deepEqual(readSettings(), { muted: false, main: false, failed: false, sub: true, volume: 19,
-    preset: '', quota: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
+    preset: '', quota: true, week: true, session: true, spawn: true, ambient: false, ambientVolume: 50, calls: false, callsVolume: 50, on: defaults.on, levels: defaults.levels });
   assert.ok(Object.values(defaults.on).every((on) => on === true) && Object.values(defaults.levels).every((level) => level === 100));
   stored.getItem = () => JSON.stringify({ on: { morse: false, sea: 'no' }, levels: { morse: 150, main: 900, bells: -1, town: '80', what: 3 } });
   assert.deepEqual(readSettings(), { ...defaults, on: { ...defaults.on, morse: false }, levels: { ...defaults.levels, morse: 150, main: 200, bells: 0 } });
@@ -351,4 +351,20 @@ test('every device draws the same take for an event, once it has heard one', () 
   });
   for (const other of heard.slice(1)) assert.deepEqual(other.slice(5), heard[0].slice(5));
   assert.equal(new Set(heard[0]).size, 4);
+});
+
+test('the alarms: in step with the lights, two sounds of their own, without a click where they start over', async () => {
+  const { BLINK_MS, LOOP_S, isAlarm, offBy, placeAt, siren } = await import('../public/siren.js'), rate = 16000;
+  assert.deepEqual(['quota', 'week', 'main'].map(isAlarm), [true, true, false]);
+  const part = (w, from, to) => w.subarray(from * rate | 0, to * rate | 0), loud = w => Math.hypot(...w) / Math.sqrt(w.length);
+  const pitch = w => { let n = 0; for (let i = 1; i < w.length; i++) if (w[i - 1] < 0 && w[i] >= 0) n++; return n; };
+  const [five, week] = ['quota', 'week'].map(k => siren(k, rate)), on = BLINK_MS / 1000;
+  for (const w of [five, week]) {
+    assert.equal(w.length, LOOP_S * rate); assert.ok(w.every(v => Math.abs(v) <= 0.851));
+    for (let b = 0; b < LOOP_S; b += 2 * on) assert.ok(loud(part(w, b + 0.05, b + on - 0.05)) > 3 * loud(part(w, b + on + 0.15, b + 2 * on)), 'loud with the light, quiet without');
+    assert.ok(Math.abs(w[0] - w.at(-1)) < 0.15);
+  }
+  assert.ok(pitch(part(five, 0.1, 0.4)) > 1.3 * pitch(part(week, 0.1, 0.4)), 'the week is deeper');
+  assert.ok(Math.abs(placeAt(1798645697100) - (1798645697.1 % LOOP_S)) < 1e-3); assert.ok(LOOP_S * 1000 % (2 * BLINK_MS) === 0);
+  assert.ok(Math.abs(offBy(0.02, LOOP_S * 5000) - 0.02) < 1e-9 && Math.abs(offBy(LOOP_S - 0.02, 0) + 0.02) < 1e-9);
 });

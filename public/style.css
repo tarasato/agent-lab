@@ -331,6 +331,10 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }
 #sound-button.muted { color: var(--dim); }
 #sound-button.muted .waves, #sound-button:not(.muted) .slash { display: none; }
+.city-bar #alarm-button:not([hidden]) { display: grid; place-items: center; min-width: 34px; min-height: 32px; color: #ffcf1a; border-color: currentColor; }
+.city-bar #alarm-button.week { color: #ff5a55; }
+#alarm-button.muted .waves, #alarm-button:not(.muted) .slash { display: none; }
+#alarm-button.muted svg { opacity: .6; }
 #sound-panel {
   position: absolute; z-index: 5; top: 48px; right: 8px; width: min(330px, calc(100% - 16px));
   max-height: calc(100% - 56px); overflow: auto; overscroll-behavior: contain;
@@ -367,7 +371,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #sound-panel button[data-play] span { color: var(--cyan); }
 #sound-panel button:hover { border-color: var(--cyan); }
 #sound-panel button.sure { border-color: #ff6b6b; color: #ffb3b3; }
-#sound-panel :focus-visible, #sound-button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+#sound-panel :focus-visible, #sound-button:focus-visible, #alarm-button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 #sound-panel button:disabled { opacity: .45; cursor: default; }
 #sound-panel button[data-files] { min-width: 28px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: var(--cyan); }
 .sound-files { padding: 0 0 8px 6px; border-left: 2px solid #303959; margin-left: 13px; }
@@ -380,7 +384,7 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 .sound-import p { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--dim); }
 .sound-none { margin: 6px 0 10px; font-size: 13px; color: var(--dim); }
 @media (max-width: 600px), (pointer: coarse) {
-  .city-bar #sound-button, #sound-panel button { min-width: 44px; min-height: 44px; }
+  .city-bar #sound-button, .city-bar #alarm-button:not([hidden]), #sound-panel button { min-width: 44px; min-height: 44px; }
   #sound-panel .level { min-height: 40px; }
   #sound-panel button[data-play], #sound-panel button[data-try], #sound-panel .preset-row button { min-height: 44px; }
   #sound-panel select { min-height: 44px; }

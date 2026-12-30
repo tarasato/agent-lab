@@ -8,6 +8,7 @@ import { groupAgents, PHASE_COLORS } from '/lib/groups.mjs';
 import { assetAction, reloadAllowed, encodeUiState, decodeUiState, keepOpen, keepStale } from '/lib/live.mjs';
 import { longPress, sheetSnap, phoneLayout, LONG_PRESS_MS, TAP_SLOP, PHONE_MAX_W } from '/lib/touch.mjs';
 import { mountSounds } from './sounds.js';
+import { limitOf } from './limit.js';
 import { I18N } from './i18n.js';
 import { createHistory, pushSample, drawBtop, boardPartTip } from './btop.js';
 import { clock, colors, jobCounts, jobHTML, jobLine, lastOutput } from './runs.js';
@@ -59,6 +60,7 @@ const world = createWorld({
     onFocus: () => renderPanel(true),
     onSent: (sid, flashes, failed) => sounds.beep(sid, flashes, failed),
     onTalk: (sid, strokes, delay) => sounds.morse(sid, strokes, delay),
+    onAlarm: () => sounds.pressAlarm(), alarmRings: () => sounds.alarmRings(),
     onAct: (act) => landmarkAct(act),
     openThoughts: (sid, aid, calls) => openThoughts(sid, aid, calls),
     mountJob: (host, sid, job) => jobDetails.mount(host, 'card', sid, job),
@@ -68,6 +70,11 @@ const world = createWorld({
     controlState: () => ({ btop: btopOn, guide: !$('guide').hidden, panel: !$('main').classList.contains('log-hidden') }),
 });
 const sounds = mountSounds(document.querySelector('.city-bar'), T.sound);
+// An island that wears the barrier tape sounds the alarm, also while nobody looks at it.
+setInterval(() => {
+    const at = now(), { sessions } = world.state;
+    sounds.alarm(onMap(world.state, at, world.choices).map(s => limitOf(s, sessions, at)).filter(l => !!l), now);
+}, 250);
 /** A control was used (landmark or holo-compass): btop, the guide or the side panel (toggles). */
 function landmarkAct(act) {
     if (act === 'btop')

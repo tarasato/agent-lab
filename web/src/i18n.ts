@@ -13,7 +13,7 @@ export const I18N = {
       local: 'The command, its script and its output are shown in a browser on this machine only, unless the server runs with --lan-all.' },
     island: {
       style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
-      cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'Another agent',
+      cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'Another agent', limit: { five: '5 HR LIMIT', seven: 'WEEKLY LIMIT', resets: 'resets in {}' },
       stations: { microscope: 'Read', computer: 'Edit', flask: 'Run', centrifuge: 'Test', antenna: 'Web', tube: 'MCP', rocket: 'Ship', console: 'Think', summon: 'Spawn', talk: 'Chat', recycle: 'Compact' },
       places: { tavern: 'Rest', gate: 'Inbox' },
       // what each of these words stands for: the tooltip and the card of a block, and the guide
@@ -47,7 +47,7 @@ export const I18N = {
     sound: {
       preset: 'Preset', fresh: 'New', newPreset: 'New preset', name: 'Name', mine: 'My sounds', deletePreset: 'Delete this preset',
       none: 'No sounds yet. Add them with ▸ beside an alert.',
-      quota: 'Usage limit reached', session: 'New session',
+      quota: '5-hour limit reached', week: 'Weekly limit reached', alarmOff: 'Turn off the alarm', alarmOn: 'Turn on the alarm', session: 'New session',
       title: 'Sounds', off: 'Sounds off', close: 'Close sounds', muted: 'Mute all', main: 'Main work done',
       sub: 'Sub-agent done', spawn: 'Sub-agent created', failed: 'Work failed', volume: 'Volume', play: 'Play',
       ambient: 'Ambient sound', calls: 'A sound for every tool call', allAlerts: 'All alerts',
@@ -177,7 +177,7 @@ export const I18N = {
     sound: {
       preset: 'Preset', fresh: 'ใหม่', newPreset: 'สร้าง preset ใหม่', name: 'ชื่อ', mine: 'เสียงของฉัน', deletePreset: 'ลบ preset นี้',
       none: 'ยังไม่มีเสียง เพิ่มได้ด้วย ▸ ข้างการแจ้งเตือน',
-      quota: 'ใช้โควตาครบแล้ว', session: 'เริ่มเซสชันใหม่',
+      quota: 'ครบลิมิต 5 ชั่วโมง', week: 'ครบลิมิตรายสัปดาห์', alarmOff: 'ปิดเสียงเตือนลิมิต', alarmOn: 'เปิดเสียงเตือนลิมิต', session: 'เริ่มเซสชันใหม่',
       title: 'เสียง', off: 'ปิดเสียงอยู่', close: 'ปิดแผงเสียง', muted: 'ปิดเสียงทั้งหมด', main: 'งานหลักเสร็จแล้ว',
       sub: 'งานย่อยเสร็จแล้ว', spawn: 'สร้าง Sub-agent เพิ่ม', failed: 'งานล้มเหลว', volume: 'ระดับเสียง', play: 'ลองฟัง',
       ambient: 'เสียงบรรยากาศ', calls: 'เสียงทุกครั้งที่เรียกเครื่องมือ', allAlerts: 'แจ้งเตือนรวม',
@@ -199,7 +199,7 @@ export const I18N = {
     },
     island: {
       style: 'รูปแบบเกาะ', global: 'ทุกเกาะ', mixed: 'ผสม', random: 'สุ่ม', city: 'เมือง', node: 'โหนดคอมพิวเตอร์',
-      cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'เอเจนต์อื่น',
+      cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'เอเจนต์อื่น', limit: { five: 'ครบลิมิต 5 ชม.', seven: 'ครบลิมิตรายสัปดาห์', resets: 'รีเซ็ตใน {}' },
       stations: { microscope: 'อ่าน', computer: 'แก้ไข', flask: 'รัน', centrifuge: 'ทดสอบ', antenna: 'เว็บ', tube: 'MCP', rocket: 'ส่งงาน', console: 'คิด', summon: 'สร้าง', talk: 'คุย', recycle: 'ย่อบริบท' },
       places: { tavern: 'พัก', gate: 'ข้อความเข้า' },
       does: {

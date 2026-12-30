@@ -23,11 +23,11 @@ const icons = [
 ];
 /** The picture and the colour of each kind of work, for the signs of a village too. */
 export const signs = Object.fromEntries(stations.map((id, i) => [id, { icon: icons[i], color: accents[i] }]));
-function fill(g, x, y, w, h, color) {
+export function fill(g, x, y, w, h, color) {
     g.fillStyle = color;
     g.fillRect(Math.round(x), Math.round(y), w, h);
 }
-function bevel(g, x, y, w, h, c, d = 5) {
+export function bevel(g, x, y, w, h, c, d = 5) {
     fill(g, x + d, y, w - 2 * d, h, c);
     fill(g, x, y + d, w, h - 2 * d, c);
     fill(g, x + d / 2, y + d / 2, w - d, h - d, c);

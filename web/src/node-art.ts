@@ -34,10 +34,10 @@ const icons = [
 ];
 /** The picture and the colour of each kind of work, for the signs of a village too. */
 export const signs = Object.fromEntries(stations.map((id, i) => [id, { icon: icons[i], color: accents[i] }])) as Record<Station, { icon: string[]; color: string }>;
-function fill(g: Ctx2D, x: number, y: number, w: number, h: number, color: string) {
+export function fill(g: Ctx2D, x: number, y: number, w: number, h: number, color: string) {
   g.fillStyle = color; g.fillRect(Math.round(x), Math.round(y), w, h);
 }
-function bevel(g: Ctx2D, x: number, y: number, w: number, h: number, c: string, d = 5) {
+export function bevel(g: Ctx2D, x: number, y: number, w: number, h: number, c: string, d = 5) {
   fill(g, x + d, y, w - 2 * d, h, c); fill(g, x, y + d, w, h - 2 * d, c);
   fill(g, x + d / 2, y + d / 2, w - d, h - d, c);
 }
