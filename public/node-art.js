@@ -4,7 +4,7 @@ import { share } from '/lib/runs.mjs';
 import { agentCount, clock, colors, overNote, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { newPicture } from './canvas.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TALK_MS, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
 import { plain, skins } from './skins.js';
 const gold = '#ffd480', ink = '#06111f', mint = '#55ffce', white = '#eef8ff';
@@ -789,12 +789,15 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     if (b.more.length)
         text('+' + b.more.length, b.overflow, 21, gold);
 }
+const TRAVEL_MS = 1400;
+/** Are its ends lit now? They blink like the light of a network port; with reduced motion they are lit all the while. */
+export const talking = (talk, still) => !!talk && talk.age >= 0 && talk.age < TALK_MS && (still || !!flicker(talk.age % BURST));
 /**
  * The cable from a computer node to one that its agent opened: a jacket in the colour of the first, plugged into the top of
- * both chips. Lights run through it to the second. A fibre to the Datacenter is thinner and has the colour of its own node.
+ * both chips. The plugs blink while the two talk. Lights run through it to the second. A fibre to the Datacenter is thinner and has the colour of its own node.
  */
-export function patchCable(g, { pts, length, at }, color, seconds, pixel, asleep, still) {
-    const unit = Math.max(1.25, Math.min(2.6, pixel));
+export function patchCable(g, { pts, length, at }, color, seconds, pixel, asleep, still, talk = null) {
+    const unit = Math.max(1.25, Math.min(2.6, pixel)), lit = talking(talk, still);
     g.save();
     g.lineCap = 'round';
     g.lineJoin = 'round';
@@ -816,15 +819,28 @@ export function patchCable(g, { pts, length, at }, color, seconds, pixel, asleep
             }
         }
     g.globalAlpha = asleep ? 0.6 : 1;
+    if (talk && !still && talk.age < TRAVEL_MS) {
+        const u = talk.age / TRAVEL_MS;
+        g.globalAlpha = 1;
+        light(g, at((talk.back ? 1 - u : u) * length), gold, 5 * unit);
+    }
     for (const { x, y } of [pts[0], pts[pts.length - 1]]) { // a socket on the rim of the chip, the plug in it, and its boot
         bevel(g, x - 16, y - 12, 32, 20, ink, 4);
         bevel(g, x - 13, y - 9, 26, 14, '#b0c8da', 3);
+        if (lit) {
+            g.globalAlpha = 1;
+            const R = Math.max(30, 13 * pixel);
+            for (const [f, tint] of [[1, gold + '55'], [0.72, gold + 'aa'], [0.46, white]]) {
+                const r = R * f;
+                bevel(g, x - r, y - 16 - r, 2 * r, 2 * r, tint, r * 0.5);
+            }
+        } // it shows from afar
         fill(g, x - 9, y - 24, 18, 24, ink);
-        fill(g, x - 7, y - 22, 14, 21, '#dbe7f2');
+        fill(g, x - 7, y - 22, 14, 21, lit ? gold : '#dbe7f2');
         for (let i = 0; i < 3; i++)
             fill(g, x - 5 + i * 4, y - 7, 2, 6, gold);
         bevel(g, x - 8, y - 36, 16, 15, ink, 3);
-        fill(g, x - 6, y - 34, 12, 11, color);
+        fill(g, x - 6, y - 34, 12, 11, lit ? white : color);
         fill(g, x - 6, y - 30, 12, 2, ink);
         fill(g, x - 6, y - 26, 12, 2, ink);
     }

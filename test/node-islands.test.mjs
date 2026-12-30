@@ -707,3 +707,21 @@ test('Morse: both lines are lit while the key is down, and dark in between; redu
   assert.deepEqual(at(DOT + 10), ['', 'main,ann']);
   assert.deepEqual(at(10, true), ['', '']);
 });
+
+test('the ends of a cable blink when an order goes through it and when the answer comes back', () => {
+  const state = createState();
+  for (const sid of ['a', 'b']) applyEvent(state, sanitizeEvent({ ts, sid, aid: 'main', type: 'session' }));
+  const word = () => N.lastWord('a', 'b', state.sessions, state.links);
+  assert.equal(word().at, 0, 'nothing was said');
+  applyEvent(state, sanitizeEvent({ ts: ts + 1000, sid: 'b', aid: 'main', type: 'prompt' }));
+  assert.deepEqual(word(), { at: ts + 1000, back: false });
+  applyEvent(state, sanitizeEvent({ ts: ts + 2000, sid: 'b', aid: 'main', type: 'tool_start', tool: 'Read', station: 'microscope' }));
+  assert.deepEqual(word(), { at: ts + 1000, back: false }, 'work is not talk');
+  applyEvent(state, sanitizeEvent({ ts: ts + 9000, sid: 'b', aid: 'main', type: 'stop' }));
+  assert.deepEqual(word(), { at: ts + 9000, back: true });
+  const link = (from, to, at) => ({ k: from + at, from: { sid: from, aid: 'main' }, to: { sid: to, aid: 'main' }, kind: 'chat', at });
+  assert.deepEqual(N.lastWord('a', 'b', state.sessions, [link('b', 'x', ts + 99000), link('a', 'b', ts + 12000)]), { at: ts + 12000, back: false });
+  const seen = Array.from({ length: 400 }, (_, i) => art.talking({ age: i * 10, back: false }, false));
+  assert.ok(seen.includes(true) && seen.slice(0, 300).includes(false) && !seen.slice(320).includes(true), 'it blinks, and stops');
+  assert.ok(art.talking({ age: 200, back: false }, true), 'reduced motion: lit, no blinking'); assert.equal(art.talking(null, true), false);
+});

@@ -13,7 +13,7 @@ import { newPicture } from './canvas.js';
 import type { Flow } from './magic.js';
 import type { Lamp, Tall } from './relief.js';
 import type { Picture } from './canvas.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TRAVEL, USER } from './node.js';
+import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TALK_MS, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
 import { plain, skins, type Skin } from './skins.js';
 import type { Bay, Chip, LinePath, NodeBoard, PhaseBlock, Station } from './node.js';
@@ -599,12 +599,17 @@ export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.islan
   if (b.more.length) text('+' + b.more.length, b.overflow, 21, gold);
 }
 
+/** Something was said over a cable, `age` ms ago; `back`: by the one that was opened. */
+export interface Talk { age: number; back: boolean }
+const TRAVEL_MS = 1400;
+/** Are its ends lit now? They blink like the light of a network port; with reduced motion they are lit all the while. */
+export const talking = (talk: Talk | null, still: boolean): boolean => !!talk && talk.age >= 0 && talk.age < TALK_MS && (still || !!flicker(talk.age % BURST));
 /**
  * The cable from a computer node to one that its agent opened: a jacket in the colour of the first, plugged into the top of
- * both chips. Lights run through it to the second. A fibre to the Datacenter is thinner and has the colour of its own node.
+ * both chips. The plugs blink while the two talk. Lights run through it to the second. A fibre to the Datacenter is thinner and has the colour of its own node.
  */
-export function patchCable(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, color: string, seconds: number, pixel: number, asleep: boolean, still: boolean) {
-  const unit = Math.max(1.25, Math.min(2.6, pixel));
+export function patchCable(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, color: string, seconds: number, pixel: number, asleep: boolean, still: boolean, talk: Talk | null = null) {
+  const unit = Math.max(1.25, Math.min(2.6, pixel)), lit = talking(talk, still);
   g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.globalAlpha = asleep ? 0.6 : 1;
   for (const [w, c] of [[11, '#030a18'], [8.5, '#22324f'], [6, color]] as const) line(g, pts, c, w * unit);
   g.globalAlpha *= 0.4; g.translate(-unit, -unit); line(g, pts, white, 1.2 * unit); g.translate(unit, unit); g.globalAlpha = asleep ? 0.6 : 1;
@@ -613,11 +618,13 @@ export function patchCable(g: Ctx2D, { pts, length, at }: { pts: Point[]; length
     for (let j = 5; j >= 0; j--) { const p = at(Math.max(0, d - j * 4 * unit)), s = (3.4 - j * 0.4) * unit; g.globalAlpha = 1 - j * 0.16; fill(g, p.x - s / 2, p.y - s / 2, s, s, white); }
   }
   g.globalAlpha = asleep ? 0.6 : 1;
+  if (talk && !still && talk.age < TRAVEL_MS) { const u = talk.age / TRAVEL_MS; g.globalAlpha = 1; light(g, at((talk.back ? 1 - u : u) * length), gold, 5 * unit); }
   for (const { x, y } of [pts[0], pts[pts.length - 1]]) { // a socket on the rim of the chip, the plug in it, and its boot
     bevel(g, x - 16, y - 12, 32, 20, ink, 4); bevel(g, x - 13, y - 9, 26, 14, '#b0c8da', 3);
-    fill(g, x - 9, y - 24, 18, 24, ink); fill(g, x - 7, y - 22, 14, 21, '#dbe7f2');
+    if (lit) { g.globalAlpha = 1; const R = Math.max(30, 13 * pixel); for (const [f, tint] of [[1, gold + '55'], [0.72, gold + 'aa'], [0.46, white]] as const) { const r = R * f; bevel(g, x - r, y - 16 - r, 2 * r, 2 * r, tint, r * 0.5); } } // it shows from afar
+    fill(g, x - 9, y - 24, 18, 24, ink); fill(g, x - 7, y - 22, 14, 21, lit ? gold : '#dbe7f2');
     for (let i = 0; i < 3; i++) fill(g, x - 5 + i * 4, y - 7, 2, 6, gold);
-    bevel(g, x - 8, y - 36, 16, 15, ink, 3); fill(g, x - 6, y - 34, 12, 11, color); fill(g, x - 6, y - 30, 12, 2, ink); fill(g, x - 6, y - 26, 12, 2, ink);
+    bevel(g, x - 8, y - 36, 16, 15, ink, 3); fill(g, x - 6, y - 34, 12, 11, lit ? white : color); fill(g, x - 6, y - 30, 12, 2, ink); fill(g, x - 6, y - 26, 12, 2, ink);
   }
   g.restore();
 }

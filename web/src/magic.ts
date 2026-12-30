@@ -225,7 +225,7 @@ export const BEAM_SPARKS = ['#ffffff', PALE, GOLD], CIRCLE_SPARKS = ['#ffffff', 
  * The line from an island to one that its agent opened, in the colour of the first: beads run along it to the
  * other end. Not a ley-line and not a fibre, so that nobody takes it for the network. `unit`: world px in a px of the screen.
  */
-export function drawTether(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, seconds: number, color: Color, unit: number, asleep: boolean, still: boolean) {
+export function drawTether(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, seconds: number, color: Color, unit: number, asleep: boolean, still: boolean, lit = false) {
   g.save(); g.lineJoin = 'round'; g.lineCap = 'round'; g.globalAlpha = asleep ? 0.5 : 1;
   const path = (to: number) => { g.beginPath(); for (let d = 0; d < to; d += 8 * unit) { const p = at(d); g.lineTo(p.x, p.y); } const p = at(to); g.lineTo(p.x, p.y); };
   path(length);
@@ -235,7 +235,7 @@ export function drawTether(g: Ctx2D, { pts, length, at }: { pts: Point[]; length
   g.strokeStyle = '#ffffff'; g.lineWidth = 2 * unit; g.stroke();
   g.setLineDash([]);
   const dot = (p: Point, r: number, c: Color) => { g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r * unit, 0, Math.PI * 2); g.fill(); };
-  for (const p of [pts[0], pts[pts.length - 1]]) { dot(p, 8, DUSK); dot(p, 6, color); dot(p, 2.5, '#ffffff'); }
+  for (const p of [pts[0], pts[pts.length - 1]]) { if (lit) { g.globalAlpha = 1; dot(p, 16, hexA(GOLD, 0.35)); } dot(p, 8, DUSK); dot(p, 6, lit ? GOLD : color); dot(p, 2.5, '#ffffff'); }
   g.restore();
 }
 

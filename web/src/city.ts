@@ -2180,8 +2180,9 @@ export function createWorld(env: CityEnv) {
     for (const { from, to, path, cable } of tethers) {
       const A0 = countries.get(from), B = countries.get(to);
       if (!A0?.wc || !B || !C.inView(cam!, C.boundsOf(path.pts, 24)!, 0, aspect())) continue;
-      if (cable) NA.patchCable(c, path, A0.wc.color, t, D / k, B.sleeping, reduced.matches);
-      else M.drawTether(c, path, t, A0.wc.color, Math.max(1, D / k), B.sleeping, reduced.matches);
+      const word = N.lastWord(from, to, getState().sessions, getState().links), age = nowMs - word.at, talk = age >= 0 && age < N.TALK_MS ? { age, back: word.back } : null;
+      if (cable) NA.patchCable(c, path, A0.wc.color, t, D / k, B.sleeping, reduced.matches, talk);
+      else M.drawTether(c, path, t, A0.wc.color, Math.max(1, D / k), B.sleeping, reduced.matches, NA.talking(talk, reduced.matches));
     }
     c.restore();
     wildNames(c, k, D);

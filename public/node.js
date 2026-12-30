@@ -29,6 +29,24 @@ export function socket(wc, to) {
 }
 /** Where the `n`th cable to another node is plugged into the top of the chip: beside the fibre, which is in the middle. */
 export const chipSocket = (n) => ({ x: main.x + main.w / 2 + [46, -46, 82, -82][n % 4], y: main.y });
+/** How long the plugs of a cable blink after a word went through it: three bursts. */
+export const TALK_MS = 3 * BURST;
+/**
+ * The last word between a session and one that its agent opened: `back` = to the first. An order comes in as a prompt of the
+ * second, and the end of its turn is the answer (a command in the terminal leaves no message); messages count as well.
+ */
+export function lastWord(from, to, sessions, links = []) {
+    const s = sessions[to], main = s?.agents.main, order = s?.mail?.at || 0;
+    let word = { at: order, back: false };
+    if (order && main?.status === 'idle' && main.since > order)
+        word = { at: main.since, back: true };
+    for (const l of links) {
+        const back = l.from.sid === to && l.to.sid === from;
+        if (l.at > word.at && (back || (l.from.sid === from && l.to.sid === to)))
+            word = { at: l.at, back };
+    }
+    return word;
+}
 // A channel below the last station, above the first row of pins.
 const workflowY = 416, firstRow = 488;
 /** Connector to controller, in board coordinates: always into the middle of the top of the chip. From the side or from
