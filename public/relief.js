@@ -35,12 +35,27 @@ function spot(c) {
     }
     return cv;
 }
+/** A box of light: boxes in each other, so that it fades to its edge. */
+const RINGS = 9;
+function boxLight(g, { x, y, w = 0, h = 0, r, c, a }, strength) {
+    g.fillStyle = c;
+    for (let i = 0; i < RINGS; i++) {
+        const out = r * i / RINGS;
+        g.globalAlpha = Math.max(0, Math.min(1, a * strength * 2 * (RINGS - i) / (RINGS * (RINGS + 1))));
+        g.beginPath();
+        g.roundRect(x - w / 2 - out, y - h / 2 - out, w + 2 * out, h + 2 * out, 6 + out);
+        g.fill();
+    }
+}
 export function drawLamps(g, list, strength = 1) {
     g.globalCompositeOperation = 'lighter';
-    for (const l of list) {
-        g.globalAlpha = Math.max(0, Math.min(1, l.a * strength));
-        g.drawImage(spot(l.c), l.x - l.r, l.y - l.r * 0.8, l.r * 2, l.r * 1.6);
-    }
+    for (const l of list)
+        if (l.w)
+            boxLight(g, l, strength);
+        else {
+            g.globalAlpha = Math.max(0, Math.min(1, l.a * strength));
+            g.drawImage(spot(l.c), l.x - l.r, l.y - l.r * 0.8, l.r * 2, l.r * 1.6);
+        }
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
 }

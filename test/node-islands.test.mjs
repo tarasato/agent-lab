@@ -693,6 +693,7 @@ test('Morse: agents with each other, the user with the main agent, and nobody el
   assert.deepEqual(said(ts + 90_000), [['main', N.USER, '... -.-']]);
   const link = (from, to, at) => ({ k: 'k' + at, from: { sid: from, aid: 'main' }, to: { sid: to, aid: 'main' }, kind: 'xsession', at });
   assert.deepEqual(said(ts + 100_000, link('s', 'other', ts + 100_000)), [['main', N.FAR, K]]);
+  assert.equal(b.talk.at(-1).sid, 'other', 'and which session it is');
   assert.deepEqual(said(ts + 110_000, link('other', 's', ts + 110_000), link('x', 'y', ts + 110_000)), [[N.FAR, 'main', K]]);
 });
 
@@ -724,4 +725,73 @@ test('the ends of a cable blink when an order goes through it and when the answe
   const seen = Array.from({ length: 400 }, (_, i) => art.talking({ age: i * 10, back: false }, false));
   assert.ok(seen.includes(true) && seen.slice(0, 300).includes(false) && !seen.slice(320).includes(true), 'it blinks, and stops');
   assert.ok(art.talking({ age: 200, back: false }, true), 'reduced motion: lit, no blinking'); assert.equal(art.talking(null, true), false);
+});
+
+test('the face of the main agent looks to its work, blinks, and keeps still when it has to', () => {
+  const state = createState();
+  applyEvent(state, sanitizeEvent({ ts, sid: 's', aid: 'main', type: 'session' }));
+  const see = (type, fields, ms, still = false, asleep = false) => {
+    if (type) applyEvent(state, sanitizeEvent({ ts: ts + ms, sid: 's', aid: 'main', type, ...fields }));
+    const b = N.newBoard();
+    N.populate(b, state.sessions.s, ts + ms);
+    return Array.from({ length: 200 }, (_, i) => {
+      const rects = []; let fillStyle = '';
+      art.drawFace({ set fillStyle(c) { fillStyle = c; }, fillRect: (...r) => rects.push([fillStyle, ...r].join()) }, b, ts + ms + 5000 + i * 50, a => a.station, still, asleep, 'blue');
+      return rects.join(' ');
+    });
+  };
+  const kinds = list => new Set(list).size;
+  const left = see('tool_start', { tool: 'Read', station: 'microscope' }, 10), right = see('tool_start', { tool: 'Edit', station: 'computer' }, 20);
+  assert.ok(kinds(left) > 3 && kinds(right) > 3);
+  assert.notDeepEqual(left, right);
+  assert.ok(left.every(f => f.includes('#62edff,')) && right.every(f => f.includes('#ff9b63,')), 'the colour of the tool');
+  assert.equal(kinds(see('', {}, 30, true)), 1, 'reduced motion');
+  assert.equal(kinds(see('', {}, 30, false, true)), 1, 'asleep');
+});
+
+test('a line shows who talks to whom, and where the user is', () => {
+  const state = createState(), b = N.newBoard();
+  event(state, 'main', 'prompt'); event(state, 'a1', 'agent_start', { label: 'Ann' });
+  const { s } = state.sessions, chat = N.blocks.find(k => k.id === 'talk');
+  // the name at the end outside of the board, or whether a line reaches the chip of Ann
+  const seen = (at, links) => {
+    N.populate(b, s, at, undefined, links); const list = [], pts = [], put = (x, y) => pts.push([x, y].join());
+    const g = { measureText, fillText(t) { list.push(t); }, fillRect() {}, strokeRect() {}, beginPath() {}, stroke() {}, moveTo: put, lineTo: put };
+    art.nodeLabels(g, b, I18N.en.island, 'Main agent', 1, 1, () => false, at + 10, false, sid => 'Session ' + sid);
+    art.drawTalk(g, b, at + 10, false, false);
+    const ann = N.toStation(b.chips.get('a1').box, chat)[0];
+    return list.slice(Object.keys(N.blocks).length + 2).join() || (pts.includes([ann.x, ann.y].join()) ? '-> Ann' : pts.length ? 'lost' : '');
+  };
+  assert.equal(seen(ts), '');
+  s.talk = { from: 'main', to: 'a1', kind: 'task', at: ts + 100 };
+  assert.equal(seen(ts + 100), '-> Ann');
+  assert.equal(seen(ts + 60_000), '', 'gone after a while');
+  s.mail = { at: ts + 70_000, source: 'telegram' };
+  assert.equal(seen(ts + 70_000), 'Telegram');
+  s.mail = { at: ts + 90_000, source: 'terminal' };
+  assert.equal(seen(ts + 90_000), 'Terminal');
+  event(state, 'main', 'tool_start', { ts: ts + 110_000, tool: 'mcp__plugin_telegram_telegram__reply', station: 'tube' });
+  assert.equal(seen(ts + 110_000), 'Telegram', 'the answer goes where the tool sends it');
+  s.talk = { from: 'main', to: '', kind: 'task', at: ts + 130_000 };
+  assert.equal(seen(ts + 130_000), 'Another agent');
+  assert.equal(seen(ts + 130_500, [{ k: 'k', from: { sid: 's', aid: 'main' }, to: { sid: 'x', aid: 'main' }, kind: 'xsession', at: ts + 130_400 }]), 'Session x', 'the link tells it a moment later');
+});
+
+test('the picture of every tool moves while it is used, and only then', () => {
+  for (const { id } of N.blocks) {
+    const state = createState(), b = N.newBoard();
+    event(state, 'main', 'tool_start', { tool: 'X', station: id }); N.populate(b, state.sessions.s, ts);
+    const look = (now, still = false, asleep = false) => { const list = []; art.drawTools({ set fillStyle(c) { list.push(c); }, fillRect: (...r) => list.push(r.join()) }, b, now, a => a.station, still, asleep); return list.join(' '); };
+    const { x, y, w, h } = N.blocks.find(k => k.id === id), all = Array.from({ length: 60 }, (_, i) => look(ts + i * 130));
+    assert.ok(new Set(all).size > 1, id); assert.equal(look(ts, true) + look(ts, false, true), '');
+    for (const r of all.join(' ').split(' ').filter(p => p.includes(',')).map(p => p.split(',').map(Number))) assert.ok(r[0] >= x && r[1] >= y && r[0] + r[2] <= x + w && r[1] + r[3] <= y + h, id + ' stays in its block');
+  }
+});
+
+test('the face of the main agent shows that its last call failed', () => {
+  const state = createState(), b = N.newBoard(), { s } = (event(state, 'main', 'tool_start', { tool: 'X', station: 'flask' }), state.sessions);
+  const look = now => { const list = []; art.drawFace({ set fillStyle(c) { list.push(c); }, fillRect: (...r) => list.push(r.join()), beginPath() {}, rect: (...r) => list.push(r.join()), fill() {} }, b, now, a => a.station, true, false, 'cyan'); return list.join(' '); };
+  N.populate(b, s, ts); const well = look(ts);
+  event(state, 'main', 'tool_end', { ts: ts + 100, tool: 'X', station: 'flask', ok: false }); N.populate(b, s, ts + 100);
+  assert.notEqual(look(ts + 200), well); assert.equal(look(ts + 5000), well, 'and gets over it');
 });

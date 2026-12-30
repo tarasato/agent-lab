@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFrom, drawsOf, pickTake, readSettings, soundEvents, soundFor, soundQueue } from '../public/sounds.js';
+import { changedFrom, drawsOf, pickTake, readSettings, soundEvents, soundFor, soundQueue, soundRow } from '../public/sounds.js';
 import { I18N } from '../public/i18n.js';
 import { normalizeHook, sanitizeEvent } from '../lib/mapping.mjs';
 import { createState, applyEvent } from '../lib/state.mjs';
@@ -139,12 +139,38 @@ test('a new sub-agent sounds once, never for a duplicate, replay or silent start
   assert.equal(send('agent_start', { aid: 'old', ts: 99 }), null);
 });
 
+test('a new sub-agent sounds also when its repository or its usage is told first', () => {
+  const state = createState(), events = soundEvents();
+  events.reset(100);
+  const send = (type, fields = {}) => {
+    const ev = sanitizeEvent({ sid: 's', aid: 'kid', ts: 101, type, ...fields });
+    const kind = events.event(ev, state.sessions.s);
+    applyEvent(state, ev);
+    return kind;
+  };
+  const repo = { repo: { key: 'k', name: 'lab', branch: 'main', kind: 'repo' } };
+  assert.deepEqual([send('repo', repo), send('agent_start'), send('repo', repo), send('agent_start')], [null, 'spawn', null, null]);
+  assert.deepEqual([send('usage', { aid: 'two', tokens: { ctx: 5 } }), send('agent_start', { aid: 'two' })], [null, 'spawn']);
+  assert.deepEqual([send('repo', { ...repo, aid: 'old' }), send('agent_start', { aid: 'old', ts: 99 })], [null, null]);
+});
+
 test('a more important alert breaks the quiet period', async () => {
   const heard = [];
   const queue = soundQueue(k => heard.push(k));
   const flush = () => new Promise(resolve => setTimeout(resolve, 220));
   for (const k of ['spawn', 'spawn', 'failed', 'spawn']) { queue.push(k); await flush(); }
   assert.deepEqual(heard, ['spawn', 'failed']);
+});
+
+test('every new sub-agent is heard, one close after the other', async () => {
+  const heard = [], row = soundRow(e => heard.push(e));
+  for (const e of ['a', 'b', 'c']) row.push(e);
+  assert.deepEqual(heard, ['a']);
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.deepEqual(heard, ['a', 'b', 'c']);
+  row.push('d'); row.push('e'); row.clear();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.deepEqual(heard, ['a', 'b', 'c', 'd']);
 });
 
 test('Codex exec and interactive turns carry success or abort through sanitization', () => {

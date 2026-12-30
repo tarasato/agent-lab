@@ -4,11 +4,11 @@ import { share } from '/lib/runs.mjs';
 import { agentCount, clock, colors, overNote, jobCounts, jobNote, lasted, lastOutput, led, progress, elapsed, runTitle } from './runs.js';
 import { CPAL } from './city-art.js';
 import { newPicture } from './canvas.js';
-import { blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TALK_MS, TRAVEL, USER } from './node.js';
+import { LINGER, measured, blocks, branch, trunk, main, centre, between, toStation, activeStation, failed, stations, workOf, BURST, FAR, FLASHES, TALK_MS, TRAVEL, USER } from './node.js';
 import { keyed } from './morse.js';
 import { plain, skins } from './skins.js';
 const gold = '#ffd480', ink = '#06111f', mint = '#55ffce', white = '#eef8ff';
-const accents = ['#62edff', '#ff9b63', '#ffd477', '#b4f88b', '#bda0ff', '#ff90d1', '#ffb96c', '#63ffcf', '#83baff', '#97f5e1'];
+const accents = ['#62edff', '#ff9b63', '#ffd02e', '#b4f88b', '#bda0ff', '#ff90d1', '#ffb96c', '#63ffcf', '#83baff', '#97f5e1'];
 const icons = [
     ['111101111', '100111001', '100010001', '100010001', '100010001', '111101111', '000111000'],
     ['000000110', '000001011', '000010101', '000101010', '001010100', '010101000', '011110000', '111000000'],
@@ -193,18 +193,9 @@ export function buildNodeStatic(city, board, skin = ownSkin(city)) {
         fill(g, x + w - 14, y + 9, 6, 6, '#607382');
     });
     ic(g, main);
-    // The face on the main controller.
-    bevel(g, 462, 163, 76, 44, mint, 9);
-    bevel(g, 470, 170, 60, 28, ink, 6);
-    for (const x of [480, 510])
-        fill(g, x, 177, 10, 15, white);
-    fill(g, 497, 151, 6, 14, mint);
-    fill(g, 493, 147, 14, 8, mint);
-    for (const x of [452, 538])
-        fill(g, x, 174, 10, 22, mint);
     for (const x of [417, 564])
         for (let j = 0; j < 3; j++)
-            fill(g, x, 168 + j * 15, 19, 5, j === 1 ? mint : '#455d68');
+            fill(g, x, 168 + j * 15, 19, 5, '#455d68');
     g.save();
     g.translate(plug.x, plug.y);
     if (side)
@@ -270,10 +261,15 @@ export function nodeTall(b) {
         ...[...(b.bay ? [b.bay.box] : []), ...b.expansions.map(e => e.box)].map(r => on(r, 0, 4, 13)),
         ...(b.bay?.slots || []).map(s => on(s.box, 7)), ...b.expansions.flatMap(e => e.blocks.flatMap(p => p.chips.map(c => on(c.box, 6, 2))))];
 }
+/** The colour of the tool that the main agent uses, else that of its board. */
+function faceColor(b, effective, skin, asleep) {
+    const a = b.chips.get('main')?.agent, st = !asleep && a ? activeStation(a, effective(a)) : null;
+    return st ? signs[st].color : skins[skin].face;
+}
 /** Its lights: the face of the main agent, the blocks where work is done, the chips and the cards of what runs. */
-export function nodeLamps(b, now, effective, asleep) {
-    const at = (r, reach, c, a) => ({ ...centre(r), r: reach + r.w / 2, c, a }), boards = [...(b.bay ? [b.bay.box] : []), ...b.expansions.map(e => e.box)];
-    const list = [at(main, 130, mint, asleep ? 0.25 : 0.7), ...boards.map(r => at(r, 60, '#2c8fd0', asleep ? 0.12 : 0.35))];
+export function nodeLamps(b, now, effective, asleep, skin) {
+    const at = (r, reach, c, a) => ({ ...centre(r), w: r.w, h: r.h, r: reach, c, a }), boards = [...(b.bay ? [b.bay.box] : []), ...b.expansions.map(e => e.box)];
+    const list = [at(main, 90, faceColor(b, effective, skin, asleep), asleep ? 0.25 : 0.55), ...boards.map(r => at(r, 60, '#2c8fd0', asleep ? 0.12 : 0.35))];
     if (asleep)
         return list;
     for (const c of b.chips.values()) {
@@ -282,9 +278,10 @@ export function nodeLamps(b, now, effective, asleep) {
             continue;
         if (c.slot >= 0)
             list.push(at(c.box, 46, p.color, 0.7));
-        if (p.block)
-            list.push(at(p.block, 70, p.color, 0.9));
     }
+    // one light for a block, however many agents work there: many of the same colour would add up to white
+    for (const [block, color] of litBlocks(b, now, effective))
+        list.push(at(block, 60, color, 0.7));
     for (const s of b.bay?.slots || [])
         if (s.job?.state === 'running')
             list.push(at(s.box, 30, colors.running, 0.5));
@@ -607,6 +604,79 @@ export function pulse(g, pts, color, u, still) {
     if (!still)
         light(g, along(pts, u), color);
 }
+/** A number from 0 to 1 that is always the same for `n`. */
+const dice = (n) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+/** Eyes that shut for a moment, and every fourth time twice. */
+const shut = (now) => {
+    const n = Math.floor(now / 3700), age = now - n * 3700 - dice(n) * 2500;
+    return age >= 0 && age < 130 || dice(n + 0.5) < 0.25 && age >= 260 && age < 390;
+};
+/** A colour in the dark: half of it, on the chip. */
+const dim = (c) => '#' + [1, 3, 5].map((i, k) => Math.round((parseInt(c.slice(i, i + 2), 16) + [9, 21, 36][k]) / 2).toString(16).padStart(2, '0')).join('');
+/** The face on the main controller, in the colour of the tool it uses, or of its board. It looks at the block where the main agent works and nods along, looks around when
+ * there is nothing to do, looks up when it waits for you, moves its mouth with the Morse key and sleeps with the node. */
+export function drawFace(g, b, now, effective, still, asleep, skin, seed = 0) {
+    const a = b.chips.get('main')?.agent, t = now + seed % 9973, waiting = a?.status === 'waiting', fail = !!a && failed(a, now);
+    const st = a && activeStation(a, effective(a)), block = blocks.find(k => k.id === st), said = still || asleep ? null : spoken(b, now);
+    const speaks = said?.from === 'main', glad = a?.status === 'idle' && now - a.since >= 0 && now - a.since < 4000;
+    let x = 0, y = 0, dx = 0, dy = 0;
+    if (!still && !asleep) {
+        const n = Math.floor(t / 1900);
+        if (waiting) {
+            dy = -3;
+            x = Math.floor(t / 600) % 2 ? 2 : -2;
+        }
+        else if (block) {
+            // now and then a look at something else
+            const to = dice(n) < 0.2 ? { x: 500, y: 300 } : centre(block);
+            dx = Math.sign(to.x - 500) * 7;
+            dy = Math.max(-3, Math.min(4, (to.y - 185) / 25));
+            y = Math.floor(t / 280) % 2 ? 2 : 0;
+        }
+        else {
+            dx = Math.round(dice(n) * 2 - 1) * 6;
+            dy = Math.round(dice(n + 0.3) * 2 - 1) * 2;
+            y = Math.floor(t / 1400) % 2 ? 1 : 0;
+        }
+        if (glad) {
+            dx = 0;
+            y = Math.floor(t / 180) % 2 ? -4 : 0;
+        }
+        if (fail) {
+            dx = dy = y = 0;
+            x = Math.floor(t / 110) % 2 ? 3 : -3;
+        } // it shakes its head
+    }
+    const own = faceColor(b, effective, skin, asleep), tint = asleep ? dim(own) : fail ? CPAL.red : own;
+    // the amber lamp flashes: on a golden face it would not stand out otherwise
+    const lamp = fail ? CPAL.red : waiting ? (still || t % 1200 < 800 ? CPAL.amber : ink) : speaks && said.on ? white : tint;
+    for (const side of [417, 564])
+        fill(g, side, 183, 19, 5, tint);
+    bevel(g, 462 + x, 163 + y, 76, 44, tint, 9);
+    bevel(g, 470 + x, 170 + y, 60, 28, ink, 6);
+    fill(g, 497 + x, 151 + y, 6, 14, tint);
+    fill(g, 493 + x, 147 + y, 14, 8, lamp);
+    for (const ear of [452, 538])
+        fill(g, ear + x, 174 + y, 10, 22, tint);
+    for (const eye of [480 + x + dx, 510 + x + dx]) {
+        const top = 177 + y + dy - (speaks ? 3 : 0);
+        if (fail && !asleep)
+            mark(g, ['10001', '01010', '00100', '01010', '10001'], eye - 2, 177 + y, 3, white);
+        else if (asleep || !still && !glad && shut(t))
+            fill(g, eye - 1, 185 + y, 12, 3, asleep ? '#9fc3cf' : white);
+        else if (glad) {
+            fill(g, eye, 180 + y, 10, 4, white);
+            fill(g, eye - 3, 184 + y, 4, 5, white);
+            fill(g, eye + 9, 184 + y, 4, 5, white);
+        }
+        else
+            fill(g, eye, top, 10, speaks ? 12 : 15, white);
+    }
+    if (fail && !asleep)
+        fill(g, 494 + x, 193 + y, 12, 3, white);
+    else if (speaks)
+        fill(g, 494 + x + dx / 2, (said.on ? 190 : 192) + y, 12, said.on ? 6 : 2, white);
+}
 const layers = new WeakMap();
 export const repaint = (b) => { layers.delete(b); };
 /** What the trace of a chip shows: where it leads, whether it has power and in which colour. A chip that
@@ -616,6 +686,108 @@ function power(c, now, effective) {
     const fail = failed(a, now);
     const i = blocks.findIndex(b => b.id === (st || c.lane));
     return { st, fail, waiting, on: !!st || waiting, block: blocks[i], color: waiting ? CPAL.amber : fail ? CPAL.red : i < 0 ? '#7991aa' : accents[i] };
+}
+/** The blocks where somebody works, each with its colour; red and amber win. */
+function litBlocks(b, now, effective) {
+    const lit = new Map();
+    for (const c of b.chips.values()) {
+        const p = c.end ? null : power(c, now, effective);
+        if (p?.block && p.on && lit.get(p.block) !== CPAL.red)
+            lit.set(p.block, p.color);
+    }
+    return lit;
+}
+const rest = [0, 0];
+const moving = {
+    // a page of the book turns
+    microscope: { dot: () => rest, extra: n => { const c = 7 - n % 10; return c > 0 && c !== 4 ? [1, 2, 3, 4].map(r => [c, r, white]) : []; } },
+    // the pencil writes a line
+    computer: { dot: (c, r, n) => [n % 8 / 2, n % 2 ? -0.5 : 0], extra: n => Array.from({ length: n % 8 >> 1 }, (_, i) => [i, 8, white]) },
+    // the prompt waits, and its cursor blinks
+    flask: { dot: (c, r, n) => c > 4 && r > 4 ? (n % 6 < 3 ? [0, 0, white] : null) : [n % 12 < 2 ? 0.5 : 0, 0] },
+    // it boils
+    centrifuge: { dot: (c, r, n) => r > 4 && (c + r + n) % 5 === 0 ? [0, 0, white] : rest, extra: n => [[4, 5 - n % 7, white], [n % 14 < 7 ? 3 : 5, 5 - (n + 3) % 7, white]] },
+    // the globe turns
+    antenna: { dot: (c, r) => r === 0 || r === 6 || r === 3 || c === 0 || c === 8 || (c === 1 || c === 7) && r % 4 === 1 ? rest : null,
+        extra: n => [1, 2, 4, 5].flatMap(r => [0, 4].map(k => (n / 2 + k) % 8 | 0).filter(c => c > (r % 4 === 1 ? 1 : 0) && c < 8 - (r % 4 === 1 ? 1 : 0)).map(c => [c, r, white])) },
+    // the plug goes in, and there is power
+    tube: { dot: (c, r, n) => [0, n % 10 < 3 ? -1 : 0, n % 10 > 2 && r > 3 && r === 4 + (n % 10 - 3 >> 1) ? white : undefined] },
+    // the rocket shakes over its flame
+    rocket: { dot: (c, r, n) => c < 2 && r > 5 ? (n % 2 ? [-0.5, 0.5, '#ffd02e'] : [0, 0, '#ff5a3c']) : [0.5 + n % 2 * 0.25, -0.5 - n % 2 * 0.25] },
+    // an idea: the bulb lights up
+    console: { dot: (c, r, n) => n % 12 < 5 && r < 6 ? [0, 0, white] : rest, extra: n => n % 12 < 5 ? [[-1, 1], [9, 1], [-1, 4], [9, 4]] : [] },
+    // the order goes down, and the new ones appear
+    summon: { dot: (c, r, n) => { const k = n % 14; return r > 5 && k < 4 ? null : [0, r > 5 && k === 4 ? -0.5 : 0, k < 7 && (k === r || k === r + 1) || r > 5 && k < 7 ? white : undefined]; } },
+    // somebody types
+    talk: { dot: (c, r, n) => r === 2 && c > 1 && c < 7 ? [0, n % 6 === c - 2 >> 1 ? -1 : 0, white] : rest },
+};
+const crossed = ['011000110', '011101110', '001111100', '000111000', '001111100', '011101110', '011000110'];
+const inside = new Map();
+/** The ground of a lit block: its tint over the dark of the package. */
+function groundOf(color) {
+    let c = inside.get(color);
+    if (!c)
+        inside.set(color, c = '#' + [1, 3, 5].map((i, k) => Math.round(parseInt(color.slice(i, i + 2), 16) * 0.157 + [18, 35, 54][k] * 0.843).toString(16).padStart(2, '0')).join(''));
+    return c;
+}
+/** The pictures of the tools in use move. With reduced motion they keep still. */
+export function drawTools(g, b, now, effective, still, asleep) {
+    if (still || asleep)
+        return;
+    const n = Math.floor(now / 130) % 5040; // all the rounds above fit in it
+    for (const [{ id, x, y, h }, color] of litBlocks(b, now, effective)) {
+        const { icon, color: own } = signs[id], { dot, extra } = moving[id], put = (c, r, to) => fill(g, x + 13 + c * 4, y + 11 + Math.round(r * 4), 4, 4, to);
+        fill(g, x + 7, y + 8, 46, h - 14, groundOf(color));
+        if (color === CPAL.red) {
+            // it failed: the picture jolts, and a cross takes its place
+            const cross = n % 8 > 3, jolt = n % 2 ? 0.5 : -0.5;
+            (cross ? crossed : icon).forEach((row, r) => { for (let c = 0; c < row.length; c++)
+                if (row[c] === '1')
+                    put(c + jolt, r, cross ? white : CPAL.red); });
+            continue;
+        }
+        icon.forEach((row, r) => { for (let c = 0; c < row.length; c++)
+            if (row[c] === '1') {
+                const d = dot(c, r, n);
+                if (d)
+                    put(c + d[0], r + d[1], d[2] || own);
+            } });
+        for (const [c, r, to] of extra?.(n) || [])
+            put(c, r, to || own);
+    }
+}
+/** Where the line of a talk ends when the other side has no chip on this board: the user, or an agent of another session. */
+const outside = { x: 572, y: 373, w: 132, h: 42 };
+const lastSaid = (b, now) => b.talk.filter(m => now >= m.at && now < m.end + LINGER).at(-1) || null;
+const here = (b, id) => { const c = b.chips.get(id); return c && !c.end ? c : null; };
+const farEnd = (b, m) => here(b, m.from) ? here(b, m.to) ? null : m.to : m.from;
+/** Who talks to whom: a line from the one over the Chat block to the other, and light that runs along it. It is bright
+ * while the Morse key is down. */
+export function drawTalk(g, b, now, still, asleep) {
+    const m = asleep ? null : lastSaid(b, now);
+    if (!m)
+        return;
+    const chat = blocks.find(k => k.id === 'talk'), tone = signs.talk.color, y = outside.y + outside.h / 2;
+    const leg = (id) => { const c = here(b, id); return c ? toStation(c.box, chat) : [{ x: outside.x + outside.w, y }, { x: chat.x, y }]; };
+    const pts = [...leg(m.from), ...leg(m.to).reverse()], path = measured(pts), on = !still && !!keyed(m.strokes, now - m.at);
+    line(g, pts, '#07101ce0', 12);
+    line(g, pts, tone + (on ? '70' : '40'), 20);
+    line(g, pts, tone, on ? 9 : 6);
+    if (on)
+        line(g, pts, white, 4.5);
+    if (!still)
+        for (let d = (now - m.at) * 0.35 % 110; d < path.length; d += 110) {
+            const p = path.at(d);
+            fill(g, Math.round(p.x) - 6, Math.round(p.y) - 6, 12, 12, white);
+        }
+    g.strokeStyle = tone;
+    g.lineWidth = 4;
+    g.strokeRect(chat.x + 2, chat.y + 2, chat.w - 4, chat.h - 4);
+    if (!farEnd(b, m))
+        return;
+    const { x, y: top, w, h } = outside;
+    bevel(g, x - 3, top - 3, w + 6, h + 6, tone);
+    bevel(g, x + 1, top + 1, w - 2, h - 2, '#0b2030');
 }
 /** On a busy rack, reuse one transparent overlay for steady traces. What is being sent goes
  * on last so a later stroke on a shared bus cannot cover it. */
@@ -684,11 +856,9 @@ export function drawNode(ctx, b, now, effective, still, asleep) {
         else if (end)
             continue;
         if (slot < 0 && on) {
-            const aura = g.createRadialGradient(500, 183, 0, 500, 183, 80);
-            aura.addColorStop(0, color + '50');
-            aura.addColorStop(1, color + '00');
-            g.fillStyle = aura;
-            g.fillRect(420, 103, 160, 160);
+            // the chip lights up in its own shape, brighter to the middle
+            for (const d of [8, 22, 38])
+                bevel(g, r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d, color + '0c', 6);
         }
         fill(g, r.x + 14, r.y + 5, r.w - 28, 4, color);
         fill(g, r.x + 14, r.y + r.h - 8, r.w - 28, 3, color);
@@ -756,7 +926,7 @@ function taps(g, pts, color, on) {
         line(g, pts, '#5a3a22', 4);
     }
 }
-export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
+export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep, sessionName = () => '') {
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     const text = (s, r, size, color, dx = 0, dy = 0) => {
@@ -788,6 +958,11 @@ export function nodeLabels(g, b, strings, head, scale, dpr, hot, now, asleep) {
     }
     if (b.more.length)
         text('+' + b.more.length, b.overflow, 21, gold);
+    const m = asleep ? null : lastSaid(b, now), far = m && farEnd(b, m);
+    if (m && far) {
+        const name = m.via ? strings.via[m.via] : m.sid && sessionName(m.sid) || m.names[far === m.from ? 0 : 1] || strings.someone;
+        label(g, fit(g, name, outside.w - 16, outside.h - 6, 24), centre(outside).x, centre(outside).y, outside.w - 12, white);
+    }
 }
 const TRAVEL_MS = 1400;
 /** Are its ends lit now? They blink like the light of a network port; with reduced motion they are lit all the while. */

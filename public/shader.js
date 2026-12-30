@@ -81,8 +81,8 @@ void main() {
   vec2 at = crop.xy + v * crop.zw;
   vec3 warm = texture2D(lamps, at).rgb * lamp, day = light * (1.0 - 0.28 * cover) * (1.0 - 0.34 * cloud * (1.0 - 0.7 * cover));
   day *= mix(vec3(1.0), 0.2 + 0.18 * sky, shadow(at) * (1.0 - 0.85 * cover) * (1.0 - 0.5 * cloud) * (1.0 - self));
-  warm = linear(warm); warm /= 1.0 + 0.8 * warm; // where many lamps meet it is not brighter than bright
-  vec3 c = linear(own) * mix(day, vec3(1.05), self * 0.8) + mix(linear(own), vec3(dot(linear(own), vec3(0.3, 0.6, 0.1))), 0.3) * warm * 3.6 + warm * 0.12;
+  warm = linear(warm); warm /= 1.0 + 0.8 * max(warm.r, max(warm.g, warm.b)); // where many lamps meet it is not brighter than bright, and keeps its colour
+  vec3 c = linear(own) * mix(day, vec3(1.05), self * 0.8) + mix(linear(own), vec3(dot(linear(own), vec3(0.3, 0.6, 0.1))), 0.7) * warm * 2.8 * (1.0 - 0.85 * self) + warm * 0.26;
   c += linear(b) * glow * 1.5 + b * glow * 0.12;
   // shafts of light from the sun, which stands beyond a corner of the picture
   vec2 far = v * vec2(size.x / size.y, 1.0) - (vec2(0.5 * size.x / size.y, 0.5) + normalize(sun.xy) * 1.25);

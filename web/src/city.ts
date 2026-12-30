@@ -343,6 +343,7 @@ export function createWorld(env: CityEnv) {
   }
   const startedBy = (sid: string) => { const who = starterOf(sid); return who ? `<div class="sub">↳ ${esc(T.city.startedBy.replace('{}', who))}</div>` : ''; };
   const foldKey = (K: Country) => (K.wc && K.wc.key) || K.sid;
+  const skinOn = (K: Country) => choices.skinOf(K.sid, foldKey(K)) || NA.ownSkin(K.city!);
   /**
    * What was done to the board of an island is kept for its folder, so that the next session there finds it. Of two that
    * are open at once each has its own, under its session (null: nothing, whatever the folder has).
@@ -1805,7 +1806,7 @@ export function createWorld(env: CityEnv) {
    * dimmed copy of the same size. Always drawn stretched to city.w × city.h.
    */
   function layerOf(K: Country) {
-    if (!K.staticLayer) { K.staticLayer = K.node ? NA.buildNodeStatic(K.city!, K.node, choices.skinOf(K.sid, foldKey(K)) || undefined) : CA.buildCityStatic(K.city!, C.STATIC_MAX); K.sleepLayer = null; K.layerBuilds = (K.layerBuilds || 0) + 1; }
+    if (!K.staticLayer) { K.staticLayer = K.node ? NA.buildNodeStatic(K.city!, K.node, skinOn(K)) : CA.buildCityStatic(K.city!, C.STATIC_MAX); K.sleepLayer = null; K.layerBuilds = (K.layerBuilds || 0) + 1; }
     if (K.sleeping) { if (!K.sleepLayer) K.sleepLayer = CA.dimLayer(K.staticLayer); return K.sleepLayer; }
     return K.staticLayer;
   }
@@ -1982,7 +1983,7 @@ export function createWorld(env: CityEnv) {
       stand(K.wc.x, K.wc.y);
       if (K.node) {
         drawTall(tall, NA.nodeTall(K.node));
-        if (dark) drawLamps(lamps, NA.nodeLamps(K.node, nowMs, effectiveStation, K.sleeping));
+        if (dark) drawLamps(lamps, NA.nodeLamps(K.node, nowMs, effectiveStation, K.sleeping, skinOn(K)));
         continue;
       }
       if (!K.staticLayer) layerOf(K);
@@ -2046,7 +2047,7 @@ export function createWorld(env: CityEnv) {
         bctx.drawImage(K.smallLayer.cv, ox, oy);
       } else bctx.drawImage(layer, ox, oy, w, h);
       bctx.setTransform(bs, 0, 0, bs, ox, oy);
-      if (K.node) { NA.drawNode(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping); continue; }
+      if (K.node) { NA.drawNode(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping); NA.drawTalk(bctx, K.node, nowMs, reduced.matches, K.sleeping); NA.drawTools(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping); NA.drawFace(bctx, K.node, nowMs, effectiveStation, reduced.matches, K.sleeping, skinOn(K), K.city.seed); continue; }
       CA.setLight(CA.lightOf(nightOf(K), K.sleeping));
       drawCountry(K as LiveCountry, t, nowMs, nowP, { x: cam!.x - K.wc.x, y: cam!.y - K.wc.y, w: cam!.w });
       CA.setLight();
@@ -2202,7 +2203,7 @@ export function createWorld(env: CityEnv) {
         NA.drawExpansions(c, K.node, T.runs, nowMs, reduced.matches, K.sleeping);
         if (K.node.bay) NA.drawBay(c, K.node.bay, T, (aid) => jobBy(s, aid), nowMs, reduced.matches, (id) => isHot('job', K.sid, id));
         NA.nodeLabels(c, K.node, T.island, headName(s, T.island.main), k, D,
-          (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, K.sleeping);
+          (kind, id) => kind === 'agent' ? isHot(kind, undefined, K.sid + '/' + id) : isHot(kind, K.sid, id), nowMs, K.sleeping, (sid) => countries.get(sid)?.wc?.name || getSession(sid)?.label || '');
         c.restore(); continue;
       }
       // hovered / selected building outline

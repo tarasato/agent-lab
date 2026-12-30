@@ -24,8 +24,11 @@ test('relief: on a computer node the packages stand on the board, and what works
   ev('main', 'session'); N.populate(b, state.sessions.s, ts);
   const tall = art.nodeTall(b), board = tall[0];
   assert.ok(tall.slice(1, 12).every(t => t.z > board.z));
-  const lamps = asleep => art.nodeLamps(b, ts, a => a.station, asleep), calm = lamps(false).length;
+  const lamps = asleep => art.nodeLamps(b, ts, a => a.station, asleep, 'blue'), calm = lamps(false).length;
   ev('main', 'tool_start', { tool: 'Bash', station: 'flask' }); N.populate(b, state.sessions.s, ts);
   assert.equal(lamps(false).length, calm + 1, 'the block where it works');
+  for (const aid of ['k1', 'k2']) { ev(aid, 'agent_start'); ev(aid, 'tool_start', { tool: 'Bash', station: 'flask' }); }
+  N.populate(b, state.sessions.s, ts);
+  assert.equal(lamps(false).length, calm + 3, 'two more chips, and still one light for the block');
   assert.equal(lamps(true).length, calm, 'asleep: only the boards');
 });

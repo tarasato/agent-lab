@@ -108,6 +108,8 @@ export function soundFor(ev: LabEvent, session: Session | undefined, since: numb
 export function soundEvents() {
   let since = Infinity;
   const started = new Set<string>();
+  /** Sub-agents of which only the repository or the usage is known so far: their start can be told after it. */
+  const early = new Set<string>();
   const windows = new Map<string, { resets: number; full: boolean }>();
 
   function observe(sl: StatusLine, now: number) {
@@ -154,7 +156,9 @@ export function soundEvents() {
       if (ev.type === 'statusline') {
         return !ev.silent && ev.ts > since && ev.sl && observe(ev.sl, ev.ts) ? 'quota' : null;
       }
-      return soundFor(ev, session, since);
+      const who = ev.sid + ' ' + ev.aid;
+      if ((ev.type === 'repo' || ev.type === 'usage') && !session?.agents[ev.aid]) early.add(who);
+      return soundFor(ev, ev.type === 'agent_start' && early.delete(who) ? undefined : session, since);
     },
   };
 }
@@ -178,6 +182,20 @@ export function soundQueue(play: (kind: Kind, event: string) => void) {
       }, 160);
     },
     clear() { clearTimeout(timer); timer = undefined; next = null; },
+  };
+}
+
+/** One sound for each of them, one close after the other: the more there are, the faster. */
+export function soundRow(play: (event: string) => void) {
+  const row: string[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = () => {
+    timer = row.length ? setTimeout(next, Math.max(100, 300 - 10 * row.length)) : undefined;
+    if (timer) play(row.shift()!);
+  };
+  return {
+    push(event: string) { row.push(event); if (!timer) next(); },
+    clear() { clearTimeout(timer); timer = undefined; row.length = 0; },
   };
 }
 
@@ -375,7 +393,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
         listen.type = 'button';
         listen.textContent = '▶';
         listen.setAttribute('aria-label', `${labels.play} ${take}`);
-        listen.onclick = () => { queue.clear(); void play(kind, true, take); };
+        listen.onclick = () => { silence(); void play(kind, true, take); };
         row.append(listen, what);
         if (!mayEdit || !preset) return row;
         const remove = document.createElement('button');
@@ -430,8 +448,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   async function edit(change: () => Promise<string | void>) {
     if (editing) return;
     editing = true;
-    queue.clear();
-    stop();
+    silence();
     try { message = await change() ?? ''; } catch (error) {
       message = error instanceof Refused ? `${labels[error.why]} ${error.message}` : labels.failedToSave;
     }
@@ -530,6 +547,16 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     source?.stop();
     source = undefined;
   }
+  /** Sounds that ring on beside the others, and how often they were all stopped. */
+  const ringing = new Set<AudioBufferSourceNode>();
+  let silenced = 0;
+  /** Nothing is heard any more, and nothing is still to come. */
+  function silence() {
+    queue.clear(); births.clear(); stop();
+    silenced++;
+    for (const s of ringing) s.stop();
+    ringing.clear();
+  }
   function clip(ctx: AudioContext, url: string) {
     const cached = clips.get(url);
     if (cached) return cached;
@@ -546,31 +573,34 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     clips.set(url, pending);
     return pending;
   }
-  async function play(kind: Kind, preview = false, only?: string, random?: () => number) {
+  /** `beside`: it neither stops another sound nor is stopped by one. */
+  async function play(kind: Kind, preview = false, only?: string, random?: () => number, beside = false) {
     const ctx = context, preset = chosen(), phrases = takesOf(preset, kind);
     if (!preset || !phrases.length || !ctx || !gain || (!preview && (ctx.state !== 'running' || !prefs[kind] || prefs.muted || !prefs.volume || !prefs.levels[kind]))) return;
     if (preview) message = '';
-    stop();
-    const request = generation;
+    if (!beside) stop();
+    const request = beside ? silenced : generation, over = () => request !== (beside ? silenced : generation);
     const take = last[kind] = only ?? pickTake(phrases, last[kind], random);
     try {
       if (preview && ctx.state !== 'running') await ctx.resume();
       const buffer = await clip(ctx, soundUrl(preset.id, take));
-      if (request !== generation || ctx.state !== 'running') return;
-      source = ctx.createBufferSource();
-      source.buffer = buffer;
-      const own = ctx.createGain(), playing = source;
+      if (over() || ctx.state !== 'running') return;
+      const own = ctx.createGain(), playing = ctx.createBufferSource();
+      playing.buffer = buffer;
+      if (beside) ringing.add(playing); else source = playing;
       own.gain.value = prefs.levels[kind] / 100;
-      source.connect(own); own.connect(gain);
-      playing.onended = () => own.disconnect();
-      source.start();
+      playing.connect(own); own.connect(gain);
+      playing.onended = () => { own.disconnect(); ringing.delete(playing); };
+      playing.start();
       for (const layer of [ambience, calls]) layer?.duck(buffer.duration);
       render();
     } catch {
-      if (request === generation) status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
+      if (!over()) status.textContent = ctx.state === 'running' ? labels.error : labels.blocked;
     }
   }
   const queue = soundQueue((kind, event) => void play(kind, false, undefined, drawsOf(event)));
+  // Every new sub-agent is heard, also when many of them start at once.
+  const births = soundRow(event => void play('spawn', false, undefined, drawsOf(event), true));
   function save() {
     const own = here === false;
     try { localStorage.setItem(own ? ownKey : storageKey, JSON.stringify(own ? changedFrom(readSettings(computer ?? null, false), prefs) : prefs)); } catch { /* keep in memory */ }
@@ -585,8 +615,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   select.onchange = () => {
     prefs.preset = select.value;
     message = '';
-    queue.clear();
-    stop();
+    silence();
     save();
     renderPreset();
   };
@@ -594,8 +623,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
     const k = toggle.dataset.pref as Kind | 'muted' | typeof layers[number];
     toggle.onchange = () => {
       prefs[k] = toggle.checked;
-      queue.clear();
-      stop();
+      silence();
       save();
     };
   }
@@ -607,7 +635,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   }
   for (const b of panel.querySelectorAll<HTMLButtonElement>('[data-try]')) b.onclick = () => void tryPart(b.dataset.try as Part);
   for (const b of previews) {
-    b.onclick = () => { queue.clear(); void play(b.dataset.play as Kind, true); };
+    b.onclick = () => { silence(); void play(b.dataset.play as Kind, true); };
   }
   function close(restore = false) {
     panel.hidden = true;
@@ -634,7 +662,7 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
   render();
   return {
     close,
-    reset(serverNow: number, sessions?: Record<string, Session>) { events.reset(serverNow, sessions); queue.clear(); stop(); },
+    reset(serverNow: number, sessions?: Record<string, Session>) { events.reset(serverNow, sessions); silence(); },
     /** Where the camera is, for the sounds of the map. */
     place(view: View, places: Place[], sky?: Sky) {
       heard = hear(view, places, sky);
@@ -648,7 +676,9 @@ export function mountSounds(bar: HTMLElement, labels: Strings['sound']) {
       if (ev.type === 'tool_start' && events.live(ev)) calls?.note(ev.station, ev.sid);
       const kind = events.event(ev, session);
       if (context?.state !== 'running' || prefs.muted || !prefs.volume) return;
-      if (kind && available(kind) && prefs[kind] && prefs.levels[kind]) queue.push(kind, `${ev.sid}|${ev.aid}|${ev.ts}`);
+      if (!kind || !available(kind) || !prefs[kind] || !prefs.levels[kind]) return;
+      const which = `${ev.sid}|${ev.aid}|${ev.ts}`;
+      if (kind === 'spawn') births.push(which); else queue.push(kind, which);
     },
   };
 }

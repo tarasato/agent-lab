@@ -13,7 +13,7 @@ export const I18N = {
       local: 'The command, its script and its output are shown in a browser on this machine only, unless the server runs with --lan-all.' },
     island: {
       style: 'Island style', global: 'All islands', mixed: 'Mixed', random: 'Random', city: 'City', node: 'Computer node',
-      cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent',
+      cities: 'All cities', nodes: 'All computer nodes', more: 'More sub-agents', main: 'Main agent', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'Another agent',
       stations: { microscope: 'Read', computer: 'Edit', flask: 'Run', centrifuge: 'Test', antenna: 'Web', tube: 'MCP', rocket: 'Ship', console: 'Think', summon: 'Spawn', talk: 'Chat', recycle: 'Compact' },
       places: { tavern: 'Rest', gate: 'Inbox' },
       // what each of these words stands for: the tooltip and the card of a block, and the guide
@@ -199,7 +199,7 @@ export const I18N = {
     },
     island: {
       style: 'รูปแบบเกาะ', global: 'ทุกเกาะ', mixed: 'ผสม', random: 'สุ่ม', city: 'เมือง', node: 'โหนดคอมพิวเตอร์',
-      cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก',
+      cities: 'เมืองทุกเกาะ', nodes: 'โหนดคอมพิวเตอร์ทุกเกาะ', more: 'เอเจนต์ย่อยเพิ่มเติม', main: 'เอเจนต์หลัก', via: { terminal: 'Terminal', telegram: 'Telegram', channel: 'Channel' }, someone: 'เอเจนต์อื่น',
       stations: { microscope: 'อ่าน', computer: 'แก้ไข', flask: 'รัน', centrifuge: 'ทดสอบ', antenna: 'เว็บ', tube: 'MCP', rocket: 'ส่งงาน', console: 'คิด', summon: 'สร้าง', talk: 'คุย', recycle: 'ย่อบริบท' },
       places: { tavern: 'พัก', gate: 'ข้อความเข้า' },
       does: {

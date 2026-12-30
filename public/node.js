@@ -209,6 +209,8 @@ function bay({ jobs, seats, more }, top, clear) {
         slots: seats.map((job, i) => ({ job, box: { x: 76 + (i % cols) * (w + 16), y: y + 60 + Math.floor(i / cols) * row, w, h }, beat: -Infinity })) };
 }
 export const USER = '@user', FAR = '@far';
+/** How long the line of a message stays after its last stroke (ms). */
+export const LINGER = 4000;
 /** Tools that write to the user, or to others outside of the session. */
 const WRITES = /^mcp__.+__(reply|send_message|post_message)$/i;
 export function newBoard() {
@@ -224,39 +226,47 @@ function listen(b, s, now, links) {
     const main = s.agents.main, was = b.heard, status = main?.status || '';
     const far = links.filter(l => (l.from.sid === s.id) !== (l.to.sid === s.id)), link = Math.max(0, ...far.map(l => l.at));
     // counted, because a reply can share a snapshot with the calls that came right after it
-    const call = Object.entries(main?.tools || {}).reduce((n, [tool, times]) => n + (WRITES.test(tool) ? times : 0), 0);
-    b.heard = { talk: s.talk?.at || 0, mail: s.mail?.at || 0, call, link, status };
+    const count = (re) => Object.entries(main?.tools || {}).reduce((n, [tool, times]) => n + (WRITES.test(tool) && re.test(tool) ? times : 0), 0);
+    const call = count(/./), phone = count(/telegram/i), asked = s.mail?.source === 'telegram' || s.mail?.source === 'channel' ? s.mail.source : 'terminal';
+    b.heard = { talk: s.talk?.at || 0, mail: s.mail?.at || 0, call, link, status, phone };
     b.said = [];
-    b.talk = b.talk.filter(m => m.end > now - 4000);
+    b.talk = b.talk.filter(m => m.end > now - LINGER);
     if (!was)
         return; // a page that just opened has missed nothing
-    const say = (from, to, about) => {
+    const nameOf = (id) => b.names[id] || (id !== 'main' && s.agents[id]?.label) || '';
+    const say = (from, to, about, sid, via) => {
+        // the link to another session can come after the call that made it
+        const same = sid && b.talk.find(m => m.from === from && m.to === to && !m.sid && now - m.at < LINGER);
+        if (same) {
+            same.sid = sid;
+            return;
+        }
         // what belongs together is one message, and nobody listens to a long queue
         if (b.talk.some(m => m.from === from && m.to === to && now - m.at < 4000) || b.talk.filter(m => m.end > now).length > 1)
             return;
         const sign = to === USER ? 'OP' : to === FAR ? 'DX' : to === 'main' ? 'HQ' : callSign(b.names[to] || s.agents[to]?.label || '');
-        const strokes = message(sign, about), at = Math.max(now, ...b.talk.map(m => m.end + 250)), m = { from, to, at, end: at + strokes[strokes.length - 1].off, strokes };
+        const strokes = message(sign, about), at = Math.max(now, ...b.talk.map(m => m.end + 250)), m = { from, to, at, end: at + strokes[strokes.length - 1].off, strokes, names: [nameOf(from), nameOf(to)], ...(sid ? { sid } : {}), ...(via ? { via } : {}) };
         b.talk.push(m);
         b.said.push(m);
     };
     if (b.heard.mail > was.mail)
-        say(USER, 'main', 'K');
+        say(USER, 'main', 'K', undefined, asked);
     if (s.talk && b.heard.talk > was.talk && s.talk.to !== s.talk.from)
         say(s.talk.from, s.talk.to && s.agents[s.talk.to] ? s.talk.to : FAR, s.talk.kind === 'report' ? 'QSL' : 'K');
     if (link > was.link)
         for (const l of far)
             if (l.at > was.link) {
                 if (l.from.sid === s.id)
-                    say(l.from.aid, FAR, 'K');
+                    say(l.from.aid, FAR, 'K', l.to.sid);
                 else
-                    say(FAR, s.agents[l.to.aid] ? l.to.aid : 'main', 'K');
+                    say(FAR, s.agents[l.to.aid] ? l.to.aid : 'main', 'K', l.from.sid);
             }
     if (main && call > was.call)
-        say('main', USER, 'K');
+        say('main', USER, 'K', undefined, phone > was.phone ? 'telegram' : 'channel');
     else if (status !== was.status && status === 'waiting')
-        say('main', USER, '?');
+        say('main', USER, '?', undefined, 'terminal');
     else if (status === 'idle' && was.status === 'working' && !s.ended)
-        say('main', USER, 'SK'); // the end of the contact
+        say('main', USER, 'SK', undefined, asked); // the end of the contact
 }
 export function populate(b, s, now, runs = splitRuns(runsFor(s), now).visible, links = []) {
     listen(b, s, now, links);

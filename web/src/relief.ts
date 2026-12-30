@@ -5,8 +5,9 @@ import { newPicture, type Picture } from './canvas.js';
 
 /** A thing `z` world px tall that stands in a box; `cut`: how much of its corners is missing. */
 export interface Tall { x: number; y: number; w: number; h: number; z: number; cut?: number }
-/** A light: the middle, how far it reaches, its colour (#rrggbb) and strength (0…1). */
-export interface Lamp { x: number; y: number; r: number; c: string; a: number }
+/** A light: the middle, how far it reaches, its colour (#rrggbb) and strength (0…1). One with a `w` and
+ * an `h` shines in the shape of that box, and `r` px beyond it. */
+export interface Lamp { x: number; y: number; r: number; c: string; a: number; w?: number; h?: number }
 
 /** Grey for a height: 3 steps for each px, so 85 px are the most. */
 export const greyOf = (z: number) => { const n = Math.max(0, Math.min(255, Math.round(z * 3))); return `rgb(${n},${n},${n})`; };
@@ -33,9 +34,19 @@ function spot(c: string) {
   }
   return cv;
 }
+/** A box of light: boxes in each other, so that it fades to its edge. */
+const RINGS = 9;
+function boxLight(g: Ctx2D, { x, y, w = 0, h = 0, r, c, a }: Lamp, strength: number) {
+  g.fillStyle = c;
+  for (let i = 0; i < RINGS; i++) {
+    const out = r * i / RINGS;
+    g.globalAlpha = Math.max(0, Math.min(1, a * strength * 2 * (RINGS - i) / (RINGS * (RINGS + 1))));
+    g.beginPath(); g.roundRect(x - w / 2 - out, y - h / 2 - out, w + 2 * out, h + 2 * out, 6 + out); g.fill();
+  }
+}
 export function drawLamps(g: Ctx2D, list: readonly Lamp[], strength = 1) {
   g.globalCompositeOperation = 'lighter';
-  for (const l of list) { g.globalAlpha = Math.max(0, Math.min(1, l.a * strength)); g.drawImage(spot(l.c), l.x - l.r, l.y - l.r * 0.8, l.r * 2, l.r * 1.6); }
+  for (const l of list) if (l.w) boxLight(g, l, strength); else { g.globalAlpha = Math.max(0, Math.min(1, l.a * strength)); g.drawImage(spot(l.c), l.x - l.r, l.y - l.r * 0.8, l.r * 2, l.r * 1.6); }
   g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
 }
 /** The silhouettes of what `paint` draws, all of them `z` tall, laid over what `g` has where they are higher. */
