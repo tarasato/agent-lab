@@ -39,13 +39,18 @@ function puffOf(rgb) {
     g.fillRect(0, 0, 64, 64);
     return puff;
 }
+/** 0…1: how close the viewer is, by the world px across the view (`most` = the whole map). At 1 the clouds are above the camera: only their shadows are left. */
+export function nearness(across, most) {
+    const far = Math.min(2600, most * 0.8), u = Math.max(0, Math.min(1, (far - across) / (far * 0.35)));
+    return u * u * (3 - 2 * u);
+}
 /** Lightning: one flash every 11 s at most, and never a flicker. 0…1 = how bright, `n` = which one. */
 export function flash(t) {
     const n = Math.floor(t / 11), age = t - n * 11 - noise(n, 3) * 8;
     return { light: age < 0 || age > 0.7 ? 0 : (1 - age / 0.7) ** 2, n, age };
 }
 export function drawWeather(g, mix, sky, t, still) {
-    const { w, h, x, y, scale, dot } = sky, time = still ? 0 : t;
+    const { w, h, x, y, scale, dot, near = 0 } = sky, time = still ? 0 : t;
     const wet = Math.max(mix.rain, mix.storm);
     const shade = (color, a) => { if (a > 0.004) {
         g.globalAlpha = a;
@@ -94,7 +99,7 @@ export function drawWeather(g, mix, sky, t, still) {
         }
     }
     // clouds and fog lie over the map: they keep their size on it, within reason, and move on with the wind
-    const soft = (n, a, size, speed, flat, salt, dark) => {
+    const soft = (n, a, size, speed, flat, salt, shadow, seen) => {
         if (a <= 0.004)
             return;
         const unit = Math.max(scale, w / 1500), span = size * 2 * unit, W = w + 2 * span, H = h + 2 * span, ball = puffOf('224,233,249'), under = puffOf('4,9,24');
@@ -104,17 +109,17 @@ export function drawWeather(g, mix, sky, t, still) {
                 const s = size * unit * (0.7 + noise(i * 7 + j, salt + 3) * 0.7), px = cx + (noise(i * 7 + j, salt + 4) - 0.5) * size * 1.7 * unit, py = cy + (noise(i * 7 + j, salt + 5) - 0.5) * size * 0.5 * unit;
                 if (px + s + 30 * unit < 0 || px - s > w || py + s * flat + 80 * unit < 0 || py - s * flat > h)
                     continue; // nothing of it in view
-                if (dark) {
-                    g.globalAlpha = a * 0.7;
+                if (shadow > 0) {
+                    g.globalAlpha = a * shadow;
                     g.drawImage(under, px - s + 30 * unit, py - s * flat + 80 * unit, 2 * s, 2 * s * flat);
                 }
-                g.globalAlpha = a;
-                g.drawImage(ball, px - s, py - s * flat, 2 * s, 2 * s * flat);
+                if (seen > 0.004)
+                    g.globalAlpha = a * seen, g.drawImage(ball, px - s, py - s * flat, 2 * s, 2 * s * flat);
             }
         }
     };
-    soft(15, mix.clouds * 0.62 + mix.storm * 0.26 + mix.rain * 0.2, 170, 14, 0.5, 20, mix.clouds > 0.5);
-    soft(16, mix.fog * 0.34, 260, 7, 0.42, 40, false);
+    soft(15, mix.clouds * 0.62 + mix.storm * 0.26 + mix.rain * 0.2, 170, 14, 0.5, 20, 0.7 * mix.clouds * (1 - near) + 0.3 * near, 1 - near);
+    soft(16, mix.fog * 0.34, 260, 7, 0.42, 40, 0, 1);
     if (mix.storm > 0 && !still) {
         const { light, n } = flash(t);
         if (light > 0) {

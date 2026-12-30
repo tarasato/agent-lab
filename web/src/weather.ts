@@ -42,8 +42,13 @@ function puffOf(rgb: string) {
   g.fillStyle = r; g.fillRect(0, 0, 64, 64);
   return puff;
 }
-/** The view: its size, the camera's corner and the size of one drop, all in px of the picture. `scale` = px per world px. */
-export interface Sky { w: number; h: number; x: number; y: number; scale: number; dot: number }
+/** The view: its size, the camera's corner and the size of one drop, all in px of the picture. `scale` = px per world px, `near` = nearness(). */
+export interface Sky { w: number; h: number; x: number; y: number; scale: number; dot: number; near?: number }
+/** 0…1: how close the viewer is, by the world px across the view (`most` = the whole map). At 1 the clouds are above the camera: only their shadows are left. */
+export function nearness(across: number, most: number): number {
+  const far = Math.min(2600, most * 0.8), u = Math.max(0, Math.min(1, (far - across) / (far * 0.35)));
+  return u * u * (3 - 2 * u);
+}
 
 /** Lightning: one flash every 11 s at most, and never a flicker. 0…1 = how bright, `n` = which one. */
 export function flash(t: number): { light: number; n: number; age: number } {
@@ -52,7 +57,7 @@ export function flash(t: number): { light: number; n: number; age: number } {
 }
 
 export function drawWeather(g: Ctx2D, mix: Mix, sky: Sky, t: number, still: boolean) {
-  const { w, h, x, y, scale, dot } = sky, time = still ? 0 : t;
+  const { w, h, x, y, scale, dot, near = 0 } = sky, time = still ? 0 : t;
   const wet = Math.max(mix.rain, mix.storm);
   const shade = (color: string, a: number) => { if (a > 0.004) { g.globalAlpha = a; g.fillStyle = color; g.fillRect(0, 0, w, h); } };
   g.save();
@@ -93,7 +98,7 @@ export function drawWeather(g: Ctx2D, mix: Mix, sky: Sky, t: number, still: bool
     }
   }
   // clouds and fog lie over the map: they keep their size on it, within reason, and move on with the wind
-  const soft = (n: number, a: number, size: number, speed: number, flat: number, salt: number, dark: boolean) => {
+  const soft = (n: number, a: number, size: number, speed: number, flat: number, salt: number, shadow: number, seen: number) => {
     if (a <= 0.004) return;
     const unit = Math.max(scale, w / 1500), span = size * 2 * unit, W = w + 2 * span, H = h + 2 * span, ball = puffOf('224,233,249'), under = puffOf('4,9,24');
     for (let i = 0; i < n; i++) {
@@ -101,13 +106,13 @@ export function drawWeather(g: Ctx2D, mix: Mix, sky: Sky, t: number, still: bool
       for (let j = 0; j < 5; j++) {
         const s = size * unit * (0.7 + noise(i * 7 + j, salt + 3) * 0.7), px = cx + (noise(i * 7 + j, salt + 4) - 0.5) * size * 1.7 * unit, py = cy + (noise(i * 7 + j, salt + 5) - 0.5) * size * 0.5 * unit;
         if (px + s + 30 * unit < 0 || px - s > w || py + s * flat + 80 * unit < 0 || py - s * flat > h) continue; // nothing of it in view
-        if (dark) { g.globalAlpha = a * 0.7; g.drawImage(under, px - s + 30 * unit, py - s * flat + 80 * unit, 2 * s, 2 * s * flat); }
-        g.globalAlpha = a; g.drawImage(ball, px - s, py - s * flat, 2 * s, 2 * s * flat);
+        if (shadow > 0) { g.globalAlpha = a * shadow; g.drawImage(under, px - s + 30 * unit, py - s * flat + 80 * unit, 2 * s, 2 * s * flat); }
+        if (seen > 0.004) g.globalAlpha = a * seen, g.drawImage(ball, px - s, py - s * flat, 2 * s, 2 * s * flat);
       }
     }
   };
-  soft(15, mix.clouds * 0.62 + mix.storm * 0.26 + mix.rain * 0.2, 170, 14, 0.5, 20, mix.clouds > 0.5);
-  soft(16, mix.fog * 0.34, 260, 7, 0.42, 40, false);
+  soft(15, mix.clouds * 0.62 + mix.storm * 0.26 + mix.rain * 0.2, 170, 14, 0.5, 20, 0.7 * mix.clouds * (1 - near) + 0.3 * near, 1 - near);
+  soft(16, mix.fog * 0.34, 260, 7, 0.42, 40, 0, 1);
 
   if (mix.storm > 0 && !still) {
     const { light, n } = flash(t);

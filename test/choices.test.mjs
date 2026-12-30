@@ -10,7 +10,7 @@ register('data:text/javascript,' + encodeURIComponent(`export async function res
 const store = {};
 globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
 const { createChoices } = await import('../public/choices.js');
-const { weatherAt, kinds, modes, newMix, blend, flash, drawWeather, CYCLE_MS, RANDOM_MS } = await import('../public/weather.js');
+const { weatherAt, kinds, modes, newMix, blend, flash, drawWeather, nearness, CYCLE_MS, RANDOM_MS } = await import('../public/weather.js');
 
 test('choices are there again after a reload, and wrong ones are dropped', () => {
   const a = createChoices(true);
@@ -74,4 +74,12 @@ test('weather: lightning is rare, and still weather draws the same picture at an
   assert.deepEqual(paint(1, true), paint(77, true));
   assert.notDeepEqual(paint(1, false), paint(2, false));
   assert.ok(paint(1, false).flat().every((v) => typeof v !== 'number' || Number.isFinite(v)));
+});
+
+test('clouds: over the whole map they are there, close to an island only their shadows', () => {
+  const at = [4000, 2600, 2100, 1600, 400].map((w) => nearness(w, 5000));
+  assert.deepEqual([at[0], at[1], at[3], at[4]], [0, 0, 1, 1]); assert.ok(at[2] > 0 && at[2] < 1);
+  assert.deepEqual([nearness(1500, 1500), nearness(500, 1500)], [0, 1], 'a small map as well');
+  let n = 0; const order = (near) => { n = 0; const o = {}; const g = new Proxy(o, { get: (_, k) => o[k] ?? (() => { if (k === 'drawImage') n++; }) }); drawWeather(g, { ...newMix(), clouds: 1 }, { w: 1200, h: 800, x: 0, y: 0, scale: 1, dot: 1, near }, 1, false); return n; };
+  assert.ok(order(0) > 0); assert.equal(order(1), order(0) / 2, 'the shadows stay, the clouds are gone');
 });

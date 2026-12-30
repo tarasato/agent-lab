@@ -34,7 +34,7 @@ import { skins } from './skins.js';
 import { createSandbox, COLS, ROWS, STEP, TILE, TRIBES, tools } from './sandbox.js';
 import { createSandboxArt } from './sandbox-art.js';
 import { createShader, hourAt, lights } from './shader.js';
-import { flash, blend, drawWeather, kinds, modes, newMix, weatherAt } from './weather.js';
+import { flash, blend, drawWeather, kinds, modes, nearness, newMix, weatherAt } from './weather.js';
 import { renderBoardAt, boardParts, boardPartKey, boardPartTip, sysDisks, drawBoardLists, drawNvtop, createBoardCache, createHistory } from './btop.js';
 import { boardToWorld } from '/lib/board.mjs';
 import { drawLamps, drawTall, greyOf } from './relief.js';
@@ -2823,7 +2823,7 @@ export function createWorld(env) {
         bctx.setTransform(1, 0, 0, 1, 0, 0);
         const falls = env.islands && sky0.clear < 1, dot = Math.max(1, Math.round((1.4 * dpr() * bs) / k));
         if (falls && !lit)
-            drawWeather(bctx, sky0, { w: bw, h: bh, x: ix, y: iy, scale: bs, dot }, nowMs / 1000, reduced.matches);
+            drawWeather(bctx, sky0, { w: bw, h: bh, x: ix, y: iy, scale: bs, dot, near: nearness(cam.w, maxW()) }, nowMs / 1000, reduced.matches);
         vctx.setTransform(1, 0, 0, 1, 0, 0);
         vctx.imageSmoothingEnabled = false;
         vctx.fillStyle = CA.CPAL.void;
@@ -2835,7 +2835,7 @@ export function createWorld(env) {
                 time: reduced.matches ? 0 : t, light: choices.light, clock: nowMs / 1000, weather: sky0, ...reliefOf(bs, ix, iy, BW, BH, ch, nowMs, t) });
             if (falls && done) {
                 vctx.save();
-                drawWeather(vctx, sky0, { w: W0, h: H0, x: cam.x * k, y: cam.y * k, scale: k, dot: Math.max(1, Math.round((dot * k) / bs)) }, nowMs / 1000, reduced.matches);
+                drawWeather(vctx, sky0, { w: W0, h: H0, x: cam.x * k, y: cam.y * k, scale: k, dot: Math.max(1, Math.round((dot * k) / bs)), near: nearness(cam.w, maxW()) }, nowMs / 1000, reduced.matches);
                 vctx.restore();
             }
             vctx.imageSmoothingEnabled = false;
