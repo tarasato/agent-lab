@@ -706,6 +706,16 @@ impl Lab {
         crate::mapping::sanitize(&x, now)
     }
 
+    /// After a /clear the same process has a new session: who opened the old one opened this one too.
+    fn same_process(&mut self, sid: &str) {
+        let Some(pid) = self.sid_root.get(sid).filter(|_| !self.jobs.starts.contains_key(sid)) else { return };
+        let mut others = self.sid_root.iter().filter(|(other, p)| *p == pid && *other != sid);
+        let start = others.find_map(|(other, _)| self.jobs.starts.get(other).filter(|(by, _)| by != sid)).cloned();
+        if let Some(start) = start {
+            self.jobs.starts.insert(sid.to_string(), start);
+        }
+    }
+
     /// `countryEvents(now, only)`: `country` events for sessions whose name / key changed.
     pub fn country_events(&mut self, now: f64, only: Option<&str>) -> Vec<Value> {
         let mut out = Vec::new();
@@ -721,6 +731,7 @@ impl Lab {
             let dir =
                 f.parent().and_then(Path::file_name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
             let names = self.name_cache.get(&f);
+            self.same_process(&sid);
             let Some(s) = self.state.sessions.get(&sid) else { continue };
             let c = crate::xsession::country_of(&dir, names.as_ref(), &s.label);
             let start = self.jobs.starts.get(&sid);

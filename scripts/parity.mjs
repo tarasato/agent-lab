@@ -365,7 +365,7 @@ const worldFs = {
   aToCinder: (c) => append(c.files.A, [c.mk.asst([{ type: 'tool_use', id: 'x-ts5', name: 'SendMessage', input: { to: 'cinder', message: 'x' } }])]),
   aPartial: (c) => append(c.files.A, ['{"type":"assistant","timestamp":"' + iso(c.epoch) + '","message":{"id":"late","content":[{"type":"text","text":"late api_key=']),
   aComplete: (c) => append(c.files.A, ['qwertyuiop1234567890 done"}]}}\n', c.mk.asst([{ type: 'thinking', thinking: 'new thought, secret: s3cr3t-value-123' }])]),
-  aStarts: (c) => append(c.files.A, [{ ...c.mk.user([{ type: 'tool_result', tool_use_id: 'x-start', content: '' }]), toolUseResult: { stdout: ['first', SID_C, SID_B, SID_A].map((sid, i) => (i ? `{"id":"cli:agent:start","result":{"agent":{"agent_session":{"kind":"id","value":"${sid}"}${sid === SID_C ? ',"name":"tide-reader"' : ''}},"type":"agent_started"}}` : sid)).join('\n') } }]),
+  aStarts: (c) => append(c.files.A, [{ ...c.mk.user([{ type: 'tool_result', tool_use_id: 'x-start', content: '' }]), toolUseResult: { stdout: ['first', SID_C, SID_B, SID_A].map((sid, i) => (i ? `{"id":"cli:agent:${sid === SID_B ? 'prompt' : 'start'}","result":{"agent":{"agent_session":{"kind":"id","value":"${sid}"}${sid === SID_C ? ',"name":"tide-reader"' : ''},"terminal_id":"t${i}"}},"type":"agent_started"}}` : sid)).join('\n') } }]),
   headSwitch: (c) => fs.writeFileSync(path.join(c.git.repoA, '.git', 'HEAD'), 'ref: refs/heads/feat/switched\n'),
 };
 
@@ -935,10 +935,11 @@ const SCENARIOS = [
   },
   {
     id: 26, name: 'a session that an agent of another one opened: its name and who did', fixture: worldProjects,
-    steps: () => [
+    steps: (E) => [
       { name: 'after boot', advance: 5000 },
-      { name: 'A opens C (with a name) and B (without)', fs: worldFs.aStarts, advance: 5000 },
+      { name: 'A opens C, and asks B, which the user opened', fs: worldFs.aStarts, advance: 5000 },
       { name: 'the names follow', advance: 10000 },
+      { name: 'B is what C became after a /clear: the same process', http: [SID_C, SID_B].map((sid) => hook([ev(E, { sid, type: 'prompt', dt: 100 })], { ppid: 150 })), advance: 10000 },
       { name: 'the state', http: [{ path: '/api/state' }] },
     ],
   },

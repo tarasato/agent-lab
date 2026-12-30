@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -316,7 +317,7 @@ pub fn job_events<'a>(ses: &Session, jobs: impl IntoIterator<Item = &'a Found>, 
 static NEEDLES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     let tools = TOOLS.join("|");
     let src = format!(
-        r#""name":"(?:{tools})"|"backgroundTaskId":"|"toolUseResult":\{{"taskId":"|<task-notification>|"task_type":"|cli:agent:start"#
+        r#""name":"(?:{tools})"|"backgroundTaskId":"|"toolUseResult":\{{"taskId":"|<task-notification>|"task_type":"|cli:agent:"#
     );
     regex::bytes::Regex::new(&src).unwrap()
 });
@@ -334,13 +335,27 @@ fn marked(buf: &[u8], mut each: impl FnMut(&[u8])) {
 }
 
 /// `startedIn(text)`: the sessions that an agent opened in a pane of its terminal. `herdr agent start` answers with one
-/// line of JSON that has the id of the new session and the name that the agent gave it.
-pub fn started_in(text: &str) -> Vec<(String, String)> {
+/// line of JSON that has the id of the new session, its terminal and the name that the agent gave it. After a /clear there
+/// the terminal has another session: a later answer about it (`agent prompt`, `get`, `wait`) tells which.
+pub fn started_in(text: &str) -> Vec<Started> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"^\{"id":"cli:agent:(start|prompt|get|wait)","#, ""));
+    static TERM: LazyLock<Regex> = LazyLock::new(|| js_regex(r#""terminal_id":"([\w-]{1,64})""#, ""));
     static ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#""agent_session":\{[^{}]*"value":"([\w-]{1,64})""#, ""));
     static NAME: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"[,{]"name":"([^"\\]{1,64})""#, ""));
-    let lines = text.split(['\n', '\r']).filter(|l| l.starts_with(r#"{"id":"cli:agent:start","#));
     let one = |re: &Regex, l: &str| re.captures(l).map(|m| m[1].to_string());
-    lines.filter_map(|l| Some((one(&ID, l)?, one(&NAME, l).unwrap_or_default()))).collect()
+    let read = |l: &str| {
+        let opened = one(&LINE, l)? == "start";
+        Some(Started { sid: one(&ID, l)?, name: one(&NAME, l).unwrap_or_default(), term: one(&TERM, l), opened })
+    };
+    text.split(['\n', '\r']).filter_map(read).collect()
+}
+
+/// An answer about a session in a terminal; `opened`: this command opened it.
+pub struct Started {
+    pub sid: String,
+    pub name: String,
+    pub term: Option<String>,
+    pub opened: bool,
 }
 
 struct Call {
@@ -368,6 +383,8 @@ struct Jobs {
     ends: IndexMap<String, (&'static str, f64)>,
     /// sessions that its agents opened, and their names
     starts: Vec<(String, String)>,
+    /// the terminals they were opened in
+    terms: HashSet<String>,
     /// where the output files are
     dir: Option<PathBuf>,
 }
@@ -440,7 +457,14 @@ impl Jobs {
             }
             "user" => {
                 let Some(t) = field(&j, "toolUseResult").filter(|t| t.is_object()) else { return };
-                self.starts.extend(started_in(text(t, "stdout")));
+                for s in started_in(text(t, "stdout")) {
+                    if let Some(term) = s.term.clone().filter(|_| s.opened) {
+                        self.terms.insert(term);
+                    }
+                    if s.opened || s.term.is_some_and(|t| self.terms.contains(&t)) {
+                        self.starts.push((s.sid, s.name));
+                    }
+                }
                 if !text(t, "task_id").is_empty() && truthy(field(t, "task_type")) {
                     return self.over(text(t, "task_id"), "stopped", at);
                 }

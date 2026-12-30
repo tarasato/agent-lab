@@ -437,11 +437,14 @@ test('the server follows the jobs of the head and of its sub-agents', async (t) 
 });
 
 test('a session that an agent opened in another pane is known by its answer, and only by that', (t) => {
-  const line = (sid, name) => `{"id":"cli:agent:start","result":{"agent":{"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"${sid}"},"cwd":"/home/anna/app","name":"${name}","pane_id":"w1:p2"},"type":"agent_started"}}`;
-  assert.deepEqual(startedIn(`ok\n${line('c-1', 'reader')}\n${line('c-2', 'tester')}\n`), [{ sid: 'c-1', name: 'reader' }, { sid: 'c-2', name: 'tester' }]);
+  const line = (sid, name, term = 't1', cmd = 'start') => `{"id":"cli:agent:${cmd}","result":{"agent":{"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"${sid}"},"cwd":"/home/anna/app","name":"${name}","pane_id":"w1:p2","terminal_id":"${term}"},"type":"agent_started"}}`;
+  assert.deepEqual(startedIn(`ok\n${line('c-1', 'reader')}\n${line('c-2', 'tester')}\n`), [{ sid: 'c-1', name: 'reader', term: 't1', opened: true }, { sid: 'c-2', name: 'tester', term: 't1', opened: true }]);
   assert.deepEqual([startedIn('  ' + line('c-1', 'x')), startedIn(JSON.stringify(line('c-1', 'x'))), startedIn('{"id":"cli:agent:get","result":{}}'), startedIn('{"id":"cli:agent:start","error":"no pane"}')], [[], [], [], []], 'a text that quotes one, another command, one that failed');
   const h = lab(t), say = (stdout) => fs.appendFileSync(h.main, JSON.stringify({ type: 'user', timestamp: new Date(T0 + 1000).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: '' }] }, toolUseResult: { stdout } }) + '\n');
   say(line('c-1', 'reader') + '\n' + line(SID, 'itself')); say(line('c-1', 'again')); h.round(2);
   assert.deepEqual([...h.reader.starts], [['c-1', { by: SID, name: 'reader' }]]);
-  h.reader.update([]); assert.equal(h.reader.starts.size, 1, 'it stays known when the other one is gone');
+  // a /clear in that terminal: a later answer has the new id; an answer about a terminal that the user opened says nothing
+  say(line('c-3', 'reader', 't1', 'prompt') + '\n' + line('mine', 'app', 't2', 'prompt') + '\n' + line('c-9', 'x', 't1', 'list')); h.round(3);
+  assert.deepEqual([...h.reader.starts.keys()], ['c-1', 'c-3']);
+  h.reader.update([]); assert.equal(h.reader.starts.size, 2, 'it stays known when the other one is gone');
 });

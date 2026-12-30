@@ -178,6 +178,16 @@ export function createLabServer(opts) {
     if (!x || !xseen.add(x.k)) return null;
     return sanitizeEvent(x);
   }
+  /** After a /clear the same process has a new session: who opened the old one opened this one too. */
+  function sameProcess(sid) {
+    const pid = sidRoot.get(sid);
+    if (!pid) return undefined;
+    for (const [other, p] of sidRoot) {
+      const start = p === pid && other !== sid && jobs.starts.get(other);
+      if (start && start.by !== sid) { jobs.starts.set(sid, start); return start; }
+    }
+    return undefined;
+  }
   function countryEvents(now = Date.now(), only = null) {
     const out = [];
     for (const s of Object.values(state.sessions)) {
@@ -185,7 +195,7 @@ export function createLabServer(opts) {
       const f = countryFile(s.id);
       if (!f) continue;
       const c = countryOf(path.basename(path.dirname(f)), nameCache.get(f), s.label || '');
-      const start = jobs.starts.get(s.id), by = start?.by, name = (start && short(start.name, 32)) || c.name;
+      const start = jobs.starts.get(s.id) || sameProcess(s.id), by = start?.by, name = (start && short(start.name, 32)) || c.name;
       if (!s.country || s.country.name !== name || s.country.key !== c.key || s.country.by !== by) out.push({ ts: now, sid: s.id, aid: 'main', type: 'country', name, key: c.key, by });
     }
     return out;
