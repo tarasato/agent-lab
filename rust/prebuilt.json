@@ -1,11 +1,11 @@
 {
-  "tag": "v0.3.0",
-  "sources": "23a46dfcf5da",
+  "tag": "v0.3.1",
+  "sources": "1fa978012b1c",
   "sha256": {
-    "linux-x64": "7ec638420229f9b978d6d7f3a970c14672ebb1464ea438468bf6a0eeaf773cb8",
-    "linux-arm64": "ebc8e0e26ad286f27c8b48fd233e66b4858ff110682aca6650ba3ee87d84c784",
-    "win32-x64": "47284f029c09965f7bda930fcaf18ee2bfe53ddbf71fa523e8257d15b01b50ab",
-    "darwin-arm64": "e7e5288d2f2cf685a88b397c51817fc2e3b6dc168468b5fc8ae6edd88d115652",
-    "darwin-x64": "9f881a46c3ecef246d1eba6ec7f113a152297f9781481e52013e86e4f9346a19"
+    "linux-x64": "28ff42558da7e1a5977b468ab9244890345ebb134604dc33bff182636e7f9c70",
+    "linux-arm64": "c32e85c59df4d930e5bcc19acd1343737537c8d93e33e0034cacb721b42f1130",
+    "win32-x64": "a84eb5123d70410eb7ecf1cdbd5997b6f3e8e6b1f256b6f66aa8144a4350fa49",
+    "darwin-arm64": "312544e9ed078413e8d8beaef0a4893c4e1e66ab24fb9cc15ee3310d62f273bd",
+    "darwin-x64": "b7e9b3882c5c11467db0e165b94cb915dd533a11cf0bd390489d945e3e4a1865"
   }
 }
