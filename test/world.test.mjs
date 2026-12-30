@@ -471,18 +471,19 @@ test('the line to an island that an agent opened: from coast to coast, around th
   assert.ok(tether(from, from, [], map).length >= 2);
 });
 
-test('the cable between two computer nodes: edge to edge, around the others, side by side with its siblings', async () => {
+test('the cable between two computer nodes: up from one chip and down to the other, around the islands, side by side with its siblings', async () => {
   const { cableRoute } = await import('../lib/world.mjs');
   const map = { w: 5000, h: 4000 }, from = { x: 600, y: 1500, w: 940, h: 400 }, to = { x: 3400, y: 1500, w: 940, h: 400 }, dc = { x: 2100, y: 1400, w: 640, h: 500 };
-  const inside = (r, p) => p.x > r.x + 1 && p.x < r.x + r.w - 1 && p.y > r.y + 1 && p.y < r.y + r.h - 1;
-  const clear = (line, rs) => !line.some((p) => rs.some((r) => inside(r, p)));
-  const a = cableRoute(from, to, [dc], map), b = cableRoute(from, to, [dc], map, 1);
-  for (const line of [a, b]) assert.ok(clear(line, [from, to, dc]), 'not through the Datacenter');
-  const high = cableRoute(from, to, [dc, { x: 1700, y: 1950, w: 1500, h: 1900 }], map);
-  assert.ok(clear(high, [from, to, dc]) && Math.min(...high.map((p) => p.y)) < dc.y, 'over it when the way below is taken');
-  assert.ok(Math.abs(a[0].x - b[0].x) > 40 && Math.abs(Math.max(...a.map((p) => p.y)) - Math.max(...b.map((p) => p.y))) > 15, 'two cables lie side by side');
-  const up = { ...from, y: 900 }; const c = cableRoute(from, up, [dc], map);
-  assert.deepEqual([c[0].y, c.at(-1).y], [from.y, up.y + up.h], 'straight up to a neighbour');
-  const near = cableRoute(from, { ...to, x: 1700 }, [], map);
-  assert.deepEqual([near[0].x, near.at(-1).x], [1540, 1700], 'sideways to a neighbour');
+  const end = (land, n = 0) => ({ land, plug: { x: land.x + 500 + n * 40, y: land.y + 100 } });
+  const inside = (r, p) => p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
+  const crosses = (line, r) => line.some((p) => inside(r, p));
+  const a = cableRoute(end(from), end(to), [dc], map), b = cableRoute(end(from, 1), end(to), [dc], map, 1), top = (l) => Math.min(...l.map((p) => p.y));
+  for (const line of [a, b]) {
+    assert.ok(!crosses(line, dc), 'not through the Datacenter');
+    assert.ok(line[1].x === line[0].x && line[1].y < from.y && line.at(-2).x === line.at(-1).x && line.at(-2).y < to.y, 'out and in over the top edge');
+  }
+  assert.ok(Math.abs(top(a) - top(b)) > 15, 'two cables lie side by side');
+  const up = { ...from, y: 900 }, c = cableRoute(end(from), end(up), [dc], map);
+  assert.ok(top(c) < up.y && !c.slice(1, -1).some((p) => p.y > up.y && inside(up, p)), 'around a neighbour, to the top of its chip');
+  assert.ok(Math.max(...c.map((p) => p.x)) > up.x + up.w, 'by the east, where no board is');
 });

@@ -600,32 +600,24 @@ export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.islan
 }
 
 /**
- * The cable from a computer node to one that its agent opened: a jacket in the colour of the first, a plug in a socket at
- * both ends, and arrows that go the way of the order. A fibre to the Datacenter is thinner and has the colour of its own node.
+ * The cable from a computer node to one that its agent opened: a jacket in the colour of the first, plugged into the top of
+ * both chips. Lights run through it to the second. A fibre to the Datacenter is thinner and has the colour of its own node.
  */
 export function patchCable(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, color: string, seconds: number, pixel: number, asleep: boolean, still: boolean) {
-  const unit = Math.max(1.25, Math.min(2.6, pixel)), turn = (d: number, e: number) => { const p = at(d), q = at(e); return Math.atan2(q.y - p.y, q.x - p.x); };
+  const unit = Math.max(1.25, Math.min(2.6, pixel));
   g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.globalAlpha = asleep ? 0.6 : 1;
-  for (const [w, c] of [[13, '#030a18'], [10, '#22324f'], [7.5, color]] as const) line(g, pts, c, w * unit);
-  g.globalAlpha *= 0.35; g.translate(-1.4 * unit, -1.4 * unit); line(g, pts, white, 1.4 * unit); g.translate(1.4 * unit, 1.4 * unit); g.globalAlpha = asleep ? 0.6 : 1;
-  const step = 58 * unit, n = Math.max(1, Math.floor((length - 60) / step)), run = still || asleep ? 0.5 : (seconds * 0.55) % 1;
-  for (let i = 0; i < n; i++) {
-    const d = 30 + (i + run) * ((length - 60) / n), p = at(d);
-    g.save(); g.translate(p.x, p.y); g.rotate(turn(d - 2, d + 2)); g.scale(unit, unit);
-    g.globalAlpha *= Math.min(1, Math.min(d - 30, length - 30 - d) / 24 + 0.15);
-    const tip = [{ x: -3, y: -3.4 }, { x: 2, y: 0 }, { x: -3, y: 3.4 }]; line(g, tip, ink, 4.5); line(g, tip, white, 2);
-    g.restore();
+  for (const [w, c] of [[11, '#030a18'], [8.5, '#22324f'], [6, color]] as const) line(g, pts, c, w * unit);
+  g.globalAlpha *= 0.4; g.translate(-unit, -unit); line(g, pts, white, 1.2 * unit); g.translate(unit, unit); g.globalAlpha = asleep ? 0.6 : 1;
+  if (!still && !asleep) for (let i = 0, n = Math.max(1, Math.round(length / 420)); i < n; i++) {
+    const d = ((i + (seconds * 0.45) % 1) / n) * length;
+    for (let j = 5; j >= 0; j--) { const p = at(Math.max(0, d - j * 4 * unit)), s = (3.4 - j * 0.4) * unit; g.globalAlpha = 1 - j * 0.16; fill(g, p.x - s / 2, p.y - s / 2, s, s, white); }
   }
-  // the plug sits in its socket, straight on the edge of the board: a latch, a boot and two lights
-  for (const [p, a, lit] of [[pts[0], turn(0, 6), false], [pts[pts.length - 1], turn(length, length - 6), true]] as const) {
-    g.save(); g.translate(p.x, p.y); g.rotate(a);
-    bevel(g, -16, -22, 26, 44, ink, 4); bevel(g, -13, -19, 20, 38, '#8fa6bb', 3);
-    fill(g, -9, -14, 18, 28, ink); fill(g, -6, -11, 30, 22, '#dbe7f2'); fill(g, -6, -11, 30, 4, white);
-    for (let i = 0; i < 4; i++) fill(g, -4, -8 + i * 5, 8, 2, gold);
-    bevel(g, 22, -9, 18, 18, ink, 3); fill(g, 24, -7, 14, 14, color); fill(g, 28, -7, 2, 14, ink); fill(g, 33, -7, 2, 14, ink);
-    const on = lit ? CPAL.lime : gold;
-    for (const y of [-18, 14]) fill(g, 2, y, 4, 4, asleep ? '#526579' : on);
-    g.restore();
+  g.globalAlpha = asleep ? 0.6 : 1;
+  for (const { x, y } of [pts[0], pts[pts.length - 1]]) { // a socket on the rim of the chip, the plug in it, and its boot
+    bevel(g, x - 16, y - 12, 32, 20, ink, 4); bevel(g, x - 13, y - 9, 26, 14, '#b0c8da', 3);
+    fill(g, x - 9, y - 24, 18, 24, ink); fill(g, x - 7, y - 22, 14, 21, '#dbe7f2');
+    for (let i = 0; i < 3; i++) fill(g, x - 5 + i * 4, y - 7, 2, 6, gold);
+    bevel(g, x - 8, y - 36, 16, 15, ink, 3); fill(g, x - 6, y - 34, 12, 11, color); fill(g, x - 6, y - 30, 12, 2, ink); fill(g, x - 6, y - 26, 12, 2, ink);
   }
   g.restore();
 }

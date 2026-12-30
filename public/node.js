@@ -27,6 +27,8 @@ export function socket(wc, to) {
         return box(to.x < wc.x ? 34 : 966, 234, 36, 54);
     return to.y < wc.y ? port : box(440, wc.h - 32, 54, 32);
 }
+/** Where the `n`th cable to another node is plugged into the top of the chip: beside the fibre, which is in the middle. */
+export const chipSocket = (n) => ({ x: main.x + main.w / 2 + [46, -46, 82, -82][n % 4], y: main.y });
 // A channel below the last station, above the first row of pins.
 const workflowY = 416, firstRow = 488;
 /** Connector to controller, in board coordinates: always into the middle of the top of the chip. From the side or from

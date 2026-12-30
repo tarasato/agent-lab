@@ -270,7 +270,7 @@ export function rising(fx, p, spread, colors, speed) {
 export const BEAM_SPARKS = ['#ffffff', PALE, GOLD], CIRCLE_SPARKS = ['#ffffff', GLOW, ARCANE];
 // ------------------------------------------------------------ who opened whom
 /**
- * The line from an island to one that its agent opened, in the colour of the first: beads run along it to the arrow at the
+ * The line from an island to one that its agent opened, in the colour of the first: beads run along it to the
  * other end. Not a ley-line and not a fibre, so that nobody takes it for the network. `unit`: world px in a px of the screen.
  */
 export function drawTether(g, { pts, length, at }, seconds, color, unit, asleep, still) {
@@ -282,7 +282,7 @@ export function drawTether(g, { pts, length, at }, seconds, color, unit, asleep,
         const p = at(d);
         g.lineTo(p.x, p.y);
     } const p = at(to); g.lineTo(p.x, p.y); };
-    path(length - 8 * unit);
+    path(length);
     g.strokeStyle = DUSK;
     g.lineWidth = 7 * unit;
     g.stroke();
@@ -295,32 +295,11 @@ export function drawTether(g, { pts, length, at }, seconds, color, unit, asleep,
     g.lineWidth = 2 * unit;
     g.stroke();
     g.setLineDash([]);
-    const dot = (r, c) => { g.fillStyle = c; g.beginPath(); g.arc(pts[0].x, pts[0].y, r * unit, 0, Math.PI * 2); g.fill(); };
-    dot(8, DUSK);
-    dot(6, color);
-    dot(2.5, '#ffffff');
-    // one at the end, and one half way in case a board covers the end
-    for (const d of length > 120 * unit ? [length / 2, length] : [length]) {
-        const p = at(d), q = at(d - 14 * unit);
-        g.save();
-        g.translate(p.x, p.y);
-        g.rotate(Math.atan2(p.y - q.y, p.x - q.x));
-        g.scale(unit, unit);
-        g.beginPath();
-        g.moveTo(3, 0);
-        g.lineTo(-14, -10);
-        g.lineTo(-10, 0);
-        g.lineTo(-14, 10);
-        g.closePath();
-        g.strokeStyle = DUSK;
-        g.lineWidth = 5;
-        g.stroke();
-        g.fillStyle = color;
-        g.fill();
-        g.strokeStyle = '#ffffff';
-        g.lineWidth = 1.5;
-        g.stroke();
-        g.restore();
+    const dot = (p, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r * unit, 0, Math.PI * 2); g.fill(); };
+    for (const p of [pts[0], pts[pts.length - 1]]) {
+        dot(p, 8, DUSK);
+        dot(p, 6, color);
+        dot(p, 2.5, '#ffffff');
     }
     g.restore();
 }

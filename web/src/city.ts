@@ -764,12 +764,13 @@ export function createWorld(env: CityEnv) {
     if (tied !== tetherSig) {
       tetherSig = tied; mini = null;
       const land = (c: WorldCountry) => ({ x: c.x + c.city.land.x, y: c.y + c.city.land.y, w: c.city.land.w, h: c.city.land.h });
-      /** Between two computer nodes it is a cable from socket to socket. Every one of a node has its own socket. */
+      /** Between two computer nodes it is a cable from chip to chip. Every one of a node has its own socket. */
       const cable = (from: string, to: string) => {
         if (!countries.get(from)?.node || !countries.get(to)?.node) return null;
         const lane = pairs.filter((p) => p.from === from).findIndex((p) => p.to === to) + (pairs.some((p) => p.to === from) ? 1 : 0);
         const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
-        return { from, to, cable: true, path: N.measured(W.cableRoute(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world, lane)) };
+        const end = (sid: string, n: number) => { const c = world.bySid[sid], p = N.chipSocket(n); return { land: land(c), plug: { x: c.x + p.x, y: c.y + p.y } }; };
+        return { from, to, cable: true, path: N.measured(W.cableRoute(end(from, lane), end(to, 0), world.dc ? [...others, world.dc.land] : others, world, lane)) };
       };
       tethers = pairs.map(({ from, to }) => {
         const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
