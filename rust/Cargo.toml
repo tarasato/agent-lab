@@ -1,6 +1,6 @@
 [package]
 name = "agent-lab"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Agent Lab server (Rust port of server.mjs). Node stays the reference implementation."
 license = "MIT"

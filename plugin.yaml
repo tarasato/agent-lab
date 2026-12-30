@@ -1,7 +1,7 @@
 # For Hermes Agent. Claude Code reads .claude-plugin/plugin.json, Codex reads plugin.json.
 manifest_version: 2
 name: agent-lab
-version: 0.2.0
+version: 0.3.0
 description: "A live pixel-art world in the browser: every session, sub-agent and background job of your coding agents"
 author: tarasato
 license: MIT
