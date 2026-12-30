@@ -279,7 +279,10 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 }
 
 /* The map menu, and the bar while islands are moved. */
-.city-bar #map-button { position: relative; display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
+.city-bar :is(#map-button, #wild-button) { position: relative; display: grid; place-items: center; min-width: 34px; min-height: 32px; color: var(--cyan); }
+#wild-button .off { display: none; }
+.city-bar #wild-button[aria-pressed=false] { color: #8b94b8; }
+#wild-button[aria-pressed=false] .off { display: inline; }
 #map-button[aria-expanded=true] { border-color: var(--cyan); background: #14354b; }
 #map-button[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; top: -6px; right: -6px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--amber); color: #10162a; font: 700 11px/16px sans-serif; text-align: center; }
 #map-menu {
@@ -304,13 +307,13 @@ button.x-close:hover { border-color: #fff; background: rgba(90,30,80,.95); }
 #map-menu .btns button { flex: 1; }
 #map-menu button { min-height: 34px; border-color: #4b5079; }
 #map-menu button:disabled { opacity: .45; cursor: default; }
-#map-menu :focus-visible, #map-button:focus-visible, .move-bar :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+#map-menu :focus-visible, #map-button:focus-visible, #wild-button:focus-visible, .move-bar :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .move-bar { position: absolute; z-index: 4; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: calc(100% - 16px); padding: 8px 10px 8px 16px; border: 1px solid #7dffb2; border-radius: 10px; background: rgba(15,22,42,.96); font-size: 13px; }
 .move-bar button { flex: none; min-height: 34px; padding: 2px 12px; border-color: #7dffb2; color: #7dffb2; }
 .island-options .swatch { width: 26px; height: 26px; min-width: 26px; padding: 0; border-width: 3px; border-radius: 6px; }
 .island-options .swatch[aria-pressed=true] { outline: 2px solid var(--cyan); outline-offset: 1px; }
 @media (max-width: 600px), (pointer: coarse) {
-  .city-bar #map-button, #map-menu button, .move-bar button { min-width: 44px; min-height: 44px; }
+  .city-bar #map-button, .city-bar #wild-button, #map-menu button, .move-bar button { min-width: 44px; min-height: 44px; }
   #map-menu select { min-height: 44px; }
   #map-menu { top: 58px; max-height: calc(100% - 66px); }
   .island-options .swatch { width: 34px; height: 34px; min-width: 34px; }

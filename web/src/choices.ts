@@ -69,12 +69,13 @@ export function createChoices(on: boolean, saved?: () => void) {
     hide(sid: string, yes: boolean) { hidden.delete(sid); if (yes) hidden.add(sid); save(); },
     keep(key: string, as: Kept | null) { kept.delete(key); if (as) kept.set(key, as); save(); },
     /** A finder of the places set by hand: each one is given away once, first to the session that was put there. */
-    placer(sids: string[]) {
-      const used = new Set<string>(), mine = new Set(sids);
+    placer(list: { sid: string; key: string }[]) {
+      // an island that has a place of its own does not leave that of its folder to another one of the folder
+      const used = new Set(list.filter((c) => places.has(c.sid)).map((c) => c.key));
       return (sid: string, key: string): Point | undefined => {
         const p = places.get(sid) || (used.has(key) ? undefined : places.get(key));
         if (!p) return;
-        if (mine.has(sid)) used.add(key);
+        used.add(key);
         return { x: p[0], y: p[1] };
       };
     },

@@ -599,6 +599,37 @@ export function nodeLabels(g: Ctx2D, b: NodeBoard, strings: typeof I18N.en.islan
   if (b.more.length) text('+' + b.more.length, b.overflow, 21, gold);
 }
 
+/**
+ * The cable from a computer node to one that its agent opened: a jacket in the colour of the first, a plug in a socket at
+ * both ends, and arrows that go the way of the order. A fibre to the Datacenter is thinner and has the colour of its own node.
+ */
+export function patchCable(g: Ctx2D, { pts, length, at }: { pts: Point[]; length: number; at(d: number): Point }, color: string, seconds: number, pixel: number, asleep: boolean, still: boolean) {
+  const unit = Math.max(1.25, Math.min(2.6, pixel)), turn = (d: number, e: number) => { const p = at(d), q = at(e); return Math.atan2(q.y - p.y, q.x - p.x); };
+  g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.globalAlpha = asleep ? 0.6 : 1;
+  for (const [w, c] of [[13, '#030a18'], [10, '#22324f'], [7.5, color]] as const) line(g, pts, c, w * unit);
+  g.globalAlpha *= 0.35; g.translate(-1.4 * unit, -1.4 * unit); line(g, pts, white, 1.4 * unit); g.translate(1.4 * unit, 1.4 * unit); g.globalAlpha = asleep ? 0.6 : 1;
+  const step = 58 * unit, n = Math.max(1, Math.floor((length - 60) / step)), run = still || asleep ? 0.5 : (seconds * 0.55) % 1;
+  for (let i = 0; i < n; i++) {
+    const d = 30 + (i + run) * ((length - 60) / n), p = at(d);
+    g.save(); g.translate(p.x, p.y); g.rotate(turn(d - 2, d + 2)); g.scale(unit, unit);
+    g.globalAlpha *= Math.min(1, Math.min(d - 30, length - 30 - d) / 24 + 0.15);
+    const tip = [{ x: -3, y: -3.4 }, { x: 2, y: 0 }, { x: -3, y: 3.4 }]; line(g, tip, ink, 4.5); line(g, tip, white, 2);
+    g.restore();
+  }
+  // the plug sits in its socket, straight on the edge of the board: a latch, a boot and two lights
+  for (const [p, a, lit] of [[pts[0], turn(0, 6), false], [pts[pts.length - 1], turn(length, length - 6), true]] as const) {
+    g.save(); g.translate(p.x, p.y); g.rotate(a);
+    bevel(g, -16, -22, 26, 44, ink, 4); bevel(g, -13, -19, 20, 38, '#8fa6bb', 3);
+    fill(g, -9, -14, 18, 28, ink); fill(g, -6, -11, 30, 22, '#dbe7f2'); fill(g, -6, -11, 30, 4, white);
+    for (let i = 0; i < 4; i++) fill(g, -4, -8 + i * 5, 8, 2, gold);
+    bevel(g, 22, -9, 18, 18, ink, 3); fill(g, 24, -7, 14, 14, color); fill(g, 28, -7, 2, 14, ink); fill(g, 33, -7, 2, 14, ink);
+    const on = lit ? CPAL.lime : gold;
+    for (const y of [-18, 14]) fill(g, 2, y, 4, 4, asleep ? '#526579' : on);
+    g.restore();
+  }
+  g.restore();
+}
+
 /** A message on the line of an island: `u` = how far from the island it is, 0…1. */
 export interface LineMessage { u: number; inbound: boolean }
 export function fibre(g: Ctx2D, path: LinePath, color: string, flow: Flow, pixel: number, working: number, messages: LineMessage[], still: boolean, sleeping = false) {

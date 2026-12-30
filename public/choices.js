@@ -90,14 +90,14 @@ export function createChoices(on, saved) {
         keep(key, as) { kept.delete(key); if (as)
             kept.set(key, as); save(); },
         /** A finder of the places set by hand: each one is given away once, first to the session that was put there. */
-        placer(sids) {
-            const used = new Set(), mine = new Set(sids);
+        placer(list) {
+            // an island that has a place of its own does not leave that of its folder to another one of the folder
+            const used = new Set(list.filter((c) => places.has(c.sid)).map((c) => c.key));
             return (sid, key) => {
                 const p = places.get(sid) || (used.has(key) ? undefined : places.get(key));
                 if (!p)
                     return;
-                if (mine.has(sid))
-                    used.add(key);
+                used.add(key);
                 return { x: p[0], y: p[1] };
             };
         },

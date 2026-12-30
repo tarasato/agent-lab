@@ -1734,3 +1734,17 @@ test('an island that an agent opened is tied to the one of that agent; not when 
   assert.deepEqual(show({ b: 'a', c: 'gone' }), [['a', 'b']]);
   assert.deepEqual(show({ b: 'a', c: 'b' }), [['a', 'b'], ['b', 'c']]);
 });
+
+test('two islands of one folder: the board of one moves, grows and folds without the other', () => {
+  const saved = {}, before = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = String(v); }, removeItem: (k) => { delete saved[k]; } };
+  try {
+    const h = harness({ w: 2560, h: 1440 }), mk = (ids) => ids.map((id, i) => mkSession(id, [agent('x', 1)], { startedAt: i, country: { name: id, key: 'k' } }));
+    h.sessions = mk(['a', 'b']); h.tick(16, 30); h.city.onKey({ key: '0' }); h.tick(16, 60);
+    const drag = (sid, dx, dy) => { const b = h.board(sid), x = b.x + 20, y = b.y + b.h - 6, fire = (type, cx, cy) => h.view.fire(type, { type, pointerId: 1, pointerType: 'mouse', clientX: cx, clientY: cy }); fire('pointerdown', x, y); fire('pointermove', x + dx, y + dy); fire('pointerup', x + dx, y + dy); h.tick(16, 2); };
+    const at = () => ['a', 'b'].map((s) => { const { x, y } = h.board(s); return [Math.round(x), Math.round(y)]; });
+    const was = at(); drag('a', 60, 90); const then = at();
+    assert.deepEqual(then[1], was[1], 'the other stays'); assert.ok(Math.abs(then[0][0] - was[0][0] - 60) <= 1 && Math.abs(then[0][1] - was[0][1] - 90) <= 1);
+    assert.deepEqual(Object.keys(JSON.parse(saved['agentlab.boardAt'])), ['a']);
+  } finally { globalThis.localStorage = before; }
+});

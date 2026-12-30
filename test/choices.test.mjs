@@ -17,7 +17,7 @@ test('choices are there again after a reload, and wrong ones are dropped', () =>
   a.hide('s1', true); a.keep('k', { sid: 's2', name: 'app' }); a.put('s2', 'k', { x: 10.4, y: -5 }); a.setAll('red'); a.setSkin('s2', 'k', 'camo'); a.weather = 'snow'; a.save();
   const b = createChoices(true);
   assert.deepEqual([[...b.hidden], b.kept.get('k').name, b.skin, b.skinOf('next', 'k'), b.skinOf('x', 'x'), b.weather, b.placed], [['s1'], 'app', 'red', 'camo', 'red', 'snow', true]);
-  assert.deepEqual(b.placer(['s2'])('s2', 'k'), { x: 10, y: -5 });
+  assert.deepEqual(b.placer([{ sid: 's2', key: 'k' }])('s2', 'k'), { x: 10, y: -5 });
   b.unplace(); assert.equal(createChoices(true).placed, false);
   store['agentlab.map'] = JSON.stringify({ hidden: 3, kept: [['k', {}]], places: [['a', ['x', 1]]], skin: 'toString', weather: 'hail' });
   const c = createChoices(true);
@@ -29,8 +29,10 @@ test('choices are there again after a reload, and wrong ones are dropped', () =>
 test('a place belongs to a folder, but two sessions of one folder do not share it', () => {
   const a = createChoices(true);
   a.put('old', 'k', { x: 1, y: 2 });
-  const find = a.placer(['new', 'other']);
+  const find = a.placer([{ sid: 'new', key: 'k' }, { sid: 'other', key: 'k' }]);
   assert.deepEqual([find('new', 'k'), find('other', 'k')], [{ x: 1, y: 2 }, undefined]);
+  const both = a.placer([{ sid: 'new', key: 'k' }, { sid: 'old', key: 'k' }]);
+  assert.deepEqual([both('new', 'k'), both('old', 'k')], [undefined, { x: 1, y: 2 }], 'the one that was put there has it, whoever asks first');
 });
 
 test('a skin belongs to one island: another one of the same folder keeps its own', () => {

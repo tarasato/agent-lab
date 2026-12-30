@@ -300,7 +300,7 @@ export function createWorld(env: CityEnv) {
   let terrain = W.buildTerrain(world); // the world map grid (coasts, borders), rebuilt with the world
   let links: (W.DcLink & { path: N.LinePath })[] = [];
   /** From an island to each one that its agent opened. */
-  let tethers: { from: string; to: string; path: ReturnType<typeof N.measured> }[] = [], tetherSig = '';
+  let tethers: { from: string; to: string; cable?: boolean; path: ReturnType<typeof N.measured> }[] = [], tetherSig = '';
   let dcB: BoardPlace | null = null;   // where the mainboard lies on the Datacenter island (world px)
   let dcFly = false;                   // the auto camera frames the mainboard (tap the island / B)
   let procsOpen = false;               // the small panel over the world: the process list (tap the PCH) or nvtop (tap the GPU card)
@@ -335,7 +335,7 @@ export function createWorld(env: CityEnv) {
   }
   for (const cv of [view, buf]) cv.addEventListener('contextrestored', repaint);
   // every country has its own herald board; folded / unfolded per country (by country key), remembered
-  const boardFold: Record<string, 'open' | 'fold'> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boards') || '{}') || {}; } catch { return {}; } })();
+  const boardFold: Record<string, ('open' | 'fold') | null> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boards') || '{}') || {}; } catch { return {}; } })();
   /** The session whose agent opened this one, by its name, or null: the user did. */
   function starterOf(sid: string): string | null {
     const all = getState().sessions, by = all[sid]?.country?.by;
@@ -343,25 +343,35 @@ export function createWorld(env: CityEnv) {
   }
   const startedBy = (sid: string) => { const who = starterOf(sid); return who ? `<div class="sub">↳ ${esc(T.city.startedBy.replace('{}', who))}</div>` : ''; };
   const foldKey = (K: Country) => (K.wc && K.wc.key) || K.sid;
+  /**
+   * What was done to the board of an island is kept for its folder, so that the next session there finds it. Of two that
+   * are open at once each has its own, under its session (null: nothing, whatever the folder has).
+   */
+  const recall = <V>(from: Record<string, V | null>, K: Country) => (K.sid in from ? from[K.sid] : from[foldKey(K)]) ?? undefined;
+  function remember<V>(into: Record<string, V | null>, K: Country, v: V | null) {
+    if ([...countries.values()].some((o) => o !== K && foldKey(o) === foldKey(K))) into[K.sid] = v;
+    else { delete into[K.sid]; if (v === null) delete into[foldKey(K)]; else into[foldKey(K)] = v; }
+    const ids = Object.keys(into); for (const id of ids.slice(0, Math.max(0, ids.length - 200))) delete into[id];
+  }
   /** Folded = the compact banner. Default: open on a desktop, folded on a phone (tap to open). */
-  const isFolded = (K: Country) => { const v = boardFold[foldKey(K)]; return v ? v === 'fold' : view.width / dpr() < 480; };
+  const isFolded = (K: Country) => { const v = recall(boardFold, K); return v ? v === 'fold' : view.width / dpr() < 480; };
   // an expanded herald board can be dragged to another place on the map: the offset of its lower left corner
   // from the north-west corner of its island (world px) is remembered per country key, like the fold; a
   // double-click / double-tap on its title resets it
-  const boardPos: Record<string, [number, number]> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardAt') || '{}') || {}; } catch { return {}; } })();
+  const boardPos: Record<string, ([number, number]) | null> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardAt') || '{}') || {}; } catch { return {}; } })();
   const saveBoardPos = () => { try { localStorage.setItem('agentlab.boardAt', JSON.stringify(boardPos)); } catch { /* private mode */ } tellAll(); };
   // its lower right corner makes it bigger or smaller: a factor per country key. A board that got a size by hand stays where it is
-  const boardSize: Record<string, number> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardSize') || '{}') || {}; } catch { return {}; } })();
+  const boardSize: Record<string, (number) | null> = (() => { try { return JSON.parse(localStorage.getItem('agentlab.boardSize') || '{}') || {}; } catch { return {}; } })();
   const saveBoardSize = () => { try { localStorage.setItem('agentlab.boardSize', JSON.stringify(boardSize)); } catch { /* private mode */ } tellAll(); };
-  const sizeOf = (K: Country) => { const z = Number(boardSize[foldKey(K)]); return z ? Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) : 1; };
+  const sizeOf = (K: Country) => { const z = Number(recall(boardSize, K)); return z ? Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) : 1; };
   /** Back over its island, in its own size. */
   function resetBoard(sid: string | null | undefined) {
     const K = sid ? countries.get(sid) : null; if (!K) return;
-    delete boardPos[foldKey(K)]; delete boardSize[foldKey(K)]; saveBoardPos(); saveBoardSize();
+    remember(boardPos, K, null); remember(boardSize, K, null); saveBoardPos(); saveBoardSize();
   }
   function toggleFold(sid: string | null | undefined) {
     const K = sid ? countries.get(sid) : null; if (!K) return;
-    boardFold[foldKey(K)] = isFolded(K) ? 'open' : 'fold';
+    remember(boardFold, K, isFolded(K) ? 'open' : 'fold');
     try { localStorage.setItem('agentlab.boards', JSON.stringify(boardFold)); } catch { /* private mode */ }
   }
 
@@ -537,13 +547,15 @@ export function createWorld(env: CityEnv) {
   let shader: ReturnType<typeof createShader> | null = null; // made when somebody wants it
   // ---------------------------------------------------------- the map menu: weather, colours, places, hidden islands
   let moving = false;
-  const menu = document.createElement('div'), menuButton = document.createElement('button'), moveBar = document.createElement('div');
+  const menu = document.createElement('div'), menuButton = document.createElement('button'), wildButton = document.createElement('button'), moveBar = document.createElement('div');
   const option = (v: string, label: string, now: string) => `<option value="${v}"${v === now ? ' selected' : ''}>${esc(label)}</option>`;
   /** Sessions whose island is hidden and would be on the map. */
   const hiddenNow = () => { const st = getState(); return W.onMap(st, now(), { kept: choices.kept }).filter((s) => choices.hidden.has(s.id)); };
   let menuSig = '';
+  const wildLit = () => wildButton.setAttribute('aria-pressed', String(choices.wild));
   function renderMenu() {
     if (!env.islands) return;
+    wildLit();
     const gone = hiddenNow(), M0 = T.map;
     menuButton.dataset.n = gone.length ? String(gone.length) : '';
     if (menu.hidden) { menuSig = ''; return; }
@@ -586,7 +598,10 @@ export function createWorld(env: CityEnv) {
     menuButton.setAttribute('aria-label', T.map.title); menuButton.setAttribute('aria-expanded', 'false');
     menuButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17c1.5 1.4 3 1.4 4.5 0s3-1.4 4.5 0 3 1.4 4.5 0 3-1.4 4.5 0"/><path d="M5 14c1.6-3.6 4-5 7-5s5.4 1.4 7 5"/><path d="M12 9V4l5 1.7-5 1.8"/></svg>';
     menuButton.addEventListener('click', () => openMenu(!!menu.hidden));
-    bar.append(menuButton);
+    wildButton.type = 'button'; wildButton.id = 'wild-button'; wildButton.title = T.map.wild; wildButton.setAttribute('aria-label', T.map.wild);
+    wildButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="7" r="2.5"/><path d="M8 10v6M4.5 12h7M8 16l-2.5 4.5M8 16l2.5 4.5"/><circle cx="17.5" cy="11" r="2"/><path d="M17.5 13.5v4M15 15h5M17.5 17.5l-1.8 3M17.5 17.5l1.8 3"/><path class="off" d="M3 21 21 3"/></svg>';
+    wildButton.addEventListener('click', () => setWild(!choices.wild)); wildLit();
+    bar.append(wildButton, menuButton);
     menu.id = 'map-menu'; menu.hidden = true;
     moveBar.className = 'move-bar'; moveBar.hidden = true;
     moveBar.innerHTML = `<span>${esc(T.map.moving)}</span><button type="button">${esc(T.map.done)}</button>`;
@@ -704,7 +719,7 @@ export function createWorld(env: CityEnv) {
       return node ? c.sid + '#node:' + node.width + '/' + node.height : W.worldSignature([c]);
     }).join('||');
     if (sig !== worldSig) {
-      const was = world.dc?.core, placeOf = choices.placer(list.map((c) => c.sid));
+      const was = world.dc?.core, placeOf = choices.placer(list);
       const margin = env.islands && choices.wild ? WILD_SEA : 0;
       world = W.buildWorld(list, { margin, place: c => placeOf(c.sid, c.key), build: c => {
         const board = countries.get(c.sid)!.node;
@@ -749,9 +764,16 @@ export function createWorld(env: CityEnv) {
     if (tied !== tetherSig) {
       tetherSig = tied; mini = null;
       const land = (c: WorldCountry) => ({ x: c.x + c.city.land.x, y: c.y + c.city.land.y, w: c.city.land.w, h: c.city.land.h });
+      /** Between two computer nodes it is a cable from socket to socket. Every one of a node has its own socket. */
+      const cable = (from: string, to: string) => {
+        if (!countries.get(from)?.node || !countries.get(to)?.node) return null;
+        const lane = pairs.filter((p) => p.from === from).findIndex((p) => p.to === to) + (pairs.some((p) => p.to === from) ? 1 : 0);
+        const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
+        return { from, to, cable: true, path: N.measured(W.cableRoute(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world, lane)) };
+      };
       tethers = pairs.map(({ from, to }) => {
         const others = world.countries.filter((c) => c.sid !== from && c.sid !== to).map(land);
-        return { from, to, path: N.measured(W.tether(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world)) };
+        return cable(from, to) || { from, to, path: N.measured(W.tether(land(world.bySid[from]), land(world.bySid[to]), world.dc ? [...others, world.dc.land] : others, world)) };
       });
     }
     panel.update(list.flatMap(c => [false, true].flatMap(recent =>
@@ -1220,7 +1242,7 @@ export function createWorld(env: CityEnv) {
       const c = city.byId.citadel;
       pts.push({ x: ox + c.x + c.w / 2, y: oy + c.y }, { x: ox + c.x + c.w / 2, y: oy + c.y + c.h });
       // its full herald board stands on the corner of the land: that belongs in the picture too
-      if (!isFolded(K) && (!boardPos[foldKey(K)] || boardSize[foldKey(K)])) pts.push({ x: ox + L.x + 56, y: oy + L.y + 56 });
+      if (!isFolded(K) && (!recall(boardPos, K) || recall(boardSize, K))) pts.push({ x: ox + L.x + 56, y: oy + L.y + 56 });
     }
     const bb = C.boundsOf(pts, crowd > 8 ? 24 : 56)!; // pts always has the citadel or the core
     const fit = C.camFit(bb, { aspect: aspect(), pad: 0, minW: Math.min(crowd > 8 ? 380 : 440, maxW()), maxW: maxW(), top: topFrac });
@@ -1580,7 +1602,7 @@ export function createWorld(env: CityEnv) {
       if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; hideTip(); }
       if (drag.moved) {
         const { K, from, by } = drag.size, z = from * (1 + (p.x - drag.start.x + p.y - drag.start.y) / by);
-        boardSize[foldKey(K)] = Math.round(Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) * 100) / 100;
+        remember(boardSize, K, Math.round(Math.min(BOARD_MAX, Math.max(BOARD_MIN, z)) * 100) / 100);
       }
       return;
     }
@@ -1604,7 +1626,7 @@ export function createWorld(env: CityEnv) {
       if (!drag.moved && Math.hypot(dx, dy) > 5 * dpr()) { clearTimeout(drag.timer!); drag.moved = true; view.style.cursor = 'grabbing'; hideTip(); }
       if (drag.moved) {
         const { K, x, y } = drag.board, w = C.screenToWorld(cam!, p.x - x, p.y - y, view.width), L = K.city.land;
-        boardPos[foldKey(K)] = [w.x - K.wc.x - L.x, w.y - K.wc.y - L.y + 8].map((v) => Math.round(v * 10) / 10) as [number, number];
+        remember(boardPos, K, [w.x - K.wc.x - L.x, w.y - K.wc.y - L.y + 8].map((v) => Math.round(v * 10) / 10) as [number, number]);
       }
       return;
     }
@@ -2154,9 +2176,11 @@ export function createWorld(env: CityEnv) {
       const working = boardCountries()[l.header]?.working ?? 0;
       NA.fibre(c, l.path, K.wc.color, M.flowOn(flowOf(l.sid), t, K.sleeping ? 0 : working, 0.32), D / k, working, messages, reduced.matches, K.sleeping);
     }
-    for (const { from, to, path } of tethers) {
+    for (const { from, to, path, cable } of tethers) {
       const A0 = countries.get(from), B = countries.get(to);
-      if (A0?.wc && B && C.inView(cam!, C.boundsOf(path.pts, 24)!, 0, aspect())) M.drawTether(c, path, t, A0.wc.color, Math.max(1, D / k), B.sleeping, reduced.matches);
+      if (!A0?.wc || !B || !C.inView(cam!, C.boundsOf(path.pts, 24)!, 0, aspect())) continue;
+      if (cable) NA.patchCable(c, path, A0.wc.color, t, D / k, B.sleeping, reduced.matches);
+      else M.drawTether(c, path, t, A0.wc.color, Math.max(1, D / k), B.sleeping, reduced.matches);
     }
     c.restore();
     wildNames(c, k, D);
@@ -2547,7 +2571,7 @@ export function createWorld(env: CityEnv) {
   let pins: Record<string, number> = {}, pinSig = '', worldK = 1;
   /** Where the boards stand on their coasts: settled for this world and this view, never for the camera. */
   function settleBoards(list: LiveCountry[], D: number) {
-    const sig = [worldSig, view.width, view.height, D, ...list.map((K) => `${K.sid} ${isFolded(K) ? 'fold' : boardFold[foldKey(K)] || ''}`)].join('|');
+    const sig = [worldSig, view.width, view.height, D, ...list.map((K) => `${K.sid} ${isFolded(K) ? 'fold' : recall(boardFold, K) || ''}`)].join('|');
     if (sig === pinSig) return;
     pinSig = sig;
     const { bfs, rowH, low, wide, tall, text } = boardSizes(D), all = landRect();
@@ -2555,7 +2579,7 @@ export function createWorld(env: CityEnv) {
     const found = W.pinBoards(list.map((K) => {
       const L = K.city.land;
       // on the map a banner is widest with the whole world in view, a full board as soon as it is unfolded
-      const open = boardFold[foldKey(K)] === 'open' ? worldK : Math.max(worldK, Math.min(view.width / L.w, (view.height * 0.7) / L.h));
+      const open = recall(boardFold, K) === 'open' ? worldK : Math.max(worldK, Math.min(view.width / L.w, (view.height * 0.7) / L.h));
       const banner = { w: Math.min(240 * D, text(L.w * worldK) + 2 * rowH + bfs * 1.4) / worldK, h: low / worldK };
       const full = { w: Math.max(banner.w, wide / open), h: Math.max(banner.h, tall / open) };
       return { x: K.wc.x + L.x, w: L.w, y: K.wc.y + L.y - 8, sizes: isFolded(K) ? [banner] : [full, banner] };
@@ -2604,8 +2628,8 @@ export function createWorld(env: CityEnv) {
     function place(b: BannerLayout) {
       const { K, box } = b, L = K.city.land, at = pins[K.sid], held = drag?.moved && drag.size?.K === K && b.lines ? drag.size : null;
       // its size is being changed: the upper left corner stays, the lower one is what is remembered
-      if (held) boardPos[foldKey(K)] = [held.x - K.wc.x - L.x, held.y + box.h / k - K.wc.y - L.y + 8].map((v) => Math.round(v * 10) / 10) as [number, number];
-      const off = boardPos[foldKey(K)];
+      if (held) remember(boardPos, K, [held.x - K.wc.x - L.x, held.y + box.h / k - K.wc.y - L.y + 8].map((v) => Math.round(v * 10) / 10) as [number, number]);
+      const off = recall(boardPos, K);
       b.moved = !!off;
       box.x = off ? (K.wc.x + L.x + off[0]) * k : (K.wc.x + L.x + at * L.w) * k - at * box.w;
       box.y = (K.wc.y + L.y - 8 + (off ? off[1] : 0)) * k - box.h;
@@ -2617,7 +2641,7 @@ export function createWorld(env: CityEnv) {
     // the island that the camera frames (null = all of them)
     const solo = dcFly ? '' : countries.size === 1 ? list[0].sid : flySid;
     const starred = (K: LiveCountry) => (choices.kept.has(foldKey(K)) ? '★ ' : '') + (starterOf(K.sid) ? '↳ ' : '') + K.wc.name;
-    const byHand = (K: Country) => boardFold[foldKey(K)] === 'open';
+    const byHand = (K: Country) => recall(boardFold, K) === 'open';
     const out = list.map((K): BannerLayout => {
       const s = getSession(K.sid);
       const b: BannerLayout = { K, box: { x: 0, y: 0, w: 0, h: low }, full: starred(K) + (K.sleeping ? ` · ${T.city.asleep}` : ''), name: starred(K), max: text(K.city.land.w * k), fw: 0, bfs: 0, status: statusSegs(K, nowMs), sfs: own.sfs, rowH: 0,
